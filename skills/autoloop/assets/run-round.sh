@@ -1,0 +1,235 @@
+#!/bin/bash
+# autoloop run-round.sh — start ONE loop round as an independent `claude -p` process.
+# Lives in the installed skill (~/.claude/skills/autoloop/assets or <repo>/.claude/skills/...);
+# /autoloop run calls it directly from the repo root. Version: VERSION next to this file.
+#
+#   run-round.sh <implement|decide|sweep|check> [--model ID] [--effort L] [--timeout SEC]
+#                                   [--budget USD] [--prompt FILE]
+#
+# Exit codes: 0 round process finished (read the summary for its outcome)
+#             75 another round is already running in this repo
+#             76 on hold: /autoloop resolve is writing a decision (.autoloop/hold); start nothing
+#             130 the round was interrupted (TaskStop, Ctrl-C, kill)
+#             124 round timed out and was killed
+#             2 bad usage / missing files / .autoloop/ not gitignored
+#
+# What it guarantees, whoever the worker is:
+#   - the worker runs in its own process group; on timeout the whole group is killed
+#   - after the worker exits, leftover processes whose cwd is inside this repo are killed
+#     (the app's own processes and this script's ancestors are never touched)
+#   - a .loop.lock left behind by a dead worker is removed
+#   - the worker's JSON goes to .autoloop/logs/<ts>-<role>.json, a one-line summary next to it
+#
+# Everything autoloop itself keeps in the repo lives in .autoloop/ (gitignored): round.pid, hold,
+# main.json (the main session's), logs/. STOP and .loop.lock stay at the root: the repo's own
+# harness (start script, instruction file, gate heartbeat) uses them.
+set -u
+LOOP_HOME=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)   # prompts and VERSION live here
+ROOT=${LOOP_ROOT:-$(git rev-parse --show-toplevel 2>/dev/null || pwd)}
+cd "$ROOT" || exit 2
+
+ROLE=${1:-}; shift || true
+case "$ROLE" in
+  # Models/efforts come from the repo's .claude/settings.json "env" (LOOP_MODEL_IMPLEMENT,
+  # LOOP_EFFORT_IMPLEMENT, LOOP_MODEL_DECIDE, LOOP_EFFORT_DECIDE), chosen at /autoloop init against
+  # the role requirements in SKILL.md. There is deliberately no fallback: unset means not initialised.
+  implement) MODEL=${LOOP_MODEL_IMPLEMENT:-}; EFFORT=${LOOP_EFFORT_IMPLEMENT:-}; PROMPT="$LOOP_HOME/implement.md" ;;
+  decide)    MODEL=${LOOP_MODEL_DECIDE:-}; EFFORT=${LOOP_EFFORT_DECIDE:-}; PROMPT="$LOOP_HOME/decide.md" ;;
+  sweep) ;;  # cleanup only: kill leftovers under this repo, remove dead locks, start nothing
+  check) ;;  # read-only: report prerequisites, round state and what sweep would kill; changes nothing
+  *) echo "usage: run-round.sh <implement|decide|sweep|check> [--model ID] [--effort L] [--timeout SEC] [--budget USD] [--prompt FILE]" >&2; exit 2 ;;
+esac
+# Defaults from real implementation rounds in threejs-character (Blender gens, full CI): 30–52 min.
+# Override per repo with LOOP_TIMEOUT / LOOP_BUDGET in .claude/settings.json "env".
+TIMEOUT=${LOOP_TIMEOUT:-5400}
+BUDGET=${LOOP_BUDGET:-20}
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --model) MODEL=$2; shift 2 ;;
+    --effort) EFFORT=$2; shift 2 ;;
+    --timeout) TIMEOUT=$2; shift 2 ;;
+    --budget) BUDGET=$2; shift 2 ;;
+    --prompt) PROMPT=$2; shift 2 ;;
+    *) echo "unknown option: $1" >&2; exit 2 ;;
+  esac
+done
+CLAUDE=${CLAUDE_BIN:-$HOME/.local/bin/claude}
+[ "$ROLE" = check ] || [ -x "$CLAUDE" ] || { echo "claude CLI not found at $CLAUDE" >&2; exit 2; }
+case "$ROLE" in sweep|check) ;; *)
+  [ -f "$PROMPT" ] || { echo "prompt file not found: $PROMPT" >&2; exit 2; }
+  R=$(echo "$ROLE" | tr a-z A-Z)
+  [ -n "$MODEL" ] && [ -n "$EFFORT" ] || { echo "LOOP_MODEL_$R / LOOP_EFFORT_$R not set (and no --model/--effort): run /autoloop init to choose them" >&2; exit 2; } ;;
+esac
+
+STATE=$ROOT/.autoloop
+RUNLOCK=$STATE/round.pid
+# Hold: /autoloop resolve sets it before writing a decision, so no new round starts while it
+# waits for the current one to end.
+HOLD=$STATE/hold
+# .autoloop/ must be gitignored, or it would make the tree look dirty to every check.
+IGN=yes; git -C "$ROOT" check-ignore -q .autoloop/ 2>/dev/null || IGN=no
+if [ "$IGN" = no ] && [ "$ROLE" != check ]; then
+  echo ".autoloop/ is not gitignored in $ROOT: run /autoloop init" >&2; exit 2
+fi
+if [ -f "$HOLD" ] && [ "$ROLE" != check ] && [ "$ROLE" != sweep ]; then
+  echo "HOLD: $(head -c 200 "$HOLD" | tr '\n' ' ') — not starting a round" >&2; exit 76
+fi
+if [ "$ROLE" != check ]; then
+LOGDIR=$STATE/logs; mkdir -p "$LOGDIR"
+TS=$(date +%Y%m%d-%H%M%S)
+OUT=$LOGDIR/$TS-$ROLE.json; ERR=$LOGDIR/$TS-$ROLE.err; SUM=$LOGDIR/$TS-$ROLE.summary
+
+# --- one round per repo -------------------------------------------------------
+if [ -f "$RUNLOCK" ]; then
+  OLD=$(cat "$RUNLOCK" 2>/dev/null)
+  if [ -n "$OLD" ] && kill -0 "$OLD" 2>/dev/null; then
+    echo "BUSY: round pid $OLD is still running (lock $RUNLOCK)" >&2; exit 75
+  fi
+  # The previous round's runner is dead, so no round is running: its .loop.lock is stale
+  # whatever its mtime says (the 30-minute heartbeat rule is for rounds we don't own).
+  echo "stale $RUNLOCK (pid $OLD dead) removed" >&2; rm -f "$RUNLOCK" "$ROOT/.loop.lock"
+fi
+echo $$ > "$RUNLOCK"
+fi
+
+# --- processes this script must never kill: itself and its ancestors ---------
+SAFE=" $$ "
+p=$PPID
+while [ "$p" -gt 1 ] 2>/dev/null; do SAFE="$SAFE$p "; p=$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' '); [ -z "$p" ] && break; done
+# ...nor anything in the caller's own job (e.g. `run-round.sh implement | tail -1`): same process group.
+# The worker runs in its own group (setpgrp below), so its leftovers are still swept.
+MYPGID=$(ps -o pgid= -p $$ 2>/dev/null | tr -d ' ')
+
+# Leftover policy: a process is swept only if its cwd is inside this repo AND its command
+# looks like a build/test/server tool. Shells, editors, the Claude app and this script's
+# own process tree are never touched, so a terminal the user left open in the repo survives.
+SWEEP_PATTERN=${LOOP_SWEEP_PATTERN:-'(^|/)(vite|node|npm|npx|pnpm|yarn|tsc|esbuild|blender|cargo|rustc|playwright|chrom[a-z]*|python3?|tail|watchman)( |$)'}
+KILLED=""
+cwds() {  # "<pid> <cwd>" for every process of this user: /proc on Linux/WSL, lsof on macOS (built in)
+  if [ -e /proc/self/cwd ]; then
+    local d c
+    for d in /proc/[0-9]*; do
+      [ -O "$d" ] || continue
+      c=$(readlink "$d/cwd" 2>/dev/null) || continue
+      echo "${d#/proc/} $c"
+    done
+  else
+    lsof -a -d cwd -u "$(id -un)" -Fpn 2>/dev/null | awk '/^p/ {pid=substr($0,2)} /^n/ {print pid, substr($0,2)}'
+  fi
+}
+sweep() {  # sets KILLED="<pid>(<cmd>) ..." — no subshell, so the list survives
+  KILLED=""
+  while read -r pid cwd; do
+    [ -z "$pid" ] && continue
+    case "$SAFE" in *" $pid "*) continue ;; esac
+    [ -n "$MYPGID" ] && [ "$(ps -o pgid= -p "$pid" 2>/dev/null | tr -d ' ')" = "$MYPGID" ] && continue
+    local cmd; cmd=$(ps -o command= -p "$pid" 2>/dev/null)
+    [ -z "$cmd" ] && continue
+    case "$cmd" in *Claude.app*|*"Claude Helper"*|*claude-code/*|*"$CLAUDE"*) continue ;; esac
+    echo "$cmd" | grep -qE "$SWEEP_PATTERN" || continue
+    local tag; tag="$pid($(echo "$cmd" | cut -c1-30 | tr ' ' '_'))"
+    if [ "${1:-}" = dry ]; then KILLED="$KILLED $tag"; continue; fi
+    kill -TERM "$pid" 2>/dev/null && KILLED="$KILLED $tag"
+  done < <(cwds | awk -v root="$ROOT" '
+      {pid=$1; d=substr($0, length($1)+2); if (d==root || index(d, root "/")==1) print pid, d}')
+  if [ -n "$KILLED" ] && [ "${1:-}" != dry ]; then sleep 2; for k in $KILLED; do kill -KILL "${k%%(*}" 2>/dev/null; done; fi
+}
+
+if [ "$ROLE" = check ]; then  # init's diagnosis: same rules as a real round, nothing changed
+  P=missing; command -v perl >/dev/null && perl -MJSON::PP -e1 2>/dev/null && P=ok
+  C=missing; [ -x "$CLAUDE" ] && C=$CLAUDE
+  B=no; [ -f "$RUNLOCK" ] && kill -0 "$(cat "$RUNLOCK" 2>/dev/null)" 2>/dev/null && B="pid $(cat "$RUNLOCK")"
+  L=none; [ -f "$ROOT/.loop.lock" ] && L="$(( ( $(date +%s) - $(stat -c %Y "$ROOT/.loop.lock" 2>/dev/null || stat -f %m "$ROOT/.loop.lock") ) / 60 ))min-old"
+  S=no; [ -e "$ROOT/STOP" ] && S=yes
+  H=none; [ -f "$HOLD" ] && H="$(( ( $(date +%s) - $(stat -c %Y "$HOLD" 2>/dev/null || stat -f %m "$HOLD") ) / 60 ))min-old"
+  M="implement:${LOOP_MODEL_IMPLEMENT:-unset}/${LOOP_EFFORT_IMPLEMENT:-unset} decide:${LOOP_MODEL_DECIDE:-unset}/${LOOP_EFFORT_DECIDE:-unset} main:${LOOP_MODEL_MAIN:-unset}/${LOOP_EFFORT_MAIN:-unset}"
+  # What the main loop decides on, parsed here so it never hand-rolls grep/awk:
+  #   open=[new:N waiting:N halt:N]  OPEN items in NEEDS-USER: not yet triaged by a decision round /
+  #                                  waiting for the user with "- 等使用者：擋住 …" / "- 等使用者：全停 …"
+  #   pending=N   lines "- [" under "## 等你" in STATUS;   dirty=yes|no   git status --porcelain
+  NU=$ROOT/${LOOP_NEEDS_USER:-docs/progress/NEEDS-USER.md}; ST=$ROOT/${LOOP_STATUS_FILE:-docs/progress/STATUS.md}
+  O=$(perl -CSD -Mutf8 -ne '
+    if (/^#{2,4}\s+NU-\d+/) { push @i, {open => (/\bOPEN\b/ ? 1 : 0), w => ""}; next }
+    if (@i && /^#{1,4}\s/) { push @i, {open => 0, w => ""}; next }
+    $i[-1]{w} = /全停/ ? "halt" : "wait" if @i && /^-\s*等使用者[：:]/;
+    END { my %n = (new => 0, waiting => 0, halt => 0);
+          for (grep { $_->{open} } @i) { $n{ $_->{w} eq "halt" ? "halt" : $_->{w} eq "wait" ? "waiting" : "new" }++ }
+          print "new:$n{new} waiting:$n{waiting} halt:$n{halt}" }' "$NU" 2>/dev/null || echo "new:? waiting:? halt:?")
+  PN=$(perl -CSD -Mutf8 -ne '$f = 1, next if /^##\s+等你/; $f = 0 if /^##\s/; $n++ if $f && /^- \[/; END { print $n + 0 }' "$ST" 2>/dev/null || echo "?")
+  D=no; [ -n "$(git -C "$ROOT" status --porcelain 2>/dev/null)" ] && D=yes
+  sweep dry
+  echo "check: version=$(cat "$LOOP_HOME/VERSION") root=$ROOT perl=$P claude=$C round-running=$B loop-lock=$L stop=$S hold=$H ignored=$IGN models=[$M] open=[$O] pending=$PN dirty=$D would-kill=[${KILLED# }]"
+  exit 0
+fi
+
+if [ "$ROLE" = sweep ]; then
+  sweep; NOTE=""
+  if [ -f "$ROOT/.loop.lock" ]; then NOTE=" lock=removed($(head -c 120 "$ROOT/.loop.lock" | tr '\n' ' '))"; rm -f "$ROOT/.loop.lock"; fi
+  rm -f "$RUNLOCK"
+  echo "sweep: killed=[${KILLED# }]$NOTE"; exit 0
+fi
+
+# --- launch the worker in its own process group --------------------------------
+START=$(date +%s)
+perl -e 'setpgrp(0,0); exec @ARGV or die "exec: $!"' -- \
+  "$CLAUDE" -p "$(cat "$PROMPT")" \
+  --permission-mode auto --permission-prompts none \
+  --model "$MODEL" --effort "$EFFORT" --max-budget-usd "$BUDGET" \
+  --output-format json > "$OUT" 2> "$ERR" < /dev/null &
+PID=$!
+echo "round started: role=$ROLE model=$MODEL effort=$EFFORT pid=$PID timeout=${TIMEOUT}s log=$OUT"
+# If this script is stopped (TaskStop, Ctrl-C, kill), take the worker group down with it.
+# The stopper (TaskStop) may SIGKILL this script moments after the TERM, so do the
+# cheap, important things first: free the locks and write the summary; sweep last.
+on_signal() {
+  trap - TERM INT HUP
+  kill -TERM -- "-$PID" 2>/dev/null
+  rm -f "$ROOT/.loop.lock" "$RUNLOCK"
+  echo "$TS $ROLE $MODEL exit=130 $(( $(date +%s) - START ))s interrupted | LOOP-STATUS: INTERRUPTED — run-round was stopped by a signal; worker group $PID killed" | tee "$SUM"
+  kill -KILL -- "-$PID" 2>/dev/null
+  sweep
+  exit 130
+}
+trap on_signal TERM INT HUP
+
+TIMED_OUT=0
+while kill -0 "$PID" 2>/dev/null; do
+  if [ $(( $(date +%s) - START )) -ge "$TIMEOUT" ]; then
+    echo "TIMEOUT after ${TIMEOUT}s: killing process group $PID" >&2
+    kill -TERM -- "-$PID" 2>/dev/null; sleep 5; kill -KILL -- "-$PID" 2>/dev/null
+    TIMED_OUT=1; break
+  fi
+  sleep 2
+done
+wait "$PID" 2>/dev/null; EXIT=$?
+kill -KILL -- "-$PID" 2>/dev/null   # anything left in the group
+ELAPSED=$(( $(date +%s) - START ))
+
+# --- cleanup --------------------------------------------------------------------
+sweep
+LOCK_NOTE=""
+if [ -f "$ROOT/.loop.lock" ]; then LOCK_NOTE=" lock=removed($(head -c 120 "$ROOT/.loop.lock" | tr '\n' ' '))"; rm -f "$ROOT/.loop.lock"; fi
+rm -f "$RUNLOCK"
+
+# --- summary --------------------------------------------------------------------
+if [ "$TIMED_OUT" = 1 ]; then
+  STATUS="LOOP-STATUS: TIMEOUT (killed after ${TIMEOUT}s)"
+  IS_ERR=true; DENIALS=0; COST=0; TURNS=0
+elif PARSED=$(perl -MJSON::PP -0777 -ne '   # perl core module: no jq needed
+    my $j = eval { JSON::PP->new->utf8->decode($_) }; ref $j eq "HASH" or exit 1;
+    binmode STDOUT, ":encoding(UTF-8)";
+    my $r = $j->{result} // "";
+    my ($st) = grep { /^LOOP-STATUS:/ } reverse split /\n/, $r;
+    unless (defined $st) { (my $h = substr($r, 0, 200)) =~ tr/\n/ /; $st = "LOOP-STATUS: UNKNOWN (no status line; result: $h)"; }
+    printf "%s\t%d\t%.2f\t%d\t%s\n", ($j->{is_error} ? "true" : "false"),
+      scalar @{ $j->{permission_denials} // [] }, $j->{total_cost_usd} // 0, $j->{num_turns} // 0, $st;
+  ' "$OUT" 2>/dev/null); then
+  IFS=$'\t' read -r IS_ERR DENIALS COST TURNS STATUS <<< "$PARSED"
+else
+  STATUS="LOOP-STATUS: ERROR (no JSON; exit=$EXIT; stderr: $(head -c 200 "$ERR" | tr '\n' ' '))"
+  IS_ERR=true; DENIALS=0; COST=0; TURNS=0
+fi
+SUMMARY="$TS $ROLE $MODEL exit=$EXIT ${ELAPSED}s turns=$TURNS cost=\$$COST is_error=$IS_ERR denials=$DENIALS killed=[${KILLED# }]$LOCK_NOTE | $STATUS"
+echo "$SUMMARY" | tee "$SUM"
+[ "$TIMED_OUT" = 1 ] && exit 124
+exit 0

@@ -1,0 +1,81 @@
+# 執行器規格（RUNNER）
+
+`run-round.sh` 是 Claude Code 版的執行器：用 `claude -p` 啟動一輪工作者。其他平台沒有 `claude -p` 時，由該平台的 AI 依本文件寫一支等價的執行器（語言不限），逐項通過最後的驗收清單後才給 `/autoloop run` 使用。路徑寫進 repo 的 `.claude/autoloop.json` 的 `runner`。`run-round.sh` 本身就是本規格的參考實作，有疑問時以它的行為為準。
+
+## 1. 介面
+
+```
+<runner> <implement|decide|sweep|check> [--model ID] [--effort L] [--timeout SEC] [--budget USD] [--prompt FILE]
+```
+
+- repo 根目錄 = 目前目錄所在的 git 根目錄（可用 `LOOP_ROOT` 覆寫）。
+- `implement` 用 skill 的 `implement.md` 當 prompt，`decide` 用 `decide.md`；`--prompt` 可換。
+- 模型與強度：`--model`／`--effort` 優先，否則 `LOOP_MODEL_IMPLEMENT`／`LOOP_EFFORT_IMPLEMENT`（或 `_DECIDE`）。**沒有後備預設**：兩者都沒有就印出缺哪個、請使用者跑 `/autoloop init`，結束碼 2。
+- `LOOP_TIMEOUT`（秒，預設 5400）、`LOOP_BUDGET`（美元，預設 20，平台不支援費用上限就忽略並在 `check` 註明）、`LOOP_SWEEP_PATTERN`（殘留程序名單，正規式）。
+- 結束碼：`0` 工作者已結束（結果看摘要）；`75` 另一輪在跑；`76` 暫停中（見下）；`124` 逾時；`130` 被中斷；`2` 參數錯誤或缺檔。
+
+## 2. 必須保證的行為
+
+**一個 repo 同時只有一輪**
+- 執行狀態都放 repo 的 `.autoloop/`（必須被 gitignore；沒被 ignore 就印出原因、結束碼 2）：`round.pid`、`hold`、`logs/`，主 session 另有 `main.json`。`STOP`、`.loop.lock` 留在根目錄，那是 repo 自己 harness 的檔案。
+- 開始時看 `.autoloop/round.pid`：裡面的 pid 還活著 → 印 `BUSY: …`，結束碼 75，什麼都不動。pid 已死 → 刪掉它和 `.loop.lock`（上一輪的執行器死了，它的 lock 必然是殘留）。
+- 然後把自己的 pid 寫進 `.autoloop/round.pid`；結束時（任何結束方式）刪掉。
+
+**暫停標記**
+- `.autoloop/hold` 存在時，`implement`／`decide` 不啟動工作者：印 `HOLD: <標記內容>`，結束碼 76，什麼都不建立。`sweep`、`check` 照常。
+- 這個標記由 `/autoloop resolve` 在寫入使用者的決定前放、寫完後刪：它保證 resolve 寫入時沒有輪次在跑，也不會有新的一輪開始。
+
+**啟動工作者**
+- 以該平台的無頭（非互動）模式執行一個代理：prompt 是上面的檔案內容；指定模型與強度；不跳出任何權限詢問（沒人在看）；有費用上限就帶上；stdin 關閉。
+- 輸出要能取得：最後的回覆文字、是否錯誤、輪數、費用、被拒絕的工具呼叫數。原始輸出存 `.autoloop/logs/<時間戳>-<角色>.json`（不是 JSON 也照存），stderr 存同名 `.err`。
+
+**隔離與終止**
+- 工作者和它所有的子孫程序要在一個可以整組終止的單位裡（Unix：程序群組；Windows：Job Object）。
+- 逾時：先溫和終止整組，幾秒後強制終止，結束碼 124。
+- 執行器本身被停止（訊號、強制結束）時，工作者整組必須跟著結束。平台在強制結束時跑不了清理程式碼的話（例如 Windows），要把工作者的存活綁在執行器上（例如 Job Object 的 `KILL_ON_JOB_CLOSE`），不能留下還在改檔的孤兒工作者。被停止時能寫摘要就寫 `INTERRUPTED`，結束碼 130。
+
+**每輪結束的清理（sweep）**
+- 終止殘留程序：工作目錄在 repo 內（或平台拿不到工作目錄時，命令列含 repo 路徑），而且命令符合 `LOOP_SWEEP_PATTERN`（預設是建置、測試、伺服器類工具：vite、node、npm、cargo、python、playwright、瀏覽器、tail…）。
+- 永遠不碰：執行器自己與它的祖先程序、呼叫端自己這個 job（例如 `<runner> implement | tail -1` 裡的 `tail`）、代理平台本身的程序、使用者的 shell 與編輯器。
+- 路徑比對要完整：`/repo` 不能比到 `/repo-other`。
+- 刪掉殘留的 `.loop.lock`。
+
+**摘要**（一行，同時印出並寫進 `.autoloop/logs/<時間戳>-<角色>.summary`）
+
+```
+<時間戳> <角色> <模型> exit=<n> <秒>s turns=<n> cost=$<x.xx> is_error=<true|false> denials=<n> killed=[<pid>(<命令前 30 字>) …][ lock=removed(<lock 內容>)] | LOOP-STATUS: …
+```
+
+- `LOOP-STATUS` 取工作者最後回覆裡**最後一行**以 `LOOP-STATUS:` 開頭的行。
+- 找不到 → `LOOP-STATUS: UNKNOWN (no status line; result: <前 200 字>)`；輸出無法解析 → `LOOP-STATUS: ERROR (no JSON; exit=<n>; stderr: <前 200 字>)`；逾時 → `LOOP-STATUS: TIMEOUT (killed after <秒>s)`。
+- 主迴圈只讀這一行，所以格式必須一致。
+
+**`sweep` 角色**：只做清理（含刪 `.loop.lock`、`.autoloop/round.pid`），印 `sweep: killed=[…]`，結束碼 0。
+
+**`check` 角色**：唯讀，不殺程序、不建目錄、不動任何 lock。印一行：`check: version=<skill 版本> root=<repo> <依賴>=ok|missing <代理 CLI>=<路徑>|missing round-running=no|pid <n> loop-lock=none|<分鐘>min-old stop=yes|no hold=none|<分鐘>min-old ignored=yes|no models=[implement:<模型>/<強度> decide:<模型>/<強度> main:<模型>/<強度>]（沒設的寫 unset） open=[new:N waiting:N halt:N] pending=N dirty=yes|no would-kill=[…]`。`open` 解析 NEEDS-USER（預設 `docs/progress/NEEDS-USER.md`，可用 `LOOP_NEEDS_USER` 改）：標題行有 `OPEN` 的項目中，沒有 `- 等使用者：` 行的算 `new`，有且含「全停」的算 `halt`，其餘算 `waiting`；項目範圍到下一個標題為止。`pending` 是 STATUS（預設 `docs/progress/STATUS.md`，可用 `LOOP_STATUS_FILE` 改）`## 等你` 一節底下以 `- [` 開頭的行數。`dirty` 是 `git status --porcelain` 有沒有輸出。init 診斷、run 主 session 挑角色與決定停不停、resolve 都用它。
+
+## 3. 主迴圈需要的平台能力
+
+`/autoloop run`（SKILL.md 的 run）除了執行器，還用到下面這些。平台缺哪個，就用右欄的替代做法，並在 init 報告裡講清楚體驗差在哪。
+
+| 能力 | 用途 | 缺少時的替代 |
+|---|---|---|
+| 背景執行指令，結束時喚醒 session | 每輪啟動工作者後等它結束 | 前景執行並把工具逾時設得比 `LOOP_TIMEOUT` 長；或定時看 `.autoloop/round.pid` 是否消失（較耗上下文） |
+| 停止背景指令 | 使用者說「立刻停」 | `touch STOP` 後終止 `.autoloop/round.pid` 裡的執行器（執行器要能正確收掉工作者） |
+| 有選項的提問介面 | init 選模型、確認需同意的項目；run 接手詢問 | 用文字列出選項，請使用者回覆編號 |
+| 改 session 標題、未讀標記、手機推播 | 讓使用者一眼看出停了 | `LOOP_NOTIFY_CMD` 或系統通知；都沒有就只在對話裡寫 |
+| 知道自己的模型、強度、上下文用量 | 提醒換模型、上下文超過 30% 時停 | 用平台自己的用量顯示；拿不到就略過門檻並在開場說明（`ctx-usage.sh` 讀的是 Claude Code 的 transcript） |
+| 允許規則（某指令不必核准就能跑） | 主 session 啟動執行器不被擋 | 平台的等價設定；沒有就請使用者在第一輪手動核准並選「總是允許」 |
+| 載入 skill（SKILL.md）與子指令 | `/autoloop init`、`/autoloop run` | 請使用者把對應章節貼進對話 |
+
+設定檔位置（`.claude/settings.json`、`.claude/autoloop.json`）是 Claude Code 的慣例；其他平台用它自己的對應位置，init 記在報告裡。
+
+## 4. 驗收清單
+
+用 `tests/loop/sandbox.sh` 建沙盒（`.sandbox/<name>/`，未追蹤），把 `RR` 換成新的執行器，至少逐項通過 `tests/loop/CASES.md` 的：
+
+- 1 正常一輪、2 殘留程序、3 逾時、6 STOP 檔、7 並行（BUSY）、10 中斷、18 check 唯讀。
+- 另外兩項只靠假的代理就能驗：用一支假的代理 CLI（照平台的無頭輸出格式印一段固定結果）確認摘要解析：有多行 `LOOP-STATUS` 時取最後一行、沒有狀態行記 `UNKNOWN`、輸出不是預期格式記 `ERROR`。
+- 平台在強制結束時跑不了清理程式碼的話，額外驗：強制結束執行器後，工作者與它的子程序都已消失。
+
+全部通過之前，`/autoloop run` 不應使用這支執行器。
