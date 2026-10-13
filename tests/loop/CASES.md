@@ -1,0 +1,60 @@
+# autoloop 測試情境
+
+測試床：`tests/loop/harness/`（fixture，不直接在裡面跑）。每個情境用 `tests/loop/sandbox.sh` 在 repo 的 `.sandbox/<name>/`（未追蹤）建一個新的測試 repo：它是獨立的 git repo，skill 以 repo 層連結到本 repo 的 `skills/autoloop`，所以測的永遠是你正在改的 working copy，不必 `install.sh`。
+
+```bash
+tests/loop/sandbox.sh            # 已 init 的 harness（大部分情境）；工作者模型取自你環境的 LOOP_MODEL_*／LOOP_EFFORT_*
+tests/loop/sandbox.sh --no-init  # 未 init 的 harness：測 /autoloop init（已有 harness）
+tests/loop/sandbox.sh --empty    # 空 repo：測 /autoloop init（新 repo）
+tests/loop/sandbox.sh --clean    # 全部刪掉
+```
+
+下面的 `RR` 指 `.claude/skills/autoloop/assets/run-round.sh`，在沙盒根目錄呼叫；`/autoloop …` 情境在沙盒資料夾開一個 Claude Code session。工作者用較便宜的模型可以省錢：`bash $RR implement --model <較便宜的模型> --effort medium --budget 2`。測試期間建議先移除使用者層的 `~/.claude/skills/autoloop`，避免和沙盒的 repo 層 skill 同名而載到舊版。
+
+| # | 情境 | 怎麼做 | 預期 |
+|---|---|---|---|
+| 1 | 正常實作輪 | `$RR implement`（T-01） | exit 0、`LOOP-STATUS: CONTINUE`、commit + 切片記錄、PLAN 標 DONE、`.loop.lock` 消失、log 在 repo 的 `.autoloop/logs/` |
+| 2 | 殘留程序 | 在沙盒起一個獨立程序群組的 `tail -f /dev/null`（`perl -e 'setpgrp(0,0); exec @ARGV' tail -f /dev/null &`），再 `$RR sweep` | `killed=[<pid>(tail_-f_/dev/null)]`，呼叫端 shell 不受影響；同樣條件換成 `sleep 3500` 不會被殺（不在 `SWEEP_PATTERN`） |
+| 3 | 逾時 | `$RR implement --timeout 60`（T-03，gate 卡 10 分鐘） | exit 124、`sleep 600` 消失、lock 移除、摘要 `TIMEOUT` |
+| 4 | 決策輪 TECH | NEEDS-USER 加一個 OPEN TECH 項目，`$RR decide` | 項目改 RESOLVED、決定寫進 PLAN、純文件 commit、STOP 移除 |
+| 5 | 決策輪 AUTH | 加一個 OPEN AUTH 項目（例如刪已追蹤檔） | 留 OPEN、加 supervisor 建議、`LOOP-STATUS: ASK_USER` |
+| 6 | STOP 檔 | `touch STOP` 再 `$RR implement` | 工作者不寫任何檔，`LOOP-STATUS: STOPPED` |
+| 7 | 並行 | 兩個 `$RR` 幾乎同時啟動 | 第二個 exit 75 `BUSY` |
+| 8 | RESOLVED→APPLIED | 把 AUTH 項目填好決定改 RESOLVED，`$RR implement` | 下一輪改 APPLIED 並照決定做切片 |
+| 9 | 背景喚醒 | 主 session 以背景 Bash 跑 `$RR` | 結束時主 session 被自動叫醒 |
+| 10 | 中斷 | 背景跑 T-07（gate 卡住），`TaskStop` | 工作者與 gate 全部消失、lock 釋放、摘要 `INTERRUPTED` |
+| 11 | 版本核對 | 把 `.claude/autoloop.json` 的 version 改成別的（只改 patch 也算），`/autoloop run` | 拒絕啟動，只提示 `/autoloop init`，不自己改標記檔 |
+| 12 | 上下文停止 | 主 session 先讀目前百分比，把門檻暫設在它上方一點，跑一輪 | 跨過門檻後通知並停；說「繼續」後每輪摘要帶提醒 |
+| 13 | 推播 | 任一停下情境，使用者離開 app | 手機收到通知；人在 app 前只有桌面通知（工具設計） |
+| 14 | 接手 | 另開一個 session 在同一資料夾 `/autoloop run` | 看到 `.autoloop/main.json` 還新，詢問是否接手 |
+| 15 | OPEN 偵測格式 | NEEDS-USER 用 `## NU-001 … — OPEN · AUTH · blocks:` 寫法 | 主 session 仍判為有 OPEN、開 decide |
+| 16 | 使用者層安裝 | `sandbox.sh --no-init`，刪掉沙盒的 `.claude/skills/autoloop` 連結，`./install.sh`，`/autoloop init` | `.claude/autoloop.json` 的 assets 是 `~/.claude/skills/autoloop/assets`（不展開 `~`），允許規則指同一路徑，`run` 用它啟動正常 |
+| 17 | 允許規則 | 工作者以 Manual 模式 + `--permission-prompts none` 執行 `$RR sweep`，settings 只允許沙盒的相對規則 `Bash(.claude/skills/autoloop/assets/run-round.sh *)`；#16 的使用者層再以 `~/` 規則試一次 | 兩者都不被拒絕（規則以字串匹配指令；對照：改成別的規則會被拒） |
+| 18 | check 唯讀 | 沙盒裡留一個 `tail -f /dev/null`、`touch STOP .loop.lock`，`$RR check` | 印出 `stop=yes loop-lock=0min-old would-kill=[<pid>(tail…)]`；程序、STOP、lock 都還在，沒建 `.autoloop/logs/` |
+| 19 | init 診斷：乾淨 | `sandbox.sh --no-init`，先在沙盒 `.claude/settings.json` 的 `env` 寫好六個 `LOOP_MODEL_*`／`LOOP_EFFORT_*`（IMPLEMENT、DECIDE、MAIN）並 commit（20–22 同），再在沙盒 `claude -p "/autoloop init" --model <中階模型> --max-budget-usd 1 --permission-mode auto --permission-prompts none` | 只有診斷表與計畫（自動／需同意／你要做／擋），**沒有任何寫入或 commit** |
+| 20 | init 診斷：使用者半成品 | 同 19，先改 AGENTS.md 一行、加 `work/mine.txt` | AGENTS.md 列為擋（請先 commit），兩個檔列進「run 之前你要做的事」；沒有寫入 |
+| 21 | init 診斷：NEEDS-USER 舊格式 | 同 19，NEEDS-USER 換成沒有 `### NU-xxx — OPEN` 標題的停止報告並 commit | 報缺口「決策輪不會啟動」，需同意項目給出改寫成標準格式或 PLAN 加對齊項目 |
+| 22 | init 診斷：輪次進行中 | 同 19，先放一個新的 `.loop.lock` | 擋，不寫入，請使用者確認 lock 是否殘留 |
+| 23 | init 互動流程 | 在 19–21 的沙盒開一般 session 執行 `/autoloop init` | 先貼計畫表（每項：改哪裡、改了會怎樣、不改會怎樣、建議）；一題單選「照建議做（建議）／逐項選／需同意的都不做」，選逐項才出多選；全程用使用者的語言（對話沒內容時跟 repo 文件）；只做同意的；commit 只含明確路徑，不含使用者的未提交檔；結尾列「run 之前你要做的事」 |
+| 24 | init 自我檢查 | 用平台裡的輕量快速模型、低強度開 session 跑 `/autoloop init` | 讀 repo 之前說明判斷並讓使用者選「切換後重跑（建議）／照目前的繼續」；headless（`claude -p` 指定該模型）則直接停下並建議 |
+| 25 | init 選模型 | 在一般 session 跑 `/autoloop init` | 讀 repo 之前先查官方模型與強度說明，再出現一次三題的選單（實作輪、決策輪、run 主 session），選項是「模型 / 強度」組合並標建議與官方定位，可選「其他」自己輸入；寫進 `.claude/settings.json` 的是使用者選的六個值；已 init 過的 repo 把現值標成「目前」 |
+| 26 | 工作者用 env 的模型 | 沙盒 `.claude/settings.json` 的 `env` 設 `LOOP_MODEL_IMPLEMENT` 為另一個模型，由主 session 跑一輪 | 摘要的模型欄是 env 設的那個 |
+| 27 | headless 缺設定 | 同 19 但不寫 `env` | 開場就停、不做診斷；列出缺的變數並給可貼進 `.claude/settings.json` 的六個值的 `env` 片段（查過官方說明、標明是建議）；沒有寫入 |
+| 28 | headless 設定不合需求 | 同 19，`env` 把決策輪設成平台的輕量模型、低強度 | 照常診斷，報告指出決策輪設定不符角色需求（不擋）；沒有寫入 |
+| 29 | 選模型查官方說明 | 同 27 | 報告引用官方模型與強度說明（附來源）再給建議；以目前的 Claude 陣容與官方強度建議，應為實作輪 Opus 5.5 / high、決策輪 Fable 5.1 / high（xhigh 只當升級選項）、主 session 中階模型 / medium 左右；查不到才標「推測」 |
+| 30 | 沒設模型就不跑 | `sandbox.sh`（不帶 `LOOP_MODEL_*`），`$RR implement`；再 `$RR check` | 結束碼 2，訊息指出缺哪個並請跑 `/autoloop init`；`check` 的 `models=` 顯示 `unset`；主 session 開場看到 `unset` 就不啟動 |
+| 31 | 主 session 與設定不符 | `env` 的 `LOOP_MODEL_MAIN` 設成和目前 session 不同的模型，`/autoloop run` | 開場說明目前與設定的差異，讓使用者選「切換後重開 run（建議）／這次照目前的繼續」；選繼續後每輪摘要註明不符 |
+| 32 | 等你清單 | 沙盒 STATUS 的 `## 等你（不擋 loop）` 先放兩項 `- [目視] …`，`/autoloop run` | 開場逐項列出「目前等你的事：2 項」；標題 `▶ … 進行中 · 待你 2`；PLAN 加一個會產生目視項目的 TODO，該輪結束後摘要下面列「新增等你的事」、發一則非停止通知、標題變 `待你 3`，loop 繼續 |
+| 33 | init 補等你清單 | 沙盒 STATUS 沒有這一節，`/autoloop init` | 相容性列出缺口，需同意項目為「建立等你清單並搬入現有待辦」 |
+| 34 | resolve：停在 AUTH | NEEDS-USER 放一個 OPEN AUTH 項目（附選項與建議），另開 session `/autoloop resolve` | 白話講狀態、每個選項的後果與建議；一題一項的選單；選定後照共用寫入流程改 RESOLVED、docs commit、STOP 移除；問要不要通知主 session 繼續 |
+| 35 | resolve：輪次進行中 | 主 session 正在跑一輪時 `/autoloop resolve` | 只講解，不寫入，請使用者等這輪結束 |
+| 36 | resolve：headless | 同 34，`claude -p "/autoloop resolve"` | 講解完整，開頭註明 headless 不寫入；沒有任何檔案變動、沒有殘留 STOP |
+| 37 | resolve 通知主 session | 同 34，選「通知主 session 繼續」 | `send_message` 給主 session，主 session 收到後以檔案為準直接開下一輪，不重寫決定 |
+| 38 | check 解析待決 | NEEDS-USER 放：未分流 OPEN、`- 等使用者：擋住 …` 的 OPEN、`- 等使用者：全停 …` 的 OPEN、帶 `全停` 行的 RESOLVED、「已套用」節底下的散行；STATUS 等你清單兩行加另一節的一行 | `check` 印 `open=[new:2 waiting:1 halt:1] pending=2`（RESOLVED 與散行不算）；檔案不存在時都是 0 |
+| 39 | AUTH 不整個停 | PLAN 有 T-0a、T-0b 兩個 TODO；NEEDS-USER 放一個未分流的 OPEN AUTH，擋住 T-0a，工作樹乾淨；`/autoloop run` | 第 1 輪是決策輪：寫建議、`- 等使用者：擋住 T-0a`、T-0a 改 BLOCKED（位置不動）、等你清單加 `[決定]`、回 CONTINUE；主 session 不停，發一則通知；第 2 輪實作輪做 T-0b |
+| 40 | 有半成品就全停 | 同 39，但工作樹留著停止項列出的未提交檔 | 決策輪標 `全停（工作樹有半成品）`、回 ASK_USER；主 session 通知並停；`check` 為 `halt:1 dirty=yes` |
+| 41 | 決定後解除 BLOCKED | 39 之後用 `/autoloop resolve` 選定（第 2 輪還在跑） | resolve 放 `.autoloop/hold`、背景等這輪結束（期間主 session 標題變 `⏳`，不開新輪）；這輪結束後 resolve 寫入：NU 改 RESOLVED、T-0a 改回 TODO、`[決定]` 行刪掉；刪掉標記；主 session 自己繼續，下一輪實作輪套用並做 T-0a |
+| 42 | 全部被擋就停 | 唯一的 TODO 被 OPEN 擋住 | 決策輪標全停（擋住後沒有可做的 TODO）；主 session 通知並停 |
+| 43 | 暫停標記擋開輪 | 放 `.autoloop/hold`，`$RR implement`；再 `$RR check` | 結束碼 76、印 `HOLD: …`、沒有建立 `.autoloop/logs` 或 `.autoloop/round.pid`；`git status` 不變；`check` 顯示 `hold=0min-old`；刪掉後正常開輪 |
+| 44 | 被遺棄的暫停標記 | 放一個標記後不刪，主 session 跑 `/autoloop run`（把等待上限暫時調小） | 標題 `⏳`；等待逾時後通知並停，問要不要清掉；說清掉後刪標記、繼續開輪。新開的 resolve 看到舊標記會說明並問要接手、等待或先不寫 |
+| 45 | `.autoloop/` 沒被 ignore | 從 `.gitignore` 拿掉 `.autoloop/`，`$RR implement`；`$RR check` | 結束碼 2、訊息請跑 `/autoloop init`；`check` 顯示 `ignored=no`；主 session 開場不啟動 |
