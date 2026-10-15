@@ -50,7 +50,7 @@ init 先做**開場**（自我檢查、平台、選模型），再分三段：**
 
 1. **自我檢查**：拿自己目前的模型與推理強度對照「init session」的需求。強度用 `printenv CLAUDE_EFFORT` 取得（Claude Code 會設成 low／medium／high／xhigh／max；上下文裡的 `<reasoning_effort>` 數字沒有對應表，不要拿它推斷）；其他平台用它自己的方式，拿不到就說拿不到，不要猜。不符或拿不準 → 用 AskUserQuestion 說明判斷（目前是什麼、init 需要什麼、你平台上建議哪個模型與強度），讓使用者選「切換後重跑（建議）」或「照目前的繼續」；選切換就停，什麼都不做。headless 時問不了：明顯不足就停下並建議，拿不準就繼續並在報告開頭註明。
 2. **平台**：這裡是 Claude Code 且有 `claude` CLI → 照常。不是 → 說明 `run-round.sh` 與 run 主迴圈依賴 Claude Code，請使用者看 `$A/RUNNER.md`；使用者同意時，依 RUNNER.md 為這個平台寫一支執行器（放哪裡由使用者決定，路徑之後寫進 `.claude/autoloop.json` 的 `runner`），並逐項跑過 RUNNER.md 的驗收清單；通過前不建議執行 run。其餘 init 步驟照做。
-3. **選模型**：先依「對照方法」查官方說明，再用一次 AskUserQuestion 問三題——實作輪、決策輪、run 主 session。每題的選項是「模型 / 強度」組合（2–4 個，例如同一模型的兩個強度、或兩個模型），最符合的放第一個並標「（建議）」，每個選項的說明寫官方定位與為什麼適合這個角色；選單內建的「其他」讓使用者自己輸入任何組合。已 init 過的 repo 把目前 `env` 的組合標成「目前」。**寫進設定的一定是使用者選的**，AI 不代選；使用者三題都選建議，就等於交給 AI。結果在「寫設定」寫進 `env`。
+3. **選模型**：先讀 repo 的 `.claude/settings.json`（及 `.claude/settings.local.json`）的 `env`。六個 `LOOP_MODEL_IMPLEMENT`／`LOOP_EFFORT_IMPLEMENT`／`LOOP_MODEL_DECIDE`／`LOOP_EFFORT_DECIDE`／`LOOP_MODEL_MAIN`／`LOOP_EFFORT_MAIN` **都有值** → 只問一題 AskUserQuestion「沿用目前的模型與強度？」，題目裡列出三個角色目前的「模型 / 強度」，選項「沿用（建議）」／「重新選擇」。選沿用就**不查官方說明、不問三題**，這六個鍵在「寫設定」時原樣保留。選「重新選擇」，或六個值不齊（已有的標成「目前」、只補問缺的角色也可）→ 才依「對照方法」查官方說明，再用一次 AskUserQuestion 問三題——實作輪、決策輪、run 主 session。每題的選項是「模型 / 強度」組合（2–4 個，例如同一模型的兩個強度、或兩個模型），最符合的放第一個並標「（建議）」，每個選項的說明寫官方定位與為什麼適合這個角色；選單內建的「其他」讓使用者自己輸入任何組合。**寫進設定的一定是使用者選的**，AI 不代選；使用者三題都選建議，就等於交給 AI。結果在「寫設定」寫進 `env`。
    **headless 時不問、也不用任何預設值**：讀 repo 的 `.claude/settings.json`（及 `.claude/settings.local.json`）的 `env` 與目前的環境變數，`LOOP_MODEL_IMPLEMENT`、`LOOP_EFFORT_IMPLEMENT`、`LOOP_MODEL_DECIDE`、`LOOP_EFFORT_DECIDE`、`LOOP_MODEL_MAIN`、`LOOP_EFFORT_MAIN` 六個都要有值。缺任何一個 → 停下，不做診斷，回報缺哪幾個，並給出可以直接貼進 `.claude/settings.json` 的 `env` 片段（依「對照方法」查過官方說明後填好，註明是建議），請使用者寫好後重跑。六個都有 → 拿它們對照角色需求，明顯不符的在報告裡指出（不擋），再繼續診斷。
 
 ## 1. 診斷（唯讀）
@@ -135,7 +135,7 @@ init 先做**開場**（自我檢查、平台、選模型），再分三段：**
 1. `.claude/autoloop.json`：`{"version":"<cat $A/VERSION>","build":"<cat $A/BUILD，沒有就 none>","assets":"<$A 的文字路徑>"}`（非 Claude Code 平台另加 `"runner":"<執行器路徑>"`）。這是 repo 的版本標記：`version` 是 semver、只在發布時動；`build` 是安裝時產生的識別，每次重裝都不同。`run` 開場和 `run-round.sh` 每次開輪都要求兩者和 skill 完全相同，不同就要求重跑 init。
 2. `.claude/settings.json`：`permissions.allow` 加 `"Bash(<$A 的文字路徑>/run-round.sh *)"`（例如 `Bash(~/.claude/skills/autoloop/assets/run-round.sh *)`；這是窄規則，auto 模式下仍有效、在分類器之前判定，主 session 啟動工作者才不會被臨場擋下）；新 repo 另加 `"effortLevel": "high"`、deny `git push`、只預先允許明確列出的安全指令。已有內容就合併，不動其他鍵。
 3. `.gitignore` 確保有 `STOP`、`.loop.lock`、`.autoloop/`（沿用檔內既有的寫法，例如前導 `/`）。`.autoloop/` 放 autoloop 自己的執行狀態（`round.pid`、`hold`、`parked`、`main.json`、`logs/`），沒被 ignore 時 `run-round.sh` 拒絕開輪；`STOP`、`.loop.lock` 留在根目錄，因為 repo 自己的 harness 用它們。
-4. `env`：開場選的六個 `LOOP_MODEL_*`、`LOOP_EFFORT_*`（一律明寫），加上使用者同意的 `LOOP_SWEEP_PATTERN`、`LOOP_TIMEOUT`、`LOOP_BUDGET`。
+4. `env`：開場選的六個 `LOOP_MODEL_*`、`LOOP_EFFORT_*`（一律明寫；使用者選「沿用」就不動這六個鍵），加上使用者同意的 `LOOP_SWEEP_PATTERN`、`LOOP_TIMEOUT`、`LOOP_BUDGET`。
 5. 試跑 `bash <$A 的文字路徑>/run-round.sh check`，確認允許規則讓它不必核准就能跑；不要用 `sweep` 試跑（它會真的殺程序）。
 6. commit（`chore: autoloop <版本>` 或與 harness 一起），只 add 明確路徑，不含停止記錄清單與使用者的未提交檔。不 push。
 
