@@ -47,5 +47,5 @@ elif [ "$BRANCH" = main ] && git rev-parse --is-inside-work-tree >/dev/null 2>&1
   fi
 fi
 
-bash -n $A/run-round.sh && bash -n $A/ctx-usage.sh && bash -n install.sh && bash -n tools/release.sh
+for s in skills/*/assets/*.sh install.sh tools/release.sh; do bash -n "$s" || { echo "FAIL: syntax $s"; fail=1; }; done
 [ "$fail" = 0 ] && echo "OK" || exit 1

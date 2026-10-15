@@ -39,6 +39,17 @@ git clone https://github.com/Youmenomi/skills.git && cd skills && ./install.sh
 - 執行器（`run-round.sh`）與主迴圈依賴 Claude Code。其他平台：`skills/autoloop/assets/RUNNER.md` 寫明執行器必須保證的行為與驗收清單，init 會請該平台的 AI 依它寫出自己的執行器。
 - 桌面 app 以外的環境少了標題、側欄藍點與手機推播，其餘相同（`assets/run.md` 內有降級規則）。
 
+### claudeloop — 自動開發 loop，桌面 app 版（試作中）
+
+autoloop 的後繼，只支援 Claude 桌面 app 的 Code tab。差別在於工作者不是 `claude -p` 程序，而是主 session 用 `start_session` 開的獨立 session，所以背景 gate 不會被丟掉、卡權限看得到、側欄看得到每一輪；主 session 就是你的窗口，問狀況、插需求、回答問題、停或繼續都在同一個 session 說。
+
+| 子指令 | 做什麼 |
+|---|---|
+| `/claudeloop init` | 和 autoloop 的 init 同構：建或瘦身 harness、選三個角色（工作者、顧問、主 session）的模型、寫允許規則、ignore 與 `.claude/claudeloop.json`。可以直接在 autoloop 的 repo 上跑，兩邊的標記互不影響 |
+| `/claudeloop run` | 主 session 每輪 `loop.sh check` 挑角色（NEEDS-USER 有沒分流的 OPEN 就開顧問，否則開工作者做 PLAN 最上面可做的一項）、`start_session` 開 session、背景跑 `loop.sh watch` 當看門狗、收一行 `LOOP-STATUS`、留一行摘要；顧問把要你決定的事寫成簡報，主 session 照貼、問你、在輪間寫入；上下文到門檻就開下一代主 session 交棒 |
+
+和 autoloop 的機制差異：沒有 hold、parked、round.pid 與 STOP 的 by 協定，主 session 是唯一的輪間寫入者；停滯偵測與 token 上限在 `loop.sh watch`（看 `claude agents --json`、transcript mtime、子程序 CPU）；回合結束不等於做完，主 session 只認最後回覆的 `LOOP-STATUS` 行。PLAN 項目多了可選的 `- 前置：` 與 `- 獨占：`，第一期單工作者，第二期平行。驗證清單在 `tests/claudeloop/CASES.md`。
+
 ## 結構
 
 ```
