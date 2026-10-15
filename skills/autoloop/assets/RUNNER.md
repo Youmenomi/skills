@@ -31,7 +31,7 @@
 
 **啟動工作者**
 - 以該平台的無頭（非互動）模式執行一個代理：prompt 是上面的檔案內容；指定模型與強度；不跳出任何權限詢問（沒人在看）；有費用上限就帶上；stdin 關閉。
-- 預設關掉代理的背景功能（Claude Code：對工作者程序設 `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1`，Agent 與 Bash 工具就沒有 `run_in_background`），因為單回合的工作者一結束回合，背景的子代理和指令都會跟著消失；`LOOP_BACKGROUND_TASKS=1` 才打開。`check` 與啟動行印 `bgtasks=off|on`。
+- 預設關掉代理的背景功能（Claude Code：對工作者程序設 `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1`，Agent 與 Bash 工具就沒有 `run_in_background`），因為單回合的工作者一結束回合，背景的子代理和指令都會跟著消失；`LOOP_BACKGROUND_TASKS=1` 才打開。`check` 與啟動行印 `bgtasks=off|on`。同時把單次前景指令的上限拉到整輪逾時（Claude Code：`BASH_MAX_TIMEOUT_MS=<LOOP_TIMEOUT 毫秒>`、`BASH_DEFAULT_TIMEOUT_MS=600000`；呼叫端已設定的值優先），啟動行印 `bash-max=<秒>s`，長 gate 不必拆。
 - 輸出要能取得：最後的回覆文字、是否錯誤、輪數、費用、被拒絕的工具呼叫數。原始輸出存 `.autoloop/logs/<時間戳>-<角色>.json`（不是 JSON 也照存），stderr 存同名 `.err`。
 
 **隔離與終止**

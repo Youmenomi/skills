@@ -61,6 +61,10 @@ BUDGET=${LOOP_BUDGET:-20}
 # sessions are untouched). Cost: one Bash call is capped at 10 minutes, so long gates must be split.
 # LOOP_BACKGROUND_TASKS=1 in the repo env turns background tasks back on for its workers.
 BGTASKS=off; [ "${LOOP_BACKGROUND_TASKS:-}" = 1 ] && BGTASKS=on
+# Without background tasks a gate must finish inside one foreground Bash call, and Claude Code caps
+# that at 10 minutes by default. Raise the cap to the round's own timeout (BASH_MAX_TIMEOUT_MS) and
+# the default a worker gets when it names no timeout to 10 minutes (BASH_DEFAULT_TIMEOUT_MS), so a
+# 25-minute gate just needs the worker to pass a timeout; nothing has to be split or backgrounded.
 while [ $# -gt 0 ]; do
   case "$1" in
     --model) MODEL=$2; shift 2 ;;
@@ -215,13 +219,14 @@ fi
 # --- launch the worker in its own process group --------------------------------
 START=$(date +%s)
 [ "$BGTASKS" = on ] || export CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1
+export BASH_MAX_TIMEOUT_MS=${BASH_MAX_TIMEOUT_MS:-$(( TIMEOUT * 1000 ))} BASH_DEFAULT_TIMEOUT_MS=${BASH_DEFAULT_TIMEOUT_MS:-600000}
 perl -e 'setpgrp(0,0); exec @ARGV or die "exec: $!"' -- \
   "$CLAUDE" -p "$(cat "$PROMPT")" \
   --permission-mode auto --permission-prompts none \
   --model "$MODEL" --effort "$EFFORT" --max-budget-usd "$BUDGET" \
   --output-format json > "$OUT" 2> "$ERR" < /dev/null &
 PID=$!
-echo "round started: role=$ROLE model=$MODEL effort=$EFFORT pid=$PID timeout=${TIMEOUT}s bgtasks=$BGTASKS log=$OUT"
+echo "round started: role=$ROLE model=$MODEL effort=$EFFORT pid=$PID timeout=${TIMEOUT}s bgtasks=$BGTASKS bash-max=$(( BASH_MAX_TIMEOUT_MS / 1000 ))s log=$OUT"
 # If this script is stopped (TaskStop, Ctrl-C, kill), take the worker group down with it.
 # The stopper (TaskStop) may SIGKILL this script moments after the TERM, so do the
 # cheap, important things first: free the locks and write the summary; sweep last.

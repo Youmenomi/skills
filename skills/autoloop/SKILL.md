@@ -79,7 +79,7 @@ init 先做**開場**（自我檢查、平台、選模型），再分三段：**
 7. **設定**：`.claude/autoloop.json`、允許規則、`.gitignore` 的 loop 條目缺哪些（`check` 的 `ignored=no` 代表 `.autoloop/` 還沒被 ignore）；gates 用到的長駐程序是否在 `run-round.sh` 的 `SWEEP_PATTERN`（vite、node、npm、blender、cargo、playwright、chrom*、python、tail…）裡；`check` 的 `would-kill` 不是空的（例如使用者開著的 dev server）→ 列成「你要做」：run 每輪結束都會清掉它們，要保留就改 `LOOP_SWEEP_PATTERN` 或別在 repo 目錄裡跑。用最近幾個切片記錄的實際耗時估 `LOOP_TIMEOUT`（最長一輪的兩倍）與 `LOOP_BUDGET`。
 8. **新 repo 的盤點**：建置／測試／lint 指令、既有指令檔、測試工具、既有進度文件與大小、gates 會不會啟動長駐子程序。
 
-可調參數都放 repo 的 `.claude/settings.json` 的 `env`，不碰全域設定：`LOOP_MODEL_IMPLEMENT`／`LOOP_EFFORT_IMPLEMENT`／`LOOP_MODEL_DECIDE`／`LOOP_EFFORT_DECIDE`／`LOOP_MODEL_MAIN`／`LOOP_EFFORT_MAIN`（開場選的）、`LOOP_TIMEOUT`（秒，預設 5400）、`LOOP_BUDGET`（美元，預設 20）、`LOOP_SWEEP_PATTERN`、`LOOP_CTX_WINDOW`（主 session 的上下文視窗 token 數，`ctx-usage.sh` 猜不準時設）、`LOOP_NOTIFY_CMD`（非桌面 app 環境的通知指令）、`LOOP_BACKGROUND_TASKS`（預設不設：工作者沒有背景子代理與背景指令，單次 Bash 最長 10 分鐘；只有 gate 無法拆、確定需要時才設 `1`）。
+可調參數都放 repo 的 `.claude/settings.json` 的 `env`，不碰全域設定：`LOOP_MODEL_IMPLEMENT`／`LOOP_EFFORT_IMPLEMENT`／`LOOP_MODEL_DECIDE`／`LOOP_EFFORT_DECIDE`／`LOOP_MODEL_MAIN`／`LOOP_EFFORT_MAIN`（開場選的）、`LOOP_TIMEOUT`（秒，預設 5400）、`LOOP_BUDGET`（美元，預設 20）、`LOOP_SWEEP_PATTERN`、`LOOP_CTX_WINDOW`（主 session 的上下文視窗 token 數，`ctx-usage.sh` 猜不準時設）、`LOOP_NOTIFY_CMD`（非桌面 app 環境的通知指令）、`LOOP_BACKGROUND_TASKS`（預設不設：工作者沒有背景子代理與背景指令，Bash 一律前景、單次上限等於 `LOOP_TIMEOUT`；只有確定需要背景時才設 `1`）。
 
 ## 2. 計畫（給使用者看一次）
 
