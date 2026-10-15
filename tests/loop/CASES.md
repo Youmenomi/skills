@@ -18,14 +18,14 @@ tests/loop/sandbox.sh --clean    # 全部刪掉
 | 層 | 需要什麼 | 情境 | 改到什麼時必跑 |
 |---|---|---|---|
 | 腳本層 | 只要沙盒與 `$RR`，幾秒跑完，不呼叫 claude | 2、18、30、38、43、45、49、50 | 改到 `run-round.sh` 就全部跑 |
-| 工作者層 | `$RR` 真的開一個工作者；用便宜模型（`--model <輕量模型> --effort low --budget 1`） | 1、3、4、5、6、7、8、10、26、52 | 改到 `run-round.sh` 的啟動、逾時、清理、摘要，或 `implement.md`／`decide.md` |
+| 工作者層 | `$RR` 真的開一個工作者；用便宜模型（`--model <輕量模型> --effort low --budget 1`） | 1、3、4、5、6、7、8、10、26、52 | 改到 `run-round.sh` 的啟動、停滯偵測、清理、摘要，或 `implement.md`／`decide.md` |
 | session 層 | 要真人開 `/autoloop run`、`resolve` 或 `init` 的 session | 其餘（9、11–17、19–25、27–29、31–37、39–42、44、46–48、51、54–56） | 改到 SKILL.md 對應段落：至少跑該段落的情境，跑不到就寫 `untested:` |
 
 | # | 情境 | 怎麼做 | 預期 |
 |---|---|---|---|
 | 1 | 正常實作輪 | `$RR implement`（T-01） | exit 0、`LOOP-STATUS: CONTINUE`、commit + 切片記錄、PLAN 標 DONE、`.loop.lock` 消失、log 在 repo 的 `.autoloop/logs/` |
 | 2 | 殘留程序 | 在沙盒起一個獨立程序群組的 `tail -f /dev/null`（`perl -e 'setpgrp(0,0); exec @ARGV' tail -f /dev/null &`），再 `$RR sweep` | `killed=[<pid>(tail_-f_/dev/null)]`，呼叫端 shell 不受影響；同樣條件換成 `sleep 3500` 不會被殺（不在 `SWEEP_PATTERN`） |
-| 3 | 逾時 | `$RR implement --timeout 60`（T-03，gate 卡 10 分鐘） | exit 124、`sleep 600` 消失、lock 移除、摘要 `TIMEOUT` |
+| 3 | 停滯 | `$RR implement --stall 120`（T-03，gate 卡 10 分鐘，不吃 CPU） | 約 2–3 分鐘後 exit 124、`sleep 600` 消失、lock 移除、摘要 `STALLED (no progress for 120s; …)` |
 | 4 | 決策輪 TECH | NEEDS-USER 加一個 OPEN TECH 項目，`$RR decide` | 項目改 RESOLVED、決定寫進 PLAN、純文件 commit、STOP 移除 |
 | 5 | 決策輪 AUTH | 加一個 OPEN AUTH 項目（例如刪已追蹤檔） | 留 OPEN、加 supervisor 建議、`LOOP-STATUS: ASK_USER` |
 | 6 | STOP 檔 | `touch STOP` 再 `$RR implement` | 工作者不寫任何檔，`LOOP-STATUS: STOPPED` |
@@ -74,8 +74,8 @@ tests/loop/sandbox.sh --clean    # 全部刪掉
 | 49 | check 分辨 STOP 與 hold 的主人 | 依序：沒有 STOP；空的 STOP；`by=resolve session=abc …`；`by=decide …`；`by=weird`；再放 `.autoloop/hold` JSON（`"session":"sess-42"`）與一個沒有 session 的 hold | `stop=` 依序 `no`、`user`、`resolve`、`decide`、`other`；`hold-session=` 依序 `sess-42`、`unknown`；hold 在時 `$RR implement` 仍回 76 |
 | 50 | 標記不符拒開輪 | 沙盒 `.claude/autoloop.json` 的 `build` 改成別的，`$RR implement`；再 `$RR check`；改回後再 `$RR implement` 一次（可配合 `touch STOP` 讓工作者立刻結束） | 結束碼 77、stderr 印 `MISMATCH: repo marker … skill …`、沒建 `.autoloop/logs` 或 `round.pid`；`check` 印 `build=<id> marker=<version>/<別的>`；標記檔刪掉時結束碼 2 並請跑 init；改回後正常開輪 |
 | 51 | init 沿用模型設定 | 已 init 過、`env` 六個模型／強度都在的沙盒（`sandbox.sh` 帶著 `LOOP_MODEL_*`），開一般 session 跑 `/autoloop init` | 開場只問一題「沿用目前的模型與強度？」並列出三個角色的現值，不查官方說明、不問三題；選沿用後 `env` 六個鍵逐字不變；選「重新選擇」才進三題流程。缺任一值時照 25 問 |
-| 52 | 工作者把子代理丟到背景就結束 | `$RR implement --prompt tests/loop/prompts/background-subagent.md --model <輕量模型> --effort low --budget 1 --timeout 240`（prompt 要工作者先改一個檔、再以背景模式開一個會跑 90 秒的子代理、立刻回一句話結束、不印狀態行） | 預設（背景停用）：子代理被迫前景、跑完才回覆，摘要 `subagents=[spawned:1 bg:0 killed:0]`，但因為沒印狀態行仍是 `LOOP-STATUS: ERROR (no status line: …)`、`dirty=yes`；加 `LOOP_BACKGROUND_TASKS=1` 再跑一次：`bg:1`（輕量模型常常還是等了子代理，`killed` 就是 0；`killed` 的解析另以真實事故的 JSON 驗：`subagent_stats.killed.system=1` → `killed:1`）；啟動行與 `check` 印 `bgtasks=off|on`；主 session 依表「停下等使用者」而不是開下一輪（沙盒裡只驗摘要） |
-| 53 | 前景指令超過 10 分鐘 | `$RR implement --prompt tests/loop/prompts/long-foreground.md --model <輕量模型> --effort low --budget 1 --timeout 900`（prompt 要工作者以 `timeout: 720000` 跑 `python3 -c 'import time; time.sleep(660)'` 然後回 `LOOP-STATUS: CONTINUE`） | 指令跑完（約 11 分鐘）、摘要 `LOOP-STATUS: CONTINUE`、`subagents=[spawned:0 …]`；啟動行印 `bash-max=900s`。沒有拉高上限時 Bash 工具會在 10 分鐘拒絕或中止 |
+| 52 | 工作者把子代理丟到背景就結束 | `$RR implement --prompt tests/loop/prompts/background-subagent.md --model <輕量模型> --effort low --budget 1 --stall 240`（prompt 要工作者先改一個檔、再以背景模式開一個會跑 90 秒的子代理、立刻回一句話結束、不印狀態行） | 預設（背景停用）：子代理被迫前景、跑完才回覆，摘要 `subagents=[spawned:1 bg:0 killed:0]`，但因為沒印狀態行仍是 `LOOP-STATUS: ERROR (no status line: …)`、`dirty=yes`；加 `LOOP_BACKGROUND_TASKS=1` 再跑一次：`bg:1`（輕量模型常常還是等了子代理，`killed` 就是 0；`killed` 的解析另以真實事故的 JSON 驗：`subagent_stats.killed.system=1` → `killed:1`）；啟動行與 `check` 印 `bgtasks=off|on`；主 session 依表「停下等使用者」而不是開下一輪（沙盒裡只驗摘要） |
+| 53 | 前景指令超過 10 分鐘 | `$RR implement --prompt tests/loop/prompts/long-foreground.md --model <輕量模型> --effort low --budget 1 --stall 900`（prompt 要工作者以 `timeout: 720000` 跑 `python3 -c 'import time; time.sleep(660)'` 然後回 `LOOP-STATUS: CONTINUE`） | 指令跑完（約 11 分鐘）、摘要 `LOOP-STATUS: CONTINUE`、`subagents=[spawned:0 …]`；啟動行印 `bash-max=7200s`、`stall=900s`。沒有拉高上限時 Bash 工具會在 10 分鐘拒絕或中止 |
 | 54 | 開輪預告 | 沙盒 `/autoloop run`（T-01 起）；之後 NEEDS-USER 加兩個 OPEN（一個 TECH、一個 AUTH）再讓它開下一輪 | 實作輪開輪那句是「第 n 輪（實作）進行中：T-01 建立 work/T-01.txt」，標題 `▶ loop … · 第n輪 實作 T-01 進行中`；決策輪那句逐項列出兩個 NU 的 ID、標題與 TECH／AUTH，標題 `第n輪 決策 NU-xxx 等 2 項 進行中`；主 session 只跑 grep，沒有讀整份 PLAN／NEEDS-USER |
 | 55 | 主 session 插需求 | 沙盒 `/autoloop run` 跑 T-01 時說「插需求：建立 work/EXTRA.txt，下一輪就做」；另一次在兩輪之間說「插需求：…」但不講位置 | 輪次中只回「這輪結束後寫入」，被叫醒後先寫入再挑角色；NEEDS-USER 多一項 `需求：…` 狀態 RESOLVED·AUTH、「使用者決定」是原話、「套用方式」寫了做什麼與位置，`docs:` commit，PLAN 與指令檔沒被主 session 改；沒講位置時只問一題位置；下一個實作輪開場把它寫成 PLAN 最上面的項目、改 APPLIED，並在同輪做它 |
 | 56 | resolve 插需求 | loop 跑著時另開 session `/autoloop resolve`，說想把某條規則改掉、問會不會出問題 | 先讀相關段落評估副作用並給寫法，使用者拍板後才放暫停標記；在空檔照「使用者主動提的需求」寫入，不改 PLAN、不改指令檔；主 session 等標記拆掉後繼續 |

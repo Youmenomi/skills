@@ -22,7 +22,7 @@
 - 主 session：`.autoloop/parked`（停著等決定時一定有，`session` 是它的 id）與 `.autoloop/main.json`（`sessionId` 是 `CLAUDE_CODE_SESSION_ID`、`updatedAt`、`round`）；桌面 app 用 `list_sessions` 找 cwd 是這個 repo、標題以 `▶`／`⏸`／`⚠`／`■` `loop` 開頭、最近活動的那個，記下它的 session id 與標題。
 - 最近三輪的 `.autoloop/logs/*.summary`；需要時讀停下那輪 `.json` 的 `.result` 前段（不讀整個 JSON）。
 - NEEDS-USER 的 OPEN 項目（`grep -nE '^#{2,4} +NU-[0-9]+.*\bOPEN\b'`），逐項讀全文；STATUS 的停止記錄與等你清單；項目提到的切片記錄、證據檔，必要時看截圖。
-- 歸類狀態：**輪次進行中**（可能同時有項目在等你：loop 照常跑沒被擋的項目）、**停下等決定**（`halt` > 0、上一輪 ASK_USER，或有等使用者的項目而工作樹有半成品）、**出錯停下**（ERROR／TIMEOUT 連續兩次、STOPPED）、**使用者暫停**、**上下文超標待換 session**、**沒有要處理的**。
+- 歸類狀態：**輪次進行中**（可能同時有項目在等你：loop 照常跑沒被擋的項目）、**停下等決定**（`halt` > 0、上一輪 ASK_USER，或有等使用者的項目而工作樹有半成品）、**出錯停下**（ERROR／STALLED 連續兩次、STOPPED）、**使用者暫停**、**上下文超標待換 session**、**沒有要處理的**。
 
 ## 講清楚
 

@@ -5,14 +5,14 @@
 ## 1. 介面
 
 ```
-<runner> <implement|decide|sweep|check> [--model ID] [--effort L] [--timeout SEC] [--budget USD] [--prompt FILE]
+<runner> <implement|decide|sweep|check> [--model ID] [--effort L] [--stall SEC] [--budget USD] [--prompt FILE]
 ```
 
 - repo 根目錄 = 目前目錄所在的 git 根目錄（可用 `LOOP_ROOT` 覆寫）。
 - `implement` 用 skill 的 `implement.md` 當 prompt，`decide` 用 `decide.md`；`--prompt` 可換。
 - 模型與強度：`--model`／`--effort` 優先，否則 `LOOP_MODEL_IMPLEMENT`／`LOOP_EFFORT_IMPLEMENT`（或 `_DECIDE`）。**沒有後備預設**：兩者都沒有就印出缺哪個、請使用者跑 `/autoloop init`，結束碼 2。
-- `LOOP_TIMEOUT`（秒，預設 5400）、`LOOP_BUDGET`（美元，預設 20，平台不支援費用上限就忽略並在 `check` 註明）、`LOOP_SWEEP_PATTERN`（殘留程序名單，正規式）、`LOOP_BACKGROUND_TASKS`（設 `1` 才讓工作者有背景子代理與背景指令，預設關）。
-- 結束碼：`0` 工作者已結束（結果看摘要）；`75` 另一輪在跑；`76` 暫停中（見下）；`77` 版本或 build 和 repo 標記不符（見下）；`124` 逾時；`130` 被中斷；`2` 參數錯誤或缺檔。
+- `LOOP_STALL`（秒，預設 1800：多久沒進展算停滯，見「隔離與終止」）、`LOOP_BUDGET`（美元，預設 20，平台不支援費用上限就忽略並在 `check` 註明；這是忙著卻做不完的工作者的唯一上限，一定要帶）、`LOOP_BASH_MAX`（秒，預設 7200：單次前景指令上限）、`LOOP_SWEEP_PATTERN`（殘留程序名單，正規式）、`LOOP_BACKGROUND_TASKS`（設 `1` 才讓工作者有背景子代理與背景指令，預設關）。
+- 結束碼：`0` 工作者已結束（結果看摘要）；`75` 另一輪在跑；`76` 暫停中（見下）；`77` 版本或 build 和 repo 標記不符（見下）；`124` 停滯被終止；`130` 被中斷；`2` 參數錯誤或缺檔。
 
 ## 2. 必須保證的行為
 
@@ -31,12 +31,12 @@
 
 **啟動工作者**
 - 以該平台的無頭（非互動）模式執行一個代理：prompt 是上面的檔案內容；指定模型與強度；不跳出任何權限詢問（沒人在看）；有費用上限就帶上；stdin 關閉。
-- 預設關掉代理的背景功能（Claude Code：對工作者程序設 `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1`，Agent 與 Bash 工具就沒有 `run_in_background`），因為單回合的工作者一結束回合，背景的子代理和指令都會跟著消失；`LOOP_BACKGROUND_TASKS=1` 才打開。`check` 與啟動行印 `bgtasks=off|on`。同時把單次前景指令的上限拉到整輪逾時（Claude Code：`BASH_MAX_TIMEOUT_MS=<LOOP_TIMEOUT 毫秒>`、`BASH_DEFAULT_TIMEOUT_MS=600000`；呼叫端已設定的值優先），啟動行印 `bash-max=<秒>s`，長 gate 不必拆。
+- 預設關掉代理的背景功能（Claude Code：對工作者程序設 `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1`，Agent 與 Bash 工具就沒有 `run_in_background`），因為單回合的工作者一結束回合，背景的子代理和指令都會跟著消失；`LOOP_BACKGROUND_TASKS=1` 才打開。`check` 與啟動行印 `bgtasks=off|on`。同時把單次前景指令的上限拉到 `LOOP_BASH_MAX`（Claude Code：`BASH_MAX_TIMEOUT_MS=<LOOP_BASH_MAX 毫秒>`、`BASH_DEFAULT_TIMEOUT_MS=600000`；呼叫端已設定的值優先），啟動行印 `bash-max=<秒>s`，長 gate 不必拆。
 - 輸出要能取得：最後的回覆文字、是否錯誤、輪數、費用、被拒絕的工具呼叫數。原始輸出存 `.autoloop/logs/<時間戳>-<角色>.json`（不是 JSON 也照存），stderr 存同名 `.err`。
 
 **隔離與終止**
 - 工作者和它所有的子孫程序要在一個可以整組終止的單位裡（Unix：程序群組；Windows：Job Object）。
-- 逾時：先溫和終止整組，幾秒後強制終止，結束碼 124。
+- 停滯：沒有固定的總時間上限：工作者連續 `LOOP_STALL` 秒（預設 1800）沒有任何進展才算停滯。進展＝它的 transcript（含子代理）有寫入，或它的子孫程序（Bash、gate、建置；不含代理程序本身）用了 CPU。每 30 秒左右取樣一次；Claude Code 上用 `--session-id <uuid>` 指定工作者的 session，transcript 就在 `~/.claude/projects/*/<uuid>.jsonl` 與同名目錄下。停滯就先溫和終止整組，幾秒後強制終止，結束碼 124。一直有進展的工作者不論跑多久都不終止；它的費用由 `LOOP_BUDGET` 擋、單一卡住的指令由 `LOOP_BASH_MAX` 擋。啟動行印 `stall=<秒>s budget=$<x> session=<uuid>`。
 - 執行器本身被停止（訊號、強制結束）時，工作者整組必須跟著結束。平台在強制結束時跑不了清理程式碼的話（例如 Windows），要把工作者的存活綁在執行器上（例如 Job Object 的 `KILL_ON_JOB_CLOSE`），不能留下還在改檔的孤兒工作者。被停止時能寫摘要就寫 `INTERRUPTED`，結束碼 130。
 
 **每輪結束的清理（sweep）**
@@ -52,7 +52,7 @@
 ```
 
 - `LOOP-STATUS` 取工作者最後回覆裡**最後一行**以 `LOOP-STATUS:` 開頭的行。
-- 找不到 → `LOOP-STATUS: ERROR (no status line: the worker ended its turn without reporting; result: <前 200 字>)`：工作者沒交代就結束回合（典型是把子代理丟到背景），這是錯誤不是未知；輸出無法解析 → `LOOP-STATUS: ERROR (no JSON; exit=<n>; stderr: <前 200 字>)`；逾時 → `LOOP-STATUS: TIMEOUT (killed after <秒>s)`。
+- 找不到 → `LOOP-STATUS: ERROR (no status line: the worker ended its turn without reporting; result: <前 200 字>)`：工作者沒交代就結束回合（典型是把子代理丟到背景），這是錯誤不是未知；輸出無法解析 → `LOOP-STATUS: ERROR (no JSON; exit=<n>; stderr: <前 200 字>)`；停滯 → `LOOP-STATUS: STALLED (no progress for <LOOP_STALL>s; killed after <秒>s)`。
 - `subagents=`：平台有子代理統計就印 `spawned`（啟動數）、`bg`（背景啟動數）、`killed`（各種原因被殺的總數），沒有就 `none`。`dirty=`：工作者結束後 `git status --porcelain` 有沒有輸出。主迴圈用這兩個欄位加 `check` 的 `open` 判斷工作者是不是沒交代就死了。
 - 主迴圈只讀這一行，所以格式必須一致。
 
@@ -66,7 +66,7 @@
 
 | 能力 | 用途 | 缺少時的替代 |
 |---|---|---|
-| 背景執行指令，結束時喚醒 session | 每輪啟動工作者後等它結束 | 前景執行並把工具逾時設得比 `LOOP_TIMEOUT` 長；或定時看 `.autoloop/round.pid` 是否消失（較耗上下文） |
+| 背景執行指令，結束時喚醒 session | 每輪啟動工作者後等它結束 | 前景執行並把工具逾時設得夠長（輪次沒有總時間上限，設平台允許的最大值）；或定時看 `.autoloop/round.pid` 是否消失（較耗上下文） |
 | 停止背景指令 | 使用者說「立刻停」 | 寫 `STOP`（`by=run …`）後終止 `.autoloop/round.pid` 裡的執行器（執行器要能正確收掉工作者） |
 | 有選項的提問介面 | init 選模型、確認需同意的項目；run 接手詢問 | 用文字列出選項，請使用者回覆編號 |
 | 改 session 標題、未讀標記、手機推播 | 讓使用者一眼看出停了 | `LOOP_NOTIFY_CMD` 或系統通知；都沒有就只在對話裡寫 |
@@ -80,7 +80,7 @@
 
 用 `tests/loop/sandbox.sh` 建沙盒（`.sandbox/<name>/`，未追蹤），把 `RR` 換成新的執行器，至少逐項通過 `tests/loop/CASES.md` 的：
 
-- 1 正常一輪、2 殘留程序、3 逾時、6 STOP 檔、7 並行（BUSY）、10 中斷、18 check 唯讀、49 check 分辨 STOP 與 hold 的主人、50 標記不符拒開輪、52 工作者把子代理丟到背景就結束。
+- 1 正常一輪、2 殘留程序、3 停滯、6 STOP 檔、7 並行（BUSY）、10 中斷、18 check 唯讀、49 check 分辨 STOP 與 hold 的主人、50 標記不符拒開輪、52 工作者把子代理丟到背景就結束。
 - 另外兩項只靠假的代理就能驗：用一支假的代理 CLI（照平台的無頭輸出格式印一段固定結果）確認摘要解析：有多行 `LOOP-STATUS` 時取最後一行、沒有狀態行記 `UNKNOWN`、輸出不是預期格式記 `ERROR`。
 - 平台在強制結束時跑不了清理程式碼的話，額外驗：強制結束執行器後，工作者與它的子程序都已消失。
 

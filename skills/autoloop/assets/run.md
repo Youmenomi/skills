@@ -6,7 +6,7 @@
 
 你是主迴圈，不是 writer，也不是決策者。你**不改程式碼、不跑 gates、不做切片、不替使用者做 AUTH 決定**。你做的事只有：檢查狀態、挑這一輪的角色、啟動工作者、讀結果、清理、留一行摘要、通知使用者。狀態全在 repo 檔案裡，你的對話記憶不是真相來源。
 
-工作者是 `$A/run-round.sh`（或 `.claude/autoloop.json` 的 `runner`）啟動的獨立程序（有自己的程序群組、逾時、清理；它以 git 根目錄當 repo root，所以要在 repo 根目錄呼叫）。它們看不到這個對話，你也不能傳訊息給它們；溝通只靠 repo 檔案與它們留下的 `.autoloop/logs/<ts>-<role>.summary`。
+工作者是 `$A/run-round.sh`（或 `.claude/autoloop.json` 的 `runner`）啟動的獨立程序（有自己的程序群組、停滯偵測、清理；沒有總時間上限，只有連續 `LOOP_STALL` 秒沒進展才會被終止；它以 git 根目錄當 repo root，所以要在 repo 根目錄呼叫）。它們看不到這個對話，你也不能傳訊息給它們；溝通只靠 repo 檔案與它們留下的 `.autoloop/logs/<ts>-<role>.summary`。
 
 參數：上下文門檻 **30%**（寫死）；兩種工作者與主 session 的模型、強度都在 repo 的 `env`（init 選的）。
 
@@ -25,7 +25,7 @@
 
 ## 每一輪
 
-0. **暫停標記**：`bash $RR check` 的 `hold` 不是 `none`，代表 `/autoloop resolve` 已經收齊決定、在等這個空檔寫入（標記在 `.autoloop/hold`，內容寫了是誰、何時、哪些項目；`hold-session` 是它的 session id）。它和你在同一刻醒來，幾秒內放 STOP、幾分鐘內寫完並拆掉標記，所以只等**固定 10 分鐘**，從你看到標記起算，和 `LOOP_TIMEOUT` 無關。把標題改成 `⏳ loop <repo> · 等 resolve 寫入決定`，用 Bash **背景執行**下面這行，然後結束這個 turn：
+0. **暫停標記**：`bash $RR check` 的 `hold` 不是 `none`，代表 `/autoloop resolve` 已經收齊決定、在等這個空檔寫入（標記在 `.autoloop/hold`，內容寫了是誰、何時、哪些項目；`hold-session` 是它的 session id）。它和你在同一刻醒來，幾秒內放 STOP、幾分鐘內寫完並拆掉標記，所以只等**固定 10 分鐘**，從你看到標記起算，和 `LOOP_STALL` 無關。把標題改成 `⏳ loop <repo> · 等 resolve 寫入決定`，用 Bash **背景執行**下面這行，然後結束這個 turn：
    `H=.autoloop/hold; end=$(( $(date +%s) + 600 )); while [ -f "$H" ] && [ "$(date +%s)" -lt "$end" ]; do sleep 20; done; [ ! -f "$H" ]`
    被叫醒後：結束碼 0（標記已移除）→ 從第 0 步重來，以檔案為準（決定已經寫進去了）。結束碼 1（10 分鐘到了標記還在）→ 再跑一次 `check`，看 `stop=`：
    - `no` → resolve 根本沒醒來（session 被關掉或死了）。`rm -f .autoloop/hold`，留一行摘要「hold 逾時清除（<hold-session>）」，從第 0 步重來；不通知、不問。resolve 若其實還活著，它寫入前會發現標記不是自己的而不寫，重放標記等下一個空檔（見 resolve「寫入」）。
@@ -54,8 +54,8 @@
 | `waiting` > 0、`halt` = 0、`dirty=no` | **不停**：留摘要，回到 0（實作輪做沒被擋的項目）。新分流的項目已由決策輪寫進等你清單，照第 8 步通知 |
 | 工作者回 STOPPED 或 ERROR，原因是 PLAN 沒有可做的 TODO（全部 DONE 或 BLOCKED） | 有等使用者的項目 → **停下等使用者**，列出它們；沒有就說 PLAN 做完了，**通知並停** |
 | 上下文 ≥ 30% | **通知並停**：說明「主 session 上下文約 xx%，建議開新 session 執行 `/autoloop run` 接續」。若同時有 AUTH 待決，**併成一則通知**。使用者說繼續 → 回到迴圈，之後每輪摘要加一句「上下文約 xx%，已超過 30%」，不再重複通知 |
-| ERROR（含 `no status line`）或 TIMEOUT，且 `dirty=yes`，且 `check` 的 `open` 為 `new:0` | 工作者沒交代就結束、工作樹留著沒人記錄的半成品（典型：把子代理丟到背景後結束回合，`subagents=` 的 `killed` 會大於 0）：**停下等使用者**，一句話寫明原因與 `subagents=`；不開下一輪（開了只會再花一輪寫停止記錄、再花一輪決策） |
-| 其他 ERROR 或 TIMEOUT 或 exit≠0 | 第一次：留摘要，回到 0（工作者已寫停止記錄的話 `new` > 0，下一輪自然是決策輪；沒有的話下一輪開場檢查會停下並寫 NEEDS-USER）。**連續第二次**：通知並停 |
+| ERROR（含 `no status line`）或 STALLED，且 `dirty=yes`，且 `check` 的 `open` 為 `new:0` | 工作者沒交代就結束、工作樹留著沒人記錄的半成品（典型：把子代理丟到背景後結束回合，`subagents=` 的 `killed` 會大於 0）：**停下等使用者**，一句話寫明原因與 `subagents=`；不開下一輪（開了只會再花一輪寫停止記錄、再花一輪決策） |
+| 其他 ERROR 或 STALLED 或 exit≠0 | 第一次：留摘要，回到 0（工作者已寫停止記錄的話 `new` > 0，下一輪自然是決策輪；沒有的話下一輪開場檢查會停下並寫 NEEDS-USER）。**連續第二次**：通知並停 |
 | STOPPED（STOP 檔） | 看 `check` 的 `stop=`：`user` → 走「收掉」；`decide`（決策輪殘留）→ 等 60 秒再開一輪，再 STOPPED 就通知並停；`resolve`／`run`／`supervisor`／`other` → 別人寫到一半留下的，不碰，通知並停 |
 | INTERRUPTED | 是你自己 TaskStop 的 → 照使用者指令處理；否則通知並停 |
 | `denials > 0` | 摘要只列數量，不停。JSON 的 `permission_denials` 分不出是 auto 模式分類器擋的，還是 repo 自己的 hook（例如子代理的唯讀 Bash 白名單）擋的；唯讀指令（grep、git diff、node -e）被擋幾乎都是後者，屬 repo 的 TECH 問題。連續三輪都有時，把被擋的指令抄幾條給使用者看，**不要建議改任何 settings** |
@@ -82,7 +82,7 @@
 - 開工或下一輪開始：`▶ loop <repo> · 第n輪 <實作|決策> <ID> 進行中 · 👤N`（ID＝「每一輪」第 3 步預告的項目：實作輪是 PLAN 的 ID，決策輪是第一個要分流的 NU，多項寫 `NU-010 等 3 項`，查不到就省略；👤N＝等你清單項數，用符號是為了不分語系都看得懂；0 就省略「· 👤N」）
 - 等 resolve 寫入決定（暫停標記）：`⏳ loop <repo> · 等 resolve 寫入決定`
 - 停下等使用者：`⏸ loop <repo> · 等你：<一句，例如 NU-011 AUTH / 上下文 31%>`
-- 連續錯誤、逾時停下：`⚠ loop <repo> · <原因>`
+- 連續錯誤、停滯停下：`⚠ loop <repo> · <原因>`
 - 收掉：`■ loop <repo> · 已結束（n 輪）`
 停下等使用者時，另外呼叫 `set_unread`（session_id "self"，unread true）讓側欄出現藍點；使用者回話後呼叫 `set_unread` false 清掉。（工具在開場第 0 步已載入。）
 
@@ -123,5 +123,5 @@
 - 不替使用者做 AUTH 決定，也不因為「看起來很明顯」就跳過通知。
 - 一個 repo 同時只有一個主 session、一個工作者；`.autoloop/round.pid` 回 BUSY 就等，不強殺。
 - 暫停標記最多等 10 分鐘；到期只在 `stop=no` 時清掉它，從不清 STOP、不動工作樹、不刪別人的標記。
-- 門檻、模型、逾時都是 `run-round.sh` 與本協定的參數，不在對話裡臨時改。
+- 門檻、模型、停滯時間都是 `run-round.sh` 與本協定的參數，不在對話裡臨時改。
 

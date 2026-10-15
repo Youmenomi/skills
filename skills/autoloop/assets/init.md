@@ -34,10 +34,10 @@ init 先做**開場**（自我檢查、平台、選模型），再分三段：**
    - OPEN 與 BLOCKED：開場腳本或指令檔是不是「只要 NEEDS-USER 有 OPEN（或 OPEN AUTH）就不開工」？是 → **缺口**：決策輪分流後 loop 仍會整個停下，先做不受影響的項目這件事不會發生。列成「需同意」：改成「OPEN 不擋開工、BLOCKED 跳過；只有停止項的半成品還在等決定時不續做」。開場腳本會在工作樹與停止清單一致時直接續做該項目、不看它是不是還 OPEN 的，一併指出（run 主 session 會在這種情況先停下，但腳本最好也擋）。
    - 等你清單：STATUS 有沒有 `## 等你（不擋 loop）` 一節、格式對不對。沒有、或有類似的段落但標題或格式不同（例如「仍需使用者」散在一段文字裡）→ 列成「需同意」：建立或改寫成標準格式，把現有的待辦（待目視的截圖、待核准的清單、PLAN 裡阻擋者是使用者的項目）逐項搬進去。
    - 決策政策全文、執行方式：見「瘦身指令檔」。
-7. **設定**：`.claude/autoloop.json`、允許規則、`.gitignore` 的 loop 條目缺哪些（`check` 的 `ignored=no` 代表 `.autoloop/` 還沒被 ignore）；gates 用到的長駐程序是否在 `run-round.sh` 的 `SWEEP_PATTERN`（vite、node、npm、blender、cargo、playwright、chrom*、python、tail…）裡；`check` 的 `would-kill` 不是空的（例如使用者開著的 dev server）→ 列成「你要做」：run 每輪結束都會清掉它們，要保留就改 `LOOP_SWEEP_PATTERN` 或別在 repo 目錄裡跑。用最近幾個切片記錄的實際耗時估 `LOOP_TIMEOUT`（最長一輪的兩倍）與 `LOOP_BUDGET`。
+7. **設定**：`.claude/autoloop.json`、允許規則、`.gitignore` 的 loop 條目缺哪些（`check` 的 `ignored=no` 代表 `.autoloop/` 還沒被 ignore）；gates 用到的長駐程序是否在 `run-round.sh` 的 `SWEEP_PATTERN`（vite、node、npm、blender、cargo、playwright、chrom*、python、tail…）裡；`check` 的 `would-kill` 不是空的（例如使用者開著的 dev server）→ 列成「你要做」：run 每輪結束都會清掉它們，要保留就改 `LOOP_SWEEP_PATTERN` 或別在 repo 目錄裡跑。用最近幾個切片記錄估 `LOOP_BUDGET`（最貴一輪的兩倍）；gates 裡有長時間不吃 CPU 的等待（下載、外部服務）就把 `LOOP_STALL` 調到比那段等待長。
 8. **新 repo 的盤點**：建置／測試／lint 指令、既有指令檔、測試工具、既有進度文件與大小、gates 會不會啟動長駐子程序。
 
-可調參數都放 repo 的 `.claude/settings.json` 的 `env`，不碰全域設定：`LOOP_MODEL_IMPLEMENT`／`LOOP_EFFORT_IMPLEMENT`／`LOOP_MODEL_DECIDE`／`LOOP_EFFORT_DECIDE`／`LOOP_MODEL_MAIN`／`LOOP_EFFORT_MAIN`（開場選的）、`LOOP_TIMEOUT`（秒，預設 5400）、`LOOP_BUDGET`（美元，預設 20）、`LOOP_SWEEP_PATTERN`、`LOOP_CTX_WINDOW`（主 session 的上下文視窗 token 數，`ctx-usage.sh` 猜不準時設）、`LOOP_NOTIFY_CMD`（非桌面 app 環境的通知指令）、`LOOP_BACKGROUND_TASKS`（預設不設：工作者沒有背景子代理與背景指令，Bash 一律前景、單次上限等於 `LOOP_TIMEOUT`；只有確定需要背景時才設 `1`）。
+可調參數都放 repo 的 `.claude/settings.json` 的 `env`，不碰全域設定：`LOOP_MODEL_IMPLEMENT`／`LOOP_EFFORT_IMPLEMENT`／`LOOP_MODEL_DECIDE`／`LOOP_EFFORT_DECIDE`／`LOOP_MODEL_MAIN`／`LOOP_EFFORT_MAIN`（開場選的）、`LOOP_STALL`（秒，預設 1800：工作者這麼久沒進展才終止，沒有總時間上限；gate 裡有長時間不吃 CPU 的等待就調高）、`LOOP_BUDGET`（美元，預設 20：忙著卻做不完的工作者唯一的上限）、`LOOP_BASH_MAX`（秒，預設 7200：單次指令上限）、`LOOP_SWEEP_PATTERN`、`LOOP_CTX_WINDOW`（主 session 的上下文視窗 token 數，`ctx-usage.sh` 猜不準時設）、`LOOP_NOTIFY_CMD`（非桌面 app 環境的通知指令）、`LOOP_BACKGROUND_TASKS`（預設不設：工作者沒有背景子代理與背景指令，Bash 一律前景、單次上限等於 `LOOP_BASH_MAX`；只有確定需要背景時才設 `1`）。
 
 ## 2. 計畫（給使用者看一次）
 
@@ -74,7 +74,7 @@ init 先做**開場**（自我檢查、平台、選模型），再分三段：**
 10. **腳本規則**：`scripts/harness/*.sh` 一律 `set -eu`；有逾時的 gate 逾時要終止整個程序群組並清暫存；每輪結尾不得留下背景程序。
 11. **Git 規則**：小而完整的 commit，Conventional Commits；不 push、不開 PR、不改全域設定。
 12. **環境備註**：機器、工具版本、已知的環境坑。
-13. **執行方式**：「用 `/autoloop run` 驅動，每輪由 autoloop 的 `run-round.sh` 啟動獨立工作者；逾時與費用上限可在 `.claude/settings.json` 的 `env` 設 `LOOP_TIMEOUT`、`LOOP_BUDGET`；log 在 `.autoloop/logs/`；版本標記在 `.claude/autoloop.json`。」
+13. **執行方式**：「用 `/autoloop run` 驅動，每輪由 autoloop 的 `run-round.sh` 啟動獨立工作者；停滯判定與費用上限可在 `.claude/settings.json` 的 `env` 設 `LOOP_STALL`、`LOOP_BUDGET`（輪次沒有總時間上限）；log 在 `.autoloop/logs/`；版本標記在 `.claude/autoloop.json`。」
 
 其他檔案：`docs/progress/PLAN.md`、`STATUS.md`（含起點核對值一行與 `## 等你（不擋 loop）` 一節）、`NEEDS-USER.md`、`log/`；機器可讀的驗收清單（`docs/progress/ACCEPTANCE.json`，每項有通過條件、負向案例、狀態 PASS／FAIL／BLOCKED／NOT_RUN／NA、證據路徑）；`docs/CODEMAP.md`（200 行內）；`docs/adr/` 與模板；`.claude/agents/`：explorer（唯讀調查，需求同 run 主 session）、doc-writer（只寫 docs，需求同 run 主 session）、reviewer（唯讀，審實際 diff 找錯，用實作輪的模型、強度再高一級）、decider（唯讀，輪中 TECH 決策，用決策輪的模型與強度）；模型寫法依平台的子代理格式，列在計畫裡給使用者確認；唯讀子代理用白名單腳本把 Bash 限制成唯讀。既有巨大的進度文件原文搬到 `docs/progress/archive/`。PLAN 第一項放「驗收稽核」；gates 會啟動長駐子程序時，第一個產品切片之前加「逾時終止與殘留清理」項目。
 
@@ -93,14 +93,14 @@ init 先做**開場**（自我檢查、平台、選模型），再分三段：**
 1. `.claude/autoloop.json`：`{"version":"<cat $A/VERSION>","build":"<cat $A/BUILD，沒有就 none>","assets":"<$A 的文字路徑>"}`（非 Claude Code 平台另加 `"runner":"<執行器路徑>"`）。這是 repo 的版本標記：`version` 是 semver、只在發布時動；`build` 是安裝時產生的識別，每次重裝都不同。`run` 開場和 `run-round.sh` 每次開輪都要求兩者和 skill 完全相同，不同就要求重跑 init。
 2. `.claude/settings.json`：`permissions.allow` 加 `"Bash(<$A 的文字路徑>/run-round.sh *)"`（例如 `Bash(~/.claude/skills/autoloop/assets/run-round.sh *)`；這是窄規則，auto 模式下仍有效、在分類器之前判定，主 session 啟動工作者才不會被臨場擋下）；新 repo 另加 `"effortLevel": "high"`、deny `git push`、只預先允許明確列出的安全指令。已有內容就合併，不動其他鍵。
 3. `.gitignore` 確保有 `STOP`、`.loop.lock`、`.autoloop/`（沿用檔內既有的寫法，例如前導 `/`）。`.autoloop/` 放 autoloop 自己的執行狀態（`round.pid`、`hold`、`parked`、`main.json`、`logs/`），沒被 ignore 時 `run-round.sh` 拒絕開輪；`STOP`、`.loop.lock` 留在根目錄，因為 repo 自己的 harness 用它們。
-4. `env`：開場選的六個 `LOOP_MODEL_*`、`LOOP_EFFORT_*`（一律明寫；使用者選「沿用」就不動這六個鍵），加上使用者同意的 `LOOP_SWEEP_PATTERN`、`LOOP_TIMEOUT`、`LOOP_BUDGET`。
+4. `env`：開場選的六個 `LOOP_MODEL_*`、`LOOP_EFFORT_*`（一律明寫；使用者選「沿用」就不動這六個鍵），加上使用者同意的 `LOOP_SWEEP_PATTERN`、`LOOP_STALL`、`LOOP_BUDGET`、`LOOP_BASH_MAX`。
 5. 試跑 `bash <$A 的文字路徑>/run-round.sh check`，確認允許規則讓它不必核准就能跑；不要用 `sweep` 試跑（它會真的殺程序）。
 6. commit（`chore: autoloop <版本>` 或與 harness 一起），只 add 明確路徑，不含停止記錄清單與使用者的未提交檔。不 push。
 
 ## 收尾
 
 
-回報：改了哪些檔、commit hash、指令檔行數、gates 分級、`SWEEP_PATTERN` 與逾時／預算、本 repo 額外的 AUTH 動作、這次跳過（擋）的項目。然後列出 **「run 之前你要做的事」**（依順序，每項一句怎麼做）；清單是空的，下一步就是：「開一個 `<LOOP_MODEL_MAIN>` / `<LOOP_EFFORT_MAIN>` 的 session（寫出選定的值），執行 `/autoloop run`」。已在停止狀態的 repo 另說一句 run 第一輪會續做哪個項目。重新安裝後重跑的 init 要提醒：舊的 run 主 session 載的是舊協定，請把它「收掉」再開新的。
+回報：改了哪些檔、commit hash、指令檔行數、gates 分級、`SWEEP_PATTERN` 與停滯時間／預算、本 repo 額外的 AUTH 動作、這次跳過（擋）的項目。然後列出 **「run 之前你要做的事」**（依順序，每項一句怎麼做）；清單是空的，下一步就是：「開一個 `<LOOP_MODEL_MAIN>` / `<LOOP_EFFORT_MAIN>` 的 session（寫出選定的值），執行 `/autoloop run`」。已在停止狀態的 repo 另說一句 run 第一輪會續做哪個項目。重新安裝後重跑的 init 要提醒：舊的 run 主 session 載的是舊協定，請把它「收掉」再開新的。
 
 不做的事：不建立排程任務、不 push、不改 `~/.claude/` 下的任何檔、不跑實作輪、不在未經使用者同意下改指令檔內容。
 

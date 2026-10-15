@@ -3,7 +3,7 @@
 # Lives in the installed skill (~/.claude/skills/autoloop/assets or <repo>/.claude/skills/...);
 # /autoloop run calls it directly from the repo root. Version: VERSION next to this file.
 #
-#   run-round.sh <implement|decide|sweep|check> [--model ID] [--effort L] [--timeout SEC]
+#   run-round.sh <implement|decide|sweep|check> [--model ID] [--effort L] [--stall SEC]
 #                                   [--budget USD] [--prompt FILE]
 #
 # Exit codes: 0 round process finished (read the summary for its outcome)
@@ -12,11 +12,12 @@
 #             77 mismatch: the repo's .claude/autoloop.json version/build differs from this skill's
 #                VERSION/BUILD (the skill was reinstalled): run /autoloop init, then a new /autoloop run
 #             130 the round was interrupted (TaskStop, Ctrl-C, kill)
-#             124 round timed out and was killed
+#             124 the worker stalled (no progress for the stall window) and was killed
 #             2 bad usage / missing files / .autoloop/ not gitignored
 #
 # What it guarantees, whoever the worker is:
-#   - the worker runs in its own process group; on timeout the whole group is killed
+#   - the worker runs in its own process group; there is no wall-clock limit: only a worker that
+#     makes no progress for LOOP_STALL seconds is killed (whole group), however long the round runs
 #   - after the worker exits, leftover processes whose cwd is inside this repo are killed
 #     (the app's own processes and this script's ancestors are never touched)
 #   - a .loop.lock left behind by a dead worker is removed
@@ -49,12 +50,17 @@ case "$ROLE" in
   decide)    MODEL=${LOOP_MODEL_DECIDE:-}; EFFORT=${LOOP_EFFORT_DECIDE:-}; PROMPT="$LOOP_HOME/decide.md" ;;
   sweep) ;;  # cleanup only: kill leftovers under this repo, remove dead locks, start nothing
   check) ;;  # read-only: report prerequisites, round state and what sweep would kill; changes nothing
-  *) echo "usage: run-round.sh <implement|decide|sweep|check> [--model ID] [--effort L] [--timeout SEC] [--budget USD] [--prompt FILE]" >&2; exit 2 ;;
+  *) echo "usage: run-round.sh <implement|decide|sweep|check> [--model ID] [--effort L] [--stall SEC] [--budget USD] [--prompt FILE]" >&2; exit 2 ;;
 esac
-# Defaults from real implementation rounds in threejs-character (Blender gens, full CI): 30–52 min.
-# Override per repo with LOOP_TIMEOUT / LOOP_BUDGET in .claude/settings.json "env".
-TIMEOUT=${LOOP_TIMEOUT:-5400}
+# No wall-clock timeout: a round that keeps working may take hours (cloudtick: 3–4 h with five full
+# gate runs), and killing it throws that work away. A worker is killed only when it STALLS: for
+# LOOP_STALL seconds neither its transcript (main or subagents) was written nor its descendants
+# (Bash, gates, builds) used CPU. LOOP_BUDGET caps the cost of a worker that is busy but never ends;
+# LOOP_BASH_MAX caps one Bash call, so a gate spinning forever still hands control back to the worker.
+# Override per repo in .claude/settings.json "env".
+STALL=${LOOP_STALL:-1800}
 BUDGET=${LOOP_BUDGET:-20}
+BASH_MAX=${LOOP_BASH_MAX:-7200}
 # Workers get no background tasks: a `claude -p` worker that backgrounds a subagent (or a command)
 # and ends its turn loses it, since the process exits with the turn. CLAUDE_CODE_DISABLE_BACKGROUND_TASKS
 # removes the run_in_background option from the Agent and Bash tools for the worker only (your own
@@ -62,14 +68,14 @@ BUDGET=${LOOP_BUDGET:-20}
 # LOOP_BACKGROUND_TASKS=1 in the repo env turns background tasks back on for its workers.
 BGTASKS=off; [ "${LOOP_BACKGROUND_TASKS:-}" = 1 ] && BGTASKS=on
 # Without background tasks a gate must finish inside one foreground Bash call, and Claude Code caps
-# that at 10 minutes by default. Raise the cap to the round's own timeout (BASH_MAX_TIMEOUT_MS) and
-# the default a worker gets when it names no timeout to 10 minutes (BASH_DEFAULT_TIMEOUT_MS), so a
-# 25-minute gate just needs the worker to pass a timeout; nothing has to be split or backgrounded.
+# that at 10 minutes by default. Raise the cap to LOOP_BASH_MAX (BASH_MAX_TIMEOUT_MS) and the default
+# a worker gets when it names no timeout to 10 minutes (BASH_DEFAULT_TIMEOUT_MS), so a 25-minute gate
+# just needs the worker to pass a timeout; nothing has to be split or backgrounded.
 while [ $# -gt 0 ]; do
   case "$1" in
     --model) MODEL=$2; shift 2 ;;
     --effort) EFFORT=$2; shift 2 ;;
-    --timeout) TIMEOUT=$2; shift 2 ;;
+    --stall) STALL=$2; shift 2 ;;
     --budget) BUDGET=$2; shift 2 ;;
     --prompt) PROMPT=$2; shift 2 ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
@@ -219,14 +225,17 @@ fi
 # --- launch the worker in its own process group --------------------------------
 START=$(date +%s)
 [ "$BGTASKS" = on ] || export CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1
-export BASH_MAX_TIMEOUT_MS=${BASH_MAX_TIMEOUT_MS:-$(( TIMEOUT * 1000 ))} BASH_DEFAULT_TIMEOUT_MS=${BASH_DEFAULT_TIMEOUT_MS:-600000}
+export BASH_MAX_TIMEOUT_MS=${BASH_MAX_TIMEOUT_MS:-$(( BASH_MAX * 1000 ))} BASH_DEFAULT_TIMEOUT_MS=${BASH_DEFAULT_TIMEOUT_MS:-600000}
+# A known session id tells us where the worker's transcript is (progress signal for the stall check).
+SID=$(uuidgen 2>/dev/null || cat /proc/sys/kernel/random/uuid 2>/dev/null); SID=$(echo "$SID" | tr A-Z a-z)
+SID_ARGS=(); [ -n "$SID" ] && SID_ARGS=(--session-id "$SID")
 perl -e 'setpgrp(0,0); exec @ARGV or die "exec: $!"' -- \
-  "$CLAUDE" -p "$(cat "$PROMPT")" \
+  "$CLAUDE" -p "$(cat "$PROMPT")" ${SID_ARGS[@]+"${SID_ARGS[@]}"} \
   --permission-mode auto --permission-prompts none \
   --model "$MODEL" --effort "$EFFORT" --max-budget-usd "$BUDGET" \
   --output-format json > "$OUT" 2> "$ERR" < /dev/null &
 PID=$!
-echo "round started: role=$ROLE model=$MODEL effort=$EFFORT pid=$PID timeout=${TIMEOUT}s bgtasks=$BGTASKS bash-max=$(( BASH_MAX_TIMEOUT_MS / 1000 ))s log=$OUT"
+echo "round started: role=$ROLE model=$MODEL effort=$EFFORT pid=$PID stall=${STALL}s budget=\$$BUDGET bgtasks=$BGTASKS bash-max=$(( BASH_MAX_TIMEOUT_MS / 1000 ))s session=${SID:-unknown} log=$OUT"
 # If this script is stopped (TaskStop, Ctrl-C, kill), take the worker group down with it.
 # The stopper (TaskStop) may SIGKILL this script moments after the TERM, so do the
 # cheap, important things first: free the locks and write the summary; sweep last.
@@ -241,12 +250,44 @@ on_signal() {
 }
 trap on_signal TERM INT HUP
 
-TIMED_OUT=0
+# progress: "<newest transcript mtime> <CPU seconds used by the worker's descendants>". The worker's
+# own CPU is left out on purpose: an idle or wedged claude process still ticks; its children (Bash,
+# gates, builds) only use CPU when real work runs. Transcript writes cover the model's own turns and
+# its subagents (they run in-process and write under <session>/subagents/).
+CFG=${CLAUDE_CONFIG_DIR:-$HOME/.claude}
+progress() {
+  ps -axo pid=,ppid=,time= 2>/dev/null | perl -MFile::Glob=:bsd_glob -e '
+    my ($root, $cfg, $sid) = @ARGV; my (%kids, %cpu);
+    while (<STDIN>) {
+      my ($p, $pp, $t) = split " "; next unless defined $t;
+      my $d = $t =~ s/^(\d+)-// ? $1 : 0; my @f = split /:/, $t; my $s = 0; $s = $s * 60 + $_ for @f;
+      push @{ $kids{$pp} }, $p; $cpu{$p} = $d * 86400 + $s;
+    }
+    my ($sum, @q) = (0, @{ $kids{$root} // [] });
+    while (@q) { my $p = shift @q; $sum += $cpu{$p} // 0; push @q, @{ $kids{$p} // [] } }
+    my $m = 0;
+    if ($sid ne "") {
+      my @todo = (glob("$cfg/projects/*/$sid.jsonl"), glob("$cfg/projects/*/$sid"));
+      while (@todo) { my $f = shift @todo; my $t = (stat $f)[9] // 0; $m = $t if $t > $m;
+        if (-d $f && opendir my $dh, $f) { push @todo, map { "$f/$_" } grep { !/^\.\.?$/ } readdir $dh } }
+    }
+    printf "%d %.2f\n", $m, $sum;' "$PID" "$CFG" "${SID:-}"
+}
+STALLED=0; LAST_MOVE=$START; LAST_M=0; LAST_CPU=0; N=0
 while kill -0 "$PID" 2>/dev/null; do
-  if [ $(( $(date +%s) - START )) -ge "$TIMEOUT" ]; then
-    echo "TIMEOUT after ${TIMEOUT}s: killing process group $PID" >&2
-    kill -TERM -- "-$PID" 2>/dev/null; sleep 5; kill -KILL -- "-$PID" 2>/dev/null
-    TIMED_OUT=1; break
+  N=$(( N + 1 ))
+  if [ $(( N % 15 )) -eq 0 ]; then   # every ~30 s
+    read -r M CPU <<< "$(progress)"
+    NOW=$(date +%s)
+    if [ "${M:-0}" -gt "$LAST_M" ] || perl -e 'exit !($ARGV[0] - $ARGV[1] >= 1)' "${CPU:-0}" "$LAST_CPU"; then
+      LAST_MOVE=$NOW
+    fi
+    LAST_M=${M:-0}; LAST_CPU=${CPU:-0}
+    if [ $(( NOW - LAST_MOVE )) -ge "$STALL" ]; then
+      echo "STALLED: no transcript write and no CPU in the worker's descendants for ${STALL}s: killing process group $PID" >&2
+      kill -TERM -- "-$PID" 2>/dev/null; sleep 5; kill -KILL -- "-$PID" 2>/dev/null
+      STALLED=1; break
+    fi
   fi
   sleep 2
 done
@@ -261,8 +302,8 @@ if [ -f "$ROOT/.loop.lock" ]; then LOCK_NOTE=" lock=removed($(head -c 120 "$ROOT
 rm -f "$RUNLOCK"
 
 # --- summary --------------------------------------------------------------------
-if [ "$TIMED_OUT" = 1 ]; then
-  STATUS="LOOP-STATUS: TIMEOUT (killed after ${TIMEOUT}s)"
+if [ "$STALLED" = 1 ]; then
+  STATUS="LOOP-STATUS: STALLED (no progress for ${STALL}s; killed after ${ELAPSED}s)"
   IS_ERR=true; DENIALS=0; COST=0; TURNS=0; SUBAGENTS=none
 elif PARSED=$(perl -MJSON::PP -0777 -ne '   # perl core module: no jq needed
     my $j = eval { JSON::PP->new->utf8->decode($_) }; ref $j eq "HASH" or exit 1;
@@ -291,5 +332,5 @@ fi
 DIRTY=no; [ -n "$(git -C "$ROOT" status --porcelain 2>/dev/null)" ] && DIRTY=yes
 SUMMARY="$TS $ROLE $MODEL exit=$EXIT ${ELAPSED}s turns=$TURNS cost=\$$COST is_error=$IS_ERR denials=$DENIALS subagents=[$SUBAGENTS] dirty=$DIRTY killed=[${KILLED# }]$LOCK_NOTE | $STATUS"
 echo "$SUMMARY" | tee "$SUM"
-[ "$TIMED_OUT" = 1 ] && exit 124
+[ "$STALLED" = 1 ] && exit 124
 exit 0
