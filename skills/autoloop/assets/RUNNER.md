@@ -11,7 +11,7 @@
 - repo 根目錄 = 目前目錄所在的 git 根目錄（可用 `LOOP_ROOT` 覆寫）。
 - `implement` 用 skill 的 `implement.md` 當 prompt，`decide` 用 `decide.md`；`--prompt` 可換。
 - 模型與強度：`--model`／`--effort` 優先，否則 `LOOP_MODEL_IMPLEMENT`／`LOOP_EFFORT_IMPLEMENT`（或 `_DECIDE`）。**沒有後備預設**：兩者都沒有就印出缺哪個、請使用者跑 `/autoloop init`，結束碼 2。
-- `LOOP_TIMEOUT`（秒，預設 5400）、`LOOP_BUDGET`（美元，預設 20，平台不支援費用上限就忽略並在 `check` 註明）、`LOOP_SWEEP_PATTERN`（殘留程序名單，正規式）。
+- `LOOP_TIMEOUT`（秒，預設 5400）、`LOOP_BUDGET`（美元，預設 20，平台不支援費用上限就忽略並在 `check` 註明）、`LOOP_SWEEP_PATTERN`（殘留程序名單，正規式）、`LOOP_BACKGROUND_TASKS`（設 `1` 才讓工作者有背景子代理與背景指令，預設關）。
 - 結束碼：`0` 工作者已結束（結果看摘要）；`75` 另一輪在跑；`76` 暫停中（見下）；`77` 版本或 build 和 repo 標記不符（見下）；`124` 逾時；`130` 被中斷；`2` 參數錯誤或缺檔。
 
 ## 2. 必須保證的行為
@@ -31,6 +31,7 @@
 
 **啟動工作者**
 - 以該平台的無頭（非互動）模式執行一個代理：prompt 是上面的檔案內容；指定模型與強度；不跳出任何權限詢問（沒人在看）；有費用上限就帶上；stdin 關閉。
+- 預設關掉代理的背景功能（Claude Code：對工作者程序設 `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1`，Agent 與 Bash 工具就沒有 `run_in_background`），因為單回合的工作者一結束回合，背景的子代理和指令都會跟著消失；`LOOP_BACKGROUND_TASKS=1` 才打開。`check` 與啟動行印 `bgtasks=off|on`。
 - 輸出要能取得：最後的回覆文字、是否錯誤、輪數、費用、被拒絕的工具呼叫數。原始輸出存 `.autoloop/logs/<時間戳>-<角色>.json`（不是 JSON 也照存），stderr 存同名 `.err`。
 
 **隔離與終止**
@@ -57,7 +58,7 @@
 
 **`sweep` 角色**：只做清理（含刪 `.loop.lock`、`.autoloop/round.pid`），印 `sweep: killed=[…]`，結束碼 0。
 
-**`check` 角色**：唯讀，不殺程序、不建目錄、不動任何 lock。印一行：`check: version=<skill 版本> build=<BUILD 內容>|none marker=<標記的 version>/<標記的 build>|missing root=<repo> <依賴>=ok|missing <代理 CLI>=<路徑>|missing round-running=no|pid <n> loop-lock=none|<分鐘>min-old stop=no|user|resolve|run|decide|supervisor|other hold=none|<分鐘>min-old hold-session=none|<id>|unknown parked=none|<分鐘>min-old ignored=yes|no models=[implement:<模型>/<強度> decide:<模型>/<強度> main:<模型>/<強度>]（沒設的寫 unset） open=[new:N waiting:N halt:N] pending=N dirty=yes|no would-kill=[…]`。`open` 解析 NEEDS-USER（預設 `docs/progress/NEEDS-USER.md`，可用 `LOOP_NEEDS_USER` 改）：標題行有 `OPEN` 的項目中，沒有 `- 等使用者：` 行的算 `new`，有且含「全停」的算 `halt`，其餘算 `waiting`；項目範圍到下一個標題為止。`pending` 是 STATUS（預設 `docs/progress/STATUS.md`，可用 `LOOP_STATUS_FILE` 改）`## 等你` 一節底下以 `- [` 開頭的行數。`dirty` 是 `git status --porcelain` 有沒有輸出。`stop` 取 `STOP` 內容的 `by=` 欄位：沒有 `by=`（例如 `touch STOP`）是 `user`，有但不是上列值是 `other`（某個 writer 寫到一半）；`hold-session` 取 `.autoloop/hold` 的 `"session"`，沒有就是 `unknown`。init 診斷、run 主 session 挑角色與決定停不停、resolve 都用它。
+**`check` 角色**：唯讀，不殺程序、不建目錄、不動任何 lock。印一行：`check: version=<skill 版本> build=<BUILD 內容>|none marker=<標記的 version>/<標記的 build>|missing root=<repo> … bgtasks=off|on <依賴>=ok|missing <代理 CLI>=<路徑>|missing round-running=no|pid <n> loop-lock=none|<分鐘>min-old stop=no|user|resolve|run|decide|supervisor|other hold=none|<分鐘>min-old hold-session=none|<id>|unknown parked=none|<分鐘>min-old ignored=yes|no models=[implement:<模型>/<強度> decide:<模型>/<強度> main:<模型>/<強度>]（沒設的寫 unset） open=[new:N waiting:N halt:N] pending=N dirty=yes|no would-kill=[…]`。`open` 解析 NEEDS-USER（預設 `docs/progress/NEEDS-USER.md`，可用 `LOOP_NEEDS_USER` 改）：標題行有 `OPEN` 的項目中，沒有 `- 等使用者：` 行的算 `new`，有且含「全停」的算 `halt`，其餘算 `waiting`；項目範圍到下一個標題為止。`pending` 是 STATUS（預設 `docs/progress/STATUS.md`，可用 `LOOP_STATUS_FILE` 改）`## 等你` 一節底下以 `- [` 開頭的行數。`dirty` 是 `git status --porcelain` 有沒有輸出。`stop` 取 `STOP` 內容的 `by=` 欄位：沒有 `by=`（例如 `touch STOP`）是 `user`，有但不是上列值是 `other`（某個 writer 寫到一半）；`hold-session` 取 `.autoloop/hold` 的 `"session"`，沒有就是 `unknown`。init 診斷、run 主 session 挑角色與決定停不停、resolve 都用它。
 
 ## 3. 主迴圈需要的平台能力
 

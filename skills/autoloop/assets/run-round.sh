@@ -55,6 +55,12 @@ esac
 # Override per repo with LOOP_TIMEOUT / LOOP_BUDGET in .claude/settings.json "env".
 TIMEOUT=${LOOP_TIMEOUT:-5400}
 BUDGET=${LOOP_BUDGET:-20}
+# Workers get no background tasks: a `claude -p` worker that backgrounds a subagent (or a command)
+# and ends its turn loses it, since the process exits with the turn. CLAUDE_CODE_DISABLE_BACKGROUND_TASKS
+# removes the run_in_background option from the Agent and Bash tools for the worker only (your own
+# sessions are untouched). Cost: one Bash call is capped at 10 minutes, so long gates must be split.
+# LOOP_BACKGROUND_TASKS=1 in the repo env turns background tasks back on for its workers.
+BGTASKS=off; [ "${LOOP_BACKGROUND_TASKS:-}" = 1 ] && BGTASKS=on
 while [ $# -gt 0 ]; do
   case "$1" in
     --model) MODEL=$2; shift 2 ;;
@@ -195,7 +201,7 @@ if [ "$ROLE" = check ]; then  # init's diagnosis: same rules as a real round, no
   D=no; [ -n "$(git -C "$ROOT" status --porcelain 2>/dev/null)" ] && D=yes
   sweep dry
   MK=missing; [ -f "$MARKER" ] && MK="${MV:-none}/$MB"
-  echo "check: version=$VERSION build=$BUILD marker=$MK root=$ROOT perl=$P claude=$C round-running=$B loop-lock=$L stop=$S hold=$H hold-session=$HS parked=$K ignored=$IGN models=[$M] open=[$O] pending=$PN dirty=$D would-kill=[${KILLED# }]"
+  echo "check: version=$VERSION build=$BUILD marker=$MK root=$ROOT perl=$P claude=$C bgtasks=$BGTASKS round-running=$B loop-lock=$L stop=$S hold=$H hold-session=$HS parked=$K ignored=$IGN models=[$M] open=[$O] pending=$PN dirty=$D would-kill=[${KILLED# }]"
   exit 0
 fi
 
@@ -208,13 +214,14 @@ fi
 
 # --- launch the worker in its own process group --------------------------------
 START=$(date +%s)
+[ "$BGTASKS" = on ] || export CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1
 perl -e 'setpgrp(0,0); exec @ARGV or die "exec: $!"' -- \
   "$CLAUDE" -p "$(cat "$PROMPT")" \
   --permission-mode auto --permission-prompts none \
   --model "$MODEL" --effort "$EFFORT" --max-budget-usd "$BUDGET" \
   --output-format json > "$OUT" 2> "$ERR" < /dev/null &
 PID=$!
-echo "round started: role=$ROLE model=$MODEL effort=$EFFORT pid=$PID timeout=${TIMEOUT}s log=$OUT"
+echo "round started: role=$ROLE model=$MODEL effort=$EFFORT pid=$PID timeout=${TIMEOUT}s bgtasks=$BGTASKS log=$OUT"
 # If this script is stopped (TaskStop, Ctrl-C, kill), take the worker group down with it.
 # The stopper (TaskStop) may SIGKILL this script moments after the TERM, so do the
 # cheap, important things first: free the locks and write the summary; sweep last.
