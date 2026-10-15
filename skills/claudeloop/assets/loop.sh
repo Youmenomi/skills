@@ -30,7 +30,7 @@
 #     means finished.
 set -u
 A=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-ROOT=${LOOP_ROOT:-$(git rev-parse --show-toplevel 2>/dev/null || pwd)}
+ROOT=${CLOOP_ROOT:-$(git rev-parse --show-toplevel 2>/dev/null || pwd)}
 cd "$ROOT" || exit 2
 CFG=${CLAUDE_CONFIG_DIR:-$HOME/.claude}
 CLAUDE=${CLAUDE_BIN:-$HOME/.local/bin/claude}; [ -x "$CLAUDE" ] || CLAUDE=$(command -v claude || echo "$CLAUDE")
@@ -38,9 +38,9 @@ VERSION=$(cat "$A/VERSION" 2>/dev/null || echo none)
 BUILD=$(cat "$A/BUILD" 2>/dev/null || echo none)
 MARKER=$ROOT/.claude/claudeloop.json
 STATE=$ROOT/.claudeloop
-NU=$ROOT/${LOOP_NEEDS_USER:-docs/progress/NEEDS-USER.md}
-ST=$ROOT/${LOOP_STATUS_FILE:-docs/progress/STATUS.md}
-PL=$ROOT/${LOOP_PLAN:-docs/progress/PLAN.md}
+NU=$ROOT/${CLOOP_NEEDS_USER:-docs/progress/NEEDS-USER.md}
+ST=$ROOT/${CLOOP_STATUS_FILE:-docs/progress/STATUS.md}
+PL=$ROOT/${CLOOP_PLAN:-docs/progress/PLAN.md}
 
 CMD=${1:-}; shift || true
 usage() { sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
@@ -103,7 +103,7 @@ usage)
 
 watch)
   TITLE=${1:-}; shift || true; [ -n "$TITLE" ] || usage
-  STALL=${LOOP_STALL:-1800}; TOKENS=${LOOP_TOKENS:-0}
+  STALL=${CLOOP_STALL:-1800}; TOKENS=${CLOOP_TOKENS:-0}
   while [ $# -gt 0 ]; do case "$1" in --stall) STALL=$2; shift 2;; --tokens) TOKENS=$2; shift 2;; *) usage;; esac; done
   LAST_MOVE=$(date +%s); LAST_M=0; LAST_CPU=0; QUIET=0; SID=""; MISS=0
   while :; do
@@ -161,16 +161,19 @@ check)
     END { my %done = map { $_->{id} => 1 } grep { $_->{st} eq "DONE" } @i; my $todo = grep { $_->{st} eq "TODO" } @i;
           my ($n) = grep { $_->{st} eq "TODO" && !grep { !$done{$_} } @{ $_->{dep} } } @i;
           print "next=", ($n ? $n->{id} : "none"), " todo=$todo" }' "$PL" 2>/dev/null || echo "next=? todo=?")
-  M="implement:${LOOP_MODEL_IMPLEMENT:-unset}/${LOOP_EFFORT_IMPLEMENT:-unset} advise:${LOOP_MODEL_ADVISE:-unset}/${LOOP_EFFORT_ADVISE:-unset} main:${LOOP_MODEL_MAIN:-unset}/${LOOP_EFFORT_MAIN:-unset}"
+  M="implement:${CLOOP_MODEL_IMPLEMENT:-unset}/${CLOOP_EFFORT_IMPLEMENT:-unset} advise:${CLOOP_MODEL_ADVISE:-unset}/${CLOOP_EFFORT_ADVISE:-unset} main:${CLOOP_MODEL_MAIN:-unset}/${CLOOP_EFFORT_MAIN:-unset}"
   C=missing; [ -x "$CLAUDE" ] && C=$CLAUDE
   W=none; [ -f "$STATE/state.json" ] && W=$(sed -nE 's/.*"title" *: *"([^"]*)".*/\1/p' "$STATE/state.json" | head -1); [ -n "$W" ] || W=none
   WS=none; [ "$W" != none ] && { r=$(find_session "$W"); [ -n "$r" ] && WS=$(echo "$r" | awk '{print $3}') || WS=gone; }
-  echo "check: version=$VERSION build=$BUILD marker=$MK root=$ROOT claude=$C ignored=$IGN stop=$S loop-lock=$L dirty=$D open=[$O] pending=$PN $NX worker=[$W: $WS] models=[$M]" ;;
+  # autoloop=no|pid N: autoloop's own round runner (.autoloop/round.pid) alive in this repo. The two
+  # skills share the harness (STOP, .loop.lock, progress files), so neither may start while the other runs.
+  AL=no; [ -f "$ROOT/.autoloop/round.pid" ] && kill -0 "$(cat "$ROOT/.autoloop/round.pid" 2>/dev/null)" 2>/dev/null && AL="pid $(cat "$ROOT/.autoloop/round.pid")"
+  echo "check: version=$VERSION build=$BUILD marker=$MK root=$ROOT claude=$C ignored=$IGN stop=$S loop-lock=$L dirty=$D open=[$O] pending=$PN $NX worker=[$W: $WS] autoloop=$AL models=[$M]" ;;
 
 sweep)
   SAFE=" $$ "; p=$PPID
   while [ "$p" -gt 1 ] 2>/dev/null; do SAFE="$SAFE$p "; p=$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' '); [ -z "$p" ] && break; done
-  PATTERN=${LOOP_SWEEP_PATTERN:-'(^|/)(vite|node|npm|npx|pnpm|yarn|tsc|esbuild|blender|cargo|rustc|playwright|chrom[a-z]*|python3?|tail|watchman)( |$)'}
+  PATTERN=${CLOOP_SWEEP_PATTERN:-'(^|/)(vite|node|npm|npx|pnpm|yarn|tsc|esbuild|blender|cargo|rustc|playwright|chrom[a-z]*|python3?|tail|watchman)( |$)'}
   KILLED=""
   while read -r pid cwd; do
     [ -z "$pid" ] && continue

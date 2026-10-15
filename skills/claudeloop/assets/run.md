@@ -8,7 +8,7 @@
 
 工作者與顧問是你用 `start_session` 開的獨立 session（fresh、同一個資料夾、不建 worktree），看不到這個對話；溝通只靠 repo 檔案、它們最後回覆的 `LOOP-STATUS` 行、以及 `$A/loop.sh`。
 
-參數都在 repo `.claude/settings.json` 的 `env`：`LOOP_MODEL_*`／`LOOP_EFFORT_*`（init 選的）、`LOOP_STALL`（秒，預設 1800）、`LOOP_TOKENS`（每輪 token 上限，預設 0＝不限）、`LOOP_CTX_MAX`（主 session 上下文百分比門檻，預設 30）、`LOOP_SWEEP_PATTERN`、`LOOP_NEEDS_USER`／`LOOP_STATUS_FILE`／`LOOP_PLAN`（路徑不是 `docs/progress/*.md` 時設）。
+參數都在 repo `.claude/settings.json` 的 `env`：`CLOOP_MODEL_*`／`CLOOP_EFFORT_*`（init 選的）、`CLOOP_STALL`（秒，預設 1800）、`CLOOP_TOKENS`（每輪 token 上限，預設 0＝不限）、`CLOOP_CTX_MAX`（主 session 上下文百分比門檻，預設 30）、`CLOOP_SWEEP_PATTERN`、`CLOOP_NEEDS_USER`／`CLOOP_STATUS_FILE`／`CLOOP_PLAN`（路徑不是 `docs/progress/*.md` 時設）。
 
 ## 開場（每次呼叫都做一次）
 
@@ -17,7 +17,7 @@
 0. **載入工具、記下身分**：`ToolSearch` 查 `select:mcp__ccd_session_mgmt__get_session,mcp__ccd_session_mgmt__set_session_title,mcp__ccd_session_mgmt__get_usage,mcp__ccd_session_mgmt__stop_session,mcp__ccd_session_mgmt__archive_session,mcp__ccd_session_mgmt__list_sessions,mcp__ccd_session_mgmt__detach_session,mcp__ccd_sidebar__set_unread,PushNotification`。查不到 → 不是桌面 app，說明本 skill 只支援桌面 app，結束。`get_session`（`"self"`）記下自己的 **app id**（`sessionId`，`local_…`）、模型與強度；`printenv CLAUDE_CODE_SESSION_ID` 記下自己的 **CLI id**（transcript 檔名）。兩個 id 都要記：app 工具用 app id，`loop.sh` 與 STOP 用 CLI id。`set_session_title` 改成 `▶ loop <repo> · 開場檢查中`。
 1. **版本**：讀 `.claude/claudeloop.json` 的 `version`、`build`、`assets`（沒有 → 請先跑 `/claudeloop init`，結束）。`L="<assets>/loop.sh"`（照檔裡的字串，不展開 `~`，之後所有呼叫都用它）。`version`／`build` 和 `cat <assets 展開>/VERSION`／`BUILD` **任一不同** → 不啟動，告訴使用者「repo 是 x/y，skill 是 s/b，請先跑 `/claudeloop init`」，結束。
 2. **repo 根目錄**：有 `AGENTS.md` 或 `CLAUDE.md`，否則請先 init，結束。
-3. **自我檢查**：`bash $L check` 的 `ignored=no` 或 `models=` 有 `unset` → 請先 init，結束。自己的模型與強度和 `LOOP_MODEL_MAIN`／`LOOP_EFFORT_MAIN` 不同，或**低於**工作者或顧問的設定（`start_session` 開不出比自己高的）→ AskUserQuestion：「切換後重開 run（建議）」／「這次照目前的繼續（工作者會被降到我的等級）」。選切換就結束。
+3. **自我檢查**：`bash $L check` 的 `ignored=no` 或 `models=` 有 `unset` → 請先 init，結束。自己的模型與強度和 `CLOOP_MODEL_MAIN`／`CLOOP_EFFORT_MAIN` 不同，或**低於**工作者或顧問的設定（`start_session` 開不出比自己高的）→ AskUserQuestion：「切換後重開 run（建議）」／「這次照目前的繼續（工作者會被降到我的等級）」。選切換就結束。
 4. **接手判斷**：讀 `.claudeloop/state.json`（可能不存在）。
    - `main.app` 不是自己，而且 `list_sessions` 找得到那個 session 且它 `isRunning` 或 `lastActivityAt` 在 15 分鐘內 → AskUserQuestion「接手（它下次醒來會自己停）」／「不接手」。不接手就結束。
    - `handoff.from` 存在 → 你是上一代交棒的下一代：`detach_session`（`"self"`）脫離上一代，之後照常。
@@ -29,6 +29,7 @@
 
 1. **挑角色**（照數字，不做判斷）：`bash $L check`。
    - `main.app` ≠ 自己（被接手或已交棒）→ 標題 `■ loop <repo> · 已由另一個主 session 接手`，結束，之後不再開任何輪次。
+   - `autoloop=pid …`（同一個 repo 的 autoloop 輪次在跑；兩個 skill 共用 harness）或 `loop-lock` 在 30 分鐘內 → 不開輪，告訴使用者「autoloop 的輪次還在跑，等它結束或先把那邊收掉」，結束 turn；使用者說「繼續」再查一次。
    - `open` 的 `new` > 0 → **顧問**。
    - `new` = 0 且 `halt` > 0 → 不開輪，走「停下等使用者」。
    - `waiting` > 0 且 `dirty=yes` → 不開輪，走「停下等使用者」（有半成品，不能先做別的）。
@@ -36,9 +37,9 @@
    - 否則 → **工作者**，做 `next=` 那一項。
 2. **開 session**。n = `state.round` + 1。
    - 標題：工作者 `⚙ loop <repo> #n 實作 <ID>`；顧問 `⚙ loop <repo> #n 顧問 <第一個 NU ID>`（多項加「等 k 項」）。這個標題是 `loop.sh` 找它的唯一鍵，之後不可改。
-   - `start_session`：`initiation: "user_asked"`、`context: "fresh"`、`use_worktree: false`、`permission_mode: "auto"`、`wake_when_done: true`、`name: "w<n>"`、`title` 如上、`model`／`effort` 取 `LOOP_MODEL_IMPLEMENT`／`LOOP_EFFORT_IMPLEMENT`（顧問取 `_ADVISE`）、`background`：「claudeloop 第 n 輪，repo <名>，預計做 <ID 標題>；狀態在 repo 的 PLAN/STATUS/NEEDS-USER，不要和主 session 對話。」、`prompt`：第一行 `# 第 n 輪` 加一行預告，接著 **`$A/implement.md`（或 `advise.md`）的全文**（用 Read 讀進來貼上，不要憑記憶）。
+   - `start_session`：`initiation: "user_asked"`、`context: "fresh"`、`use_worktree: false`、`permission_mode: "auto"`、`wake_when_done: true`、`name: "w<n>"`、`title` 如上、`model`／`effort` 取 `CLOOP_MODEL_IMPLEMENT`／`CLOOP_EFFORT_IMPLEMENT`（顧問取 `_ADVISE`）、`background`：「claudeloop 第 n 輪，repo <名>，預計做 <ID 標題>；狀態在 repo 的 PLAN/STATUS/NEEDS-USER，不要和主 session 對話。」、`prompt`：第一行 `# 第 n 輪` 加一行預告，接著 **`$A/implement.md`（或 `advise.md`）的全文**（用 Read 讀進來貼上，不要憑記憶）。
    - 寫 `state.json` 的 `worker`：`{title, role, id, app: <start_session 回的 session_id>, startedAt}`、`round: n`。
-   - 背景執行看門狗：`bash $L watch "<標題>" --stall ${LOOP_STALL:-1800} --tokens ${LOOP_TOKENS:-0}`（Bash `run_in_background: true`，記下 task id）。
+   - 背景執行看門狗：`bash $L watch "<標題>" --stall ${CLOOP_STALL:-1800} --tokens ${CLOOP_TOKENS:-0}`（Bash `run_in_background: true`，記下 task id）。
    - 自己的標題改成 `▶ loop <repo> · 第n輪 <實作|顧問> <ID> 進行中 · 👤N`。
    - 回一句「第 n 輪（實作）進行中：<ID 標題>」，**結束這個 turn**。不要輪詢、不要 sleep。
 3. **被叫醒**。三種來源，先分辨：
@@ -58,7 +59,7 @@
 | STOPPED（STOP 檔）| `check` 的 `stop=user` → 走「收掉」；`main`／`advise`／`worker`／`other` → 別人寫到一半留下的，不碰，通知並停 |
 | ERROR 或 STALLED 或 10／124／125／3，且 `dirty=yes`，且 `new`=0 | 工作者沒交代就結束、工作樹有沒人記錄的半成品：停下等使用者，一句寫明原因 |
 | 其他 ERROR | 第一次：留摘要，回到 1（有寫停止記錄的話 `new` > 0，下一輪是顧問）。**連續第二次**：通知並停 |
-| 上下文 ≥ `LOOP_CTX_MAX`（`get_usage self` 的 `context.percentUsed`）| 先把待問的問完、待寫的寫完，再走「交棒」 |
+| 上下文 ≥ `CLOOP_CTX_MAX`（`get_usage self` 的 `context.percentUsed`）| 先把待問的問完、待寫的寫完，再走「交棒」 |
 
 6. **摘要固定一行**，等你清單有新增項目時下面逐項列新增的（標題「新增等你的事」），並發一則非停止通知；更新 `state.pending`、`state.round`、`state.worker: null`、`state.history`（只留最近 5 行摘要）。`autoArchive` 為真就 `archive_session` 工作者（app id）；被拒就記進 `state.leftover` 之後「清理」時再收。摘要例如：
    `#7 實作 T-04 · 48分 · 1.2M tok · CONTINUE — T-04 完成（dc5e64b）| OPEN=0 待你=3 ctx=12%`
@@ -76,7 +77,7 @@
 
 ## 交棒
 
-時機：一輪收完、沒有工作者在跑、待問待寫都清完、`get_usage self` 的 `context.percentUsed` ≥ `LOOP_CTX_MAX`；或使用者說「交棒」。
+時機：一輪收完、沒有工作者在跑、待問待寫都清完、`get_usage self` 的 `context.percentUsed` ≥ `CLOOP_CTX_MAX`；或使用者說「交棒」。
 1. `state.json` 寫 `handoff: {from: <自己的 app id>, at: <ISO>, gen: <自己的 gen>}`，`updatedAt`。
 2. `start_session`：`initiation: "user_asked"`、`context: "fresh"`、`use_worktree: false`、`permission_mode: "auto"`、`wake_when_done: true`、`name: "main-g<gen+1>"`、`title: "▶ loop <repo> · 第 <gen+1> 代接手中"`、`model`／`effort` 同自己、`prompt: "/claudeloop run"`、`background`：「claudeloop 第 <gen> 代主 session 因上下文 <xx>% 交棒；狀態在 .claudeloop/state.json 與 repo 的 PLAN/STATUS/NEEDS-USER；開場照 run.md 接手，detach 自己，繼續 loop。」
 3. 自己標題改 `■ loop <repo> · 已交棒給第 <gen+1> 代`，`PushNotification`：`[<repo>] 主 session 交棒：請改到「第 <gen+1> 代」那個 session 說話`，對話裡寫同樣的話，結束 turn。下次被叫醒時 `state.main.app` 已不是自己 → 第 1 步的規則：不再開輪。可以試 `archive_session self`，被拒就留著。

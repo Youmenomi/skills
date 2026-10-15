@@ -8,13 +8,13 @@ init 先做**開場**（平台、自我檢查、選模型），再分三段：**
 
 1. **平台**：`ToolSearch` 查 `select:mcp__ccd_session_mgmt__get_session`。查不到 → 不是桌面 app：說明 claudeloop 只支援桌面 app（工作者用 `start_session` 開），結束。有 → `get_session self` 記下自己的模型與強度。
 2. **自我檢查**：對照 SKILL.md「init session」的需求。不符 → AskUserQuestion「切換後重跑（建議）」／「照目前的繼續」；選切換就停。
-3. **選模型**：讀 repo `.claude/settings.json`（及 `settings.local.json`）的 `env`。六個 `LOOP_MODEL_IMPLEMENT`／`LOOP_EFFORT_IMPLEMENT`／`LOOP_MODEL_ADVISE`／`LOOP_EFFORT_ADVISE`／`LOOP_MODEL_MAIN`／`LOOP_EFFORT_MAIN` 都有值 → 只問一題「沿用目前的模型與強度？」（列出三個角色的值），選沿用就不查官方說明、六個鍵原樣保留。否則依 SKILL.md「對照方法」查官方說明，一次 AskUserQuestion 問三題（工作者、顧問、主 session），每題 2–4 個「模型 / 強度」組合，最符合的放第一個標「（建議）」，說明寫官方定位與為什麼適合。**硬限制要在題目裡講明**：主 session 的模型與強度不能低於工作者與顧問（`start_session` 開不出比自己高的），所以主 session 題的建議是三者中最高的那個組合。寫進設定的一定是使用者選的。
+3. **選模型**：讀 repo `.claude/settings.json`（及 `settings.local.json`）的 `env`。六個 `CLOOP_MODEL_IMPLEMENT`／`CLOOP_EFFORT_IMPLEMENT`／`CLOOP_MODEL_ADVISE`／`CLOOP_EFFORT_ADVISE`／`CLOOP_MODEL_MAIN`／`CLOOP_EFFORT_MAIN` 都有值 → 只問一題「沿用目前的模型與強度？」（列出三個角色的值），選沿用就不查官方說明、六個鍵原樣保留。否則依 SKILL.md「對照方法」查官方說明，一次 AskUserQuestion 問三題（工作者、顧問、主 session），每題 2–4 個「模型 / 強度」組合，最符合的放第一個標「（建議）」，說明寫官方定位與為什麼適合。**硬限制要在題目裡講明**：主 session 的模型與強度不能低於工作者與顧問（`start_session` 開不出比自己高的），所以主 session 題的建議是三者中最高的那個組合。寫進設定的一定是使用者選的。
 
 ## 1. 診斷（唯讀）
 
 1. **找 `$A`**：`ls .claude/skills/claudeloop/assets/VERSION` 有就用 repo 層，否則 `ls ~/.claude/skills/claudeloop/assets/VERSION`。都沒有 → **擋**：請先安裝 skill。
 2. **環境**：`bash <$A 的文字路徑>/loop.sh check`（唯讀）：看 `claude=`（`claude agents --json` 要用的 CLI；missing 就給 `curl -fsSL https://claude.ai/install.sh | bash`，列成「你要做」）、`ignored=`、`stop=`、`dirty=`、`open=`、`next=`。`uname` 是 Darwin 或 Linux；`perl` 在 PATH。
-3. **loop 狀態**：`.claudeloop/state.json` 的 `worker` 不是 null 且 `check` 的 `worker=[…: busy|idle]` → 有輪次在跑 → **擋**：只輸出診斷。`marker` 和 `version`/`build` 不同（skill 重裝過）→ 告訴使用者主 session 下次醒來會自己停（開輪前比對），等它停了再 init；只是改設定 → 請先到主 session 說「停」。只有 `STOP` 檔 → 「你要做」：確認不需要後刪掉。
+3. **loop 狀態**：`.claudeloop/state.json` 的 `worker` 不是 null 且 `check` 的 `worker=[…: busy|idle]`，或 `check` 的 `autoloop=pid …`（同一個 repo 的 autoloop 輪次在跑），或 `loop-lock` 在 30 分鐘內 → 有輪次在跑 → **擋**：只輸出診斷。兩個 skill 可以共存在同一個 repo（各自的標記、狀態資料夾、`env` 前綴 `CLOOP_`／`LOOP_` 都分開，harness 共用），但**同一時間只能跑一個** loop。`marker` 和 `version`/`build` 不同（skill 重裝過）→ 告訴使用者主 session 下次醒來會自己停（開輪前比對），等它停了再 init；只是改設定 → 請先到主 session 說「停」。只有 `STOP` 檔 → 「你要做」：確認不需要後刪掉。
 4. **git 狀態**：不是 git repo 或沒 commit → 「需同意」：`git init` 加第一個 commit。進行中的 merge／rebase → **擋**。其餘把 `git status --porcelain` 分三類：乾淨；與停止記錄一致（正常，記下 run 會續做哪項）；其他未提交檔（「你要做」：run 前先 commit；其中若有 init 要改的檔 → 那幾個檔擋）。一律不 reset、stash、覆寫、刪除。
 5. **模式**：**新 repo**（沒有 loop 協定、沒有 `docs/progress/PLAN.md`）→ 建立 harness；**已有 harness** → 瘦身指令檔；**已 init 過**（有 `.claude/claudeloop.json`）→ 版本或路徑不同就更新。**從 autoloop 遷移**（有 `.claude/autoloop.json`）→ 當已有 harness 處理，另外列「需同意」：指令檔裡提到 `run-round.sh`、`.autoloop/`、`/autoloop` 的段落改成 claudeloop 的；`.claude/autoloop.json` 與 `.autoloop/` 的 ignore 條目留著不動（使用者可能還要用 autoloop）。
 6. **harness 相容性**：
@@ -24,10 +24,10 @@ init 先做**開場**（平台、自我檢查、選模型），再分三段：**
    - OPEN 與 BLOCKED：開場腳本或指令檔是「只要有 OPEN 就不開工」→ 需同意：改成「OPEN 不擋開工、BLOCKED 跳過、前置未 DONE 跳過；只有停止項的半成品還在等決定時不續做」。
    - 等你清單：STATUS 有沒有 `## 等你（不擋 loop）`，格式 `- [目視|核准|素材|其他|決定] …`。沒有 → 需同意：建立並搬入現有待辦。
    - 決策政策全文、執行方式：見「瘦身指令檔」。
-7. **設定**：`.claude/claudeloop.json`、允許規則、`.gitignore` 的 `.claudeloop/`；gates 用到的長駐程序是否在 `loop.sh` 的 sweep 名單（vite、node、npm、blender、cargo、playwright、chrom*、python、tail…）；用最近幾個切片記錄估 `LOOP_TOKENS`（最貴一輪的兩倍，看切片記錄或主 session 摘要的 tok）；gates 裡有長時間不吃 CPU 的等待就把 `LOOP_STALL` 調到比它長。
+7. **設定**：`.claude/claudeloop.json`、允許規則、`.gitignore` 的 `.claudeloop/`；gates 用到的長駐程序是否在 `loop.sh` 的 sweep 名單（vite、node、npm、blender、cargo、playwright、chrom*、python、tail…）；用最近幾個切片記錄估 `CLOOP_TOKENS`（最貴一輪的兩倍，看切片記錄或主 session 摘要的 tok）；gates 裡有長時間不吃 CPU 的等待就把 `CLOOP_STALL` 調到比它長。
 8. **新 repo 的盤點**：建置／測試／lint 指令、既有指令檔、測試工具、既有進度文件與大小、gates 會不會啟動長駐子程序。
 
-可調參數都放 repo `.claude/settings.json` 的 `env`，不碰全域：六個模型／強度、`LOOP_STALL`（1800）、`LOOP_TOKENS`（0）、`LOOP_CTX_MAX`（30）、`LOOP_SWEEP_PATTERN`、`LOOP_NEEDS_USER`／`LOOP_STATUS_FILE`／`LOOP_PLAN`。
+可調參數都放 repo `.claude/settings.json` 的 `env`，不碰全域：六個模型／強度、`CLOOP_STALL`（1800）、`CLOOP_TOKENS`（0）、`CLOOP_CTX_MAX`（30）、`CLOOP_SWEEP_PATTERN`、`CLOOP_NEEDS_USER`／`CLOOP_STATUS_FILE`／`CLOOP_PLAN`。
 
 ## 2. 計畫（給使用者看一次）
 
@@ -52,7 +52,7 @@ init 先做**開場**（平台、自我檢查、選模型），再分三段：**
 7. **PLAN 規則**：順序由使用者決定；代理可拆分、標 DONE、把新項目插在最後一項之前；每項含 ID、目標、驗收條件與驗證指令、狀態，可選 `- 前置：<IDs>`、`- 獨占：是`；200 行內。
 8. **NEEDS-USER 格式與本 repo 補充**：每項 `### ID 標題 — OPEN|RESOLVED|APPLIED — TECH|AUTH`，含背景、選項、建議、擋住的 PLAN 項目、使用者決定、套用方式。一句：「決策政策見 claudeloop 的 `advise.md`；本 repo 額外必須問使用者的動作：…」。
 9. **ADR 規則**、10. **腳本規則**（`set -eu`、逾時終止整個程序群組、每輪結尾不留背景程序）、11. **Git 規則**（小 commit、Conventional Commits、不 push）、12. **環境備註**。
-13. **執行方式**：「用 `/claudeloop run` 驅動：主 session 每輪用 `start_session` 開一個工作者 session；看門狗用 claudeloop 的 `loop.sh watch`；`LOOP_STALL`、`LOOP_TOKENS`、`LOOP_CTX_MAX` 在 `.claude/settings.json` 的 `env`；主 session 狀態在 `.claudeloop/state.json`；版本標記在 `.claude/claudeloop.json`。」
+13. **執行方式**：「用 `/claudeloop run` 驅動：主 session 每輪用 `start_session` 開一個工作者 session；看門狗用 claudeloop 的 `loop.sh watch`；`CLOOP_STALL`、`CLOOP_TOKENS`、`CLOOP_CTX_MAX` 在 `.claude/settings.json` 的 `env`；主 session 狀態在 `.claudeloop/state.json`；版本標記在 `.claude/claudeloop.json`。」
 
 其他檔案與 autoloop 相同：`docs/progress/PLAN.md`、`STATUS.md`（含起點核對值與 `## 等你（不擋 loop）`）、`NEEDS-USER.md`、`log/`、`ACCEPTANCE.json`、`docs/CODEMAP.md`、`docs/adr/`、`.claude/agents/`（explorer、doc-writer、reviewer、decider；唯讀子代理用白名單腳本限制 Bash）。PLAN 第一項放「驗收稽核」。
 
@@ -65,12 +65,12 @@ init 先做**開場**（平台、自我檢查、選模型），再分三段：**
 1. `.claude/claudeloop.json`：`{"version":"<cat $A/VERSION>","build":"<cat $A/BUILD，沒有就 none>","assets":"<$A 的文字路徑>"}`。
 2. `.claude/settings.json`：`permissions.allow` 加 `"Bash(<$A 的文字路徑>/loop.sh *)"`（例如 `Bash(~/.claude/skills/claudeloop/assets/loop.sh *)`）；新 repo 另加 deny `git push`。已有內容就合併。
 3. `.gitignore` 確保有 `STOP`、`.loop.lock`、`.claudeloop/`（沿用檔內寫法）。
-4. `env`：六個模型／強度（沿用就不動），加上同意的 `LOOP_STALL`、`LOOP_TOKENS`、`LOOP_CTX_MAX`、`LOOP_SWEEP_PATTERN`。
+4. `env`：六個模型／強度（沿用就不動），加上同意的 `CLOOP_STALL`、`CLOOP_TOKENS`、`CLOOP_CTX_MAX`、`CLOOP_SWEEP_PATTERN`。
 5. 試跑 `bash <$A 的文字路徑>/loop.sh check`，確認允許規則讓它不必核准；不要試跑 `sweep`。
 6. commit（`chore: claudeloop <版本>` 或與 harness 一起），只 add 明確路徑。不 push。
 
 ## 收尾
 
-回報：改了哪些檔、commit hash、指令檔行數、gates 分級、sweep 名單與停滯時間／token 上限、本 repo 額外的 AUTH 動作、這次擋的項目。然後列「run 之前你要做的事」；清單空的，下一步就是：「開一個 `<LOOP_MODEL_MAIN>` / `<LOOP_EFFORT_MAIN>` 的 session，執行 `/claudeloop run`」。已在停止狀態的 repo 另說 run 第一輪會續做哪項。重裝後重跑的 init 要提醒：舊的主 session 載的是舊協定，請先「收掉」再開新的。
+回報：改了哪些檔、commit hash、指令檔行數、gates 分級、sweep 名單與停滯時間／token 上限、本 repo 額外的 AUTH 動作、這次擋的項目。然後列「run 之前你要做的事」；清單空的，下一步就是：「開一個 `<CLOOP_MODEL_MAIN>` / `<CLOOP_EFFORT_MAIN>` 的 session，執行 `/claudeloop run`」。已在停止狀態的 repo 另說 run 第一輪會續做哪項。重裝後重跑的 init 要提醒：舊的主 session 載的是舊協定，請先「收掉」再開新的。
 
 不做的事：不建排程、不 push、不改 `~/.claude/` 下任何檔、不跑工作者、不在未經同意下改指令檔內容。

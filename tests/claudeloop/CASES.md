@@ -32,7 +32,7 @@ claudeloop 的工作者是桌面 app 的 session，沒辦法像 autoloop 那樣�
 | 27 | 連續 20 輪以上無人干預，主 session 每輪都被叫醒 | 用 tests/loop/harness 那種假 gate 的 repo 跑一晚 |
 | 28 | 顧問輪：`brief.md` 40 行內、`## 題目` 格式能直接變 AskUserQuestion | 造一個 AUTH 的 OPEN 項目 |
 | 29 | 不擋流程：waiting>0 時 loop 繼續，使用者稍後在主 session 回答，主 session 在輪間寫入 | 同上 |
-| 30 | 交棒：新主 session `detach_session self` 後，舊主 session 下次醒來看到 `main.app` 不是自己就停；`archive_session self` 會不會被拒 | `LOOP_CTX_MAX=1` 強迫交棒 |
+| 30 | 交棒：新主 session `detach_session self` 後，舊主 session 下次醒來看到 `main.app` 不是自己就停；`archive_session self` 會不會被拒 | `CLOOP_CTX_MAX=1` 強迫交棒 |
 | 31 | 接手：人類開新 session 跑 `/claudeloop run`，舊主 session 15 分鐘內有活動 → 問接手 | 開兩個 run |
 | 32 | 工作者模型比主 session 高時被降級的提示 | 主 session 用 sonnet 開 opus 工作者 |
 | 33 | 插需求：工作者在跑時說「插需求」，輪間寫入 NU 項目，下一輪套用成 PLAN 項目 | |

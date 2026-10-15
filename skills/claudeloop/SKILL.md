@@ -29,7 +29,7 @@ description: 自動開發 loop 的桌面 app 版（autoloop 的後繼，試作�
 
 # 角色與模型需求
 
-這個 skill 不指定模型。init 開場讀平台官方的模型與強度說明，依下面的工作內容列選項讓使用者選。三個長期角色記在 repo `.claude/settings.json` 的 `env`：`LOOP_MODEL_IMPLEMENT`／`LOOP_EFFORT_IMPLEMENT`、`LOOP_MODEL_ADVISE`／`LOOP_EFFORT_ADVISE`、`LOOP_MODEL_MAIN`／`LOOP_EFFORT_MAIN`。
+這個 skill 不指定模型。init 開場讀平台官方的模型與強度說明，依下面的工作內容列選項讓使用者選。三個長期角色記在 repo `.claude/settings.json` 的 `env`：`CLOOP_MODEL_IMPLEMENT`／`CLOOP_EFFORT_IMPLEMENT`、`CLOOP_MODEL_ADVISE`／`CLOOP_EFFORT_ADVISE`、`CLOOP_MODEL_MAIN`／`CLOOP_EFFORT_MAIN`。
 
 - **主 session**（run）：掛好幾天。每輪只跑 `loop.sh check`、開一個 session、等、讀一行、改標題、發通知；問使用者時只轉述顧問的簡報。不寫程式、不做取捨。**硬限制**：`start_session` 開出來的 session 模型與強度不能高於主 session（高的會被降到主 session 的），所以主 session 的模型與強度必須**不低於**工作者與顧問；它每輪只花幾千 token，用最強的不貴。
 - **工作者**（implement）：最重的工程工作，無人監督做完一個切片：讀規格、改多檔、跑 gate、除錯到過、請子代理審查、寫記錄、commit。做不到要正確停下並留停止記錄。需要頂尖的程式與除錯能力、嚴守協定。
@@ -65,5 +65,5 @@ description: 自動開發 loop 的桌面 app 版（autoloop 的後繼，試作�
 
 - 工作者各開 worktree（`start_session` 的 `use_worktree: true`），做完由主 session 合併回 dev，衝突交顧問。
 - 進度文件所有權反轉：PLAN、STATUS、NEEDS-USER 只有主 session 寫；工作者只寫程式與自己的切片記錄，要開的 NEEDS-USER 項目寫在切片記錄的固定段落，主 session 搬入。
-- `獨占：是` 的項目不和任何人同時跑；主 session 依 `前置` 與 `獨占` 排程，同時最多 `LOOP_PARALLEL` 個。
+- `獨占：是` 的項目不和任何人同時跑；主 session 依 `前置` 與 `獨占` 排程，同時最多 `CLOOP_PARALLEL` 個。
 - 看門狗每個工作者一支，`state.json` 的 `worker` 變成陣列。
