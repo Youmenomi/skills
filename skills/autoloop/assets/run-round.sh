@@ -21,7 +21,7 @@
 #   - the worker's JSON goes to .autoloop/logs/<ts>-<role>.json, a one-line summary next to it
 #
 # Everything autoloop itself keeps in the repo lives in .autoloop/ (gitignored): round.pid, hold,
-# main.json (the main session's), logs/. STOP and .loop.lock stay at the root: the repo's own
+# parked, main.json (the main session's), logs/. STOP and .loop.lock stay at the root: the repo's own
 # harness (start script, instruction file, gate heartbeat) uses them.
 set -u
 LOOP_HOME=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)   # prompts and VERSION live here
@@ -66,6 +66,10 @@ RUNLOCK=$STATE/round.pid
 # Hold: /autoloop resolve sets it before writing a decision, so no new round starts while it
 # waits for the current one to end.
 HOLD=$STATE/hold
+# Parked: the main session sets it when it stops to wait for the user; whoever writes the
+# decision (resolve, or the main session itself) removes it and the main session wakes up.
+# Only reported by check; it never blocks a round (the main session decides whether to start one).
+PARKED=$STATE/parked
 # .autoloop/ must be gitignored, or it would make the tree look dirty to every check.
 IGN=yes; git -C "$ROOT" check-ignore -q .autoloop/ 2>/dev/null || IGN=no
 if [ "$IGN" = no ] && [ "$ROLE" != check ]; then
@@ -142,6 +146,7 @@ if [ "$ROLE" = check ]; then  # init's diagnosis: same rules as a real round, no
   L=none; [ -f "$ROOT/.loop.lock" ] && L="$(( ( $(date +%s) - $(stat -c %Y "$ROOT/.loop.lock" 2>/dev/null || stat -f %m "$ROOT/.loop.lock") ) / 60 ))min-old"
   S=no; [ -e "$ROOT/STOP" ] && S=yes
   H=none; [ -f "$HOLD" ] && H="$(( ( $(date +%s) - $(stat -c %Y "$HOLD" 2>/dev/null || stat -f %m "$HOLD") ) / 60 ))min-old"
+  K=none; [ -f "$PARKED" ] && K="$(( ( $(date +%s) - $(stat -c %Y "$PARKED" 2>/dev/null || stat -f %m "$PARKED") ) / 60 ))min-old"
   M="implement:${LOOP_MODEL_IMPLEMENT:-unset}/${LOOP_EFFORT_IMPLEMENT:-unset} decide:${LOOP_MODEL_DECIDE:-unset}/${LOOP_EFFORT_DECIDE:-unset} main:${LOOP_MODEL_MAIN:-unset}/${LOOP_EFFORT_MAIN:-unset}"
   # What the main loop decides on, parsed here so it never hand-rolls grep/awk:
   #   open=[new:N waiting:N halt:N]  OPEN items in NEEDS-USER: not yet triaged by a decision round /
@@ -158,7 +163,7 @@ if [ "$ROLE" = check ]; then  # init's diagnosis: same rules as a real round, no
   PN=$(perl -CSD -Mutf8 -ne '$f = 1, next if /^##\s+等你/; $f = 0 if /^##\s/; $n++ if $f && /^- \[/; END { print $n + 0 }' "$ST" 2>/dev/null || echo "?")
   D=no; [ -n "$(git -C "$ROOT" status --porcelain 2>/dev/null)" ] && D=yes
   sweep dry
-  echo "check: version=$(cat "$LOOP_HOME/VERSION") root=$ROOT perl=$P claude=$C round-running=$B loop-lock=$L stop=$S hold=$H ignored=$IGN models=[$M] open=[$O] pending=$PN dirty=$D would-kill=[${KILLED# }]"
+  echo "check: version=$(cat "$LOOP_HOME/VERSION") root=$ROOT perl=$P claude=$C round-running=$B loop-lock=$L stop=$S hold=$H parked=$K ignored=$IGN models=[$M] open=[$O] pending=$PN dirty=$D would-kill=[${KILLED# }]"
   exit 0
 fi
 

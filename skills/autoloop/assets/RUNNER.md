@@ -17,12 +17,12 @@
 ## 2. 必須保證的行為
 
 **一個 repo 同時只有一輪**
-- 執行狀態都放 repo 的 `.autoloop/`（必須被 gitignore；沒被 ignore 就印出原因、結束碼 2）：`round.pid`、`hold`、`logs/`，主 session 另有 `main.json`。`STOP`、`.loop.lock` 留在根目錄，那是 repo 自己 harness 的檔案。
+- 執行狀態都放 repo 的 `.autoloop/`（必須被 gitignore；沒被 ignore 就印出原因、結束碼 2）：`round.pid`、`hold`、`parked`、`logs/`，主 session 另有 `main.json`。`STOP`、`.loop.lock` 留在根目錄，那是 repo 自己 harness 的檔案。
 - 開始時看 `.autoloop/round.pid`：裡面的 pid 還活著 → 印 `BUSY: …`，結束碼 75，什麼都不動。pid 已死 → 刪掉它和 `.loop.lock`（上一輪的執行器死了，它的 lock 必然是殘留）。
 - 然後把自己的 pid 寫進 `.autoloop/round.pid`；結束時（任何結束方式）刪掉。
 
 **暫停標記**
-- `.autoloop/hold` 存在時，`implement`／`decide` 不啟動工作者：印 `HOLD: <標記內容>`，結束碼 76，什麼都不建立。`sweep`、`check` 照常。
+- `.autoloop/hold` 存在時，`implement`／`decide` 不啟動工作者：印 `HOLD: <標記內容>`，結束碼 76，什麼都不建立。`sweep`、`check` 照常。`.autoloop/parked`（主 session 停下等使用者時放的標記）只由 `check` 回報，不擋啟動。
 - 這個標記由 `/autoloop resolve` 在寫入使用者的決定前放、寫完後刪：它保證 resolve 寫入時沒有輪次在跑，也不會有新的一輪開始。
 
 **啟動工作者**
@@ -52,7 +52,7 @@
 
 **`sweep` 角色**：只做清理（含刪 `.loop.lock`、`.autoloop/round.pid`），印 `sweep: killed=[…]`，結束碼 0。
 
-**`check` 角色**：唯讀，不殺程序、不建目錄、不動任何 lock。印一行：`check: version=<skill 版本> root=<repo> <依賴>=ok|missing <代理 CLI>=<路徑>|missing round-running=no|pid <n> loop-lock=none|<分鐘>min-old stop=yes|no hold=none|<分鐘>min-old ignored=yes|no models=[implement:<模型>/<強度> decide:<模型>/<強度> main:<模型>/<強度>]（沒設的寫 unset） open=[new:N waiting:N halt:N] pending=N dirty=yes|no would-kill=[…]`。`open` 解析 NEEDS-USER（預設 `docs/progress/NEEDS-USER.md`，可用 `LOOP_NEEDS_USER` 改）：標題行有 `OPEN` 的項目中，沒有 `- 等使用者：` 行的算 `new`，有且含「全停」的算 `halt`，其餘算 `waiting`；項目範圍到下一個標題為止。`pending` 是 STATUS（預設 `docs/progress/STATUS.md`，可用 `LOOP_STATUS_FILE` 改）`## 等你` 一節底下以 `- [` 開頭的行數。`dirty` 是 `git status --porcelain` 有沒有輸出。init 診斷、run 主 session 挑角色與決定停不停、resolve 都用它。
+**`check` 角色**：唯讀，不殺程序、不建目錄、不動任何 lock。印一行：`check: version=<skill 版本> root=<repo> <依賴>=ok|missing <代理 CLI>=<路徑>|missing round-running=no|pid <n> loop-lock=none|<分鐘>min-old stop=yes|no hold=none|<分鐘>min-old parked=none|<分鐘>min-old ignored=yes|no models=[implement:<模型>/<強度> decide:<模型>/<強度> main:<模型>/<強度>]（沒設的寫 unset） open=[new:N waiting:N halt:N] pending=N dirty=yes|no would-kill=[…]`。`open` 解析 NEEDS-USER（預設 `docs/progress/NEEDS-USER.md`，可用 `LOOP_NEEDS_USER` 改）：標題行有 `OPEN` 的項目中，沒有 `- 等使用者：` 行的算 `new`，有且含「全停」的算 `halt`，其餘算 `waiting`；項目範圍到下一個標題為止。`pending` 是 STATUS（預設 `docs/progress/STATUS.md`，可用 `LOOP_STATUS_FILE` 改）`## 等你` 一節底下以 `- [` 開頭的行數。`dirty` 是 `git status --porcelain` 有沒有輸出。init 診斷、run 主 session 挑角色與決定停不停、resolve 都用它。
 
 ## 3. 主迴圈需要的平台能力
 
