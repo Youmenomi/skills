@@ -54,6 +54,6 @@ install.sh                  複製到 ~/.claude/skills/
 
 - 日常改動在 `dev` 分支。改了 `skills/` 任何檔，就在 `changes/` 放一個 `<slug>.md`，檔頭 `type: patch|minor|major`，接一行說明（`tools/check.sh` 會要求）。只改文件、tests、tools 不需要。
 - 版本是 semver，單一來源 `skills/autoloop/assets/VERSION`：**patch** 修復、**minor** 功能、**major** 不相容。
-- 發布：在 `dev` 跑 `tools/release.sh`，它取最高的 type 升版、合併 `changes/` 進 CHANGELOG、commit、打 tag `autoloop-vX.Y.Z`、fast-forward `main`；然後 `git push origin dev main --follow-tags`。發布前依 `tests/loop/CASES.md` 跑一遍測試床。**main 永遠是已發布狀態**，CI 會擋 main 上殘留的 change 檔。
+- 發布：在 `dev` 跑 `tools/release.sh`，它取最高的 type 升版、合併 `changes/` 進 CHANGELOG、commit、打 tag `autoloop-vX.Y.Z`、fast-forward `main`；然後 `git push origin dev main --follow-tags`。**發布前**先依 `tests/loop/CASES.md` 的分層表跑測試床，把跑過的情境編號寫進 change 檔的 `tested:`（`release.sh` 沒看到就拒絕）。**main 永遠是已發布狀態**，CI 會擋 main 上殘留的 change 檔。
 - 使用者更新：重新安裝，然後在每個 repo 重跑 `/autoloop init`（任何版本都要，`.claude/autoloop.json` 的版號必須完全相同）。
 - CI（GitHub Actions）每次 push 跑 `tools/check.sh`。

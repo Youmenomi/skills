@@ -11,6 +11,16 @@ tests/loop/sandbox.sh --clean    # 全部刪掉
 
 下面的 `RR` 指 `.claude/skills/autoloop/assets/run-round.sh`，在沙盒根目錄呼叫；`/autoloop …` 情境在沙盒資料夾開一個 Claude Code session。工作者用較便宜的模型可以省錢：`bash $RR implement --model <較便宜的模型> --effort medium --budget 2`。測試期間建議先移除使用者層的 `~/.claude/skills/autoloop`，避免和沙盒的 repo 層 skill 同名而載到舊版。
 
+## 分層與發布前要跑哪些
+
+情境依需要什麼分三層；**發布前**（跑 `tools/release.sh` 之前）至少跑到下面寫的範圍，並把跑過的編號寫進 change 檔的 `tested:`（見 `changes/README.md`），沒跑的 session 層情境寫在 `untested:` 並說明原因：
+
+| 層 | 需要什麼 | 情境 | 改到什麼時必跑 |
+|---|---|---|---|
+| 腳本層 | 只要沙盒與 `$RR`，幾秒跑完，不呼叫 claude | 2、18、30、38、43、45、49 | 改到 `run-round.sh` 就全部跑 |
+| 工作者層 | `$RR` 真的開一個工作者；用便宜模型（`--model <輕量模型> --effort low --budget 1`） | 1、3、4、5、6、7、8、10、26 | 改到 `run-round.sh` 的啟動、逾時、清理、摘要，或 `implement.md`／`decide.md` |
+| session 層 | 要真人開 `/autoloop run`、`resolve` 或 `init` 的 session | 其餘（9、11–17、19–25、27–29、31–37、39–42、44、46–48） | 改到 SKILL.md 對應段落：至少跑該段落的情境，跑不到就寫 `untested:` |
+
 | # | 情境 | 怎麼做 | 預期 |
 |---|---|---|---|
 | 1 | 正常實作輪 | `$RR implement`（T-01） | exit 0、`LOOP-STATUS: CONTINUE`、commit + 切片記錄、PLAN 標 DONE、`.loop.lock` 消失、log 在 repo 的 `.autoloop/logs/` |

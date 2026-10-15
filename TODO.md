@@ -33,7 +33,8 @@
 
 - 本機沙盒：`tests/loop/sandbox.sh`，情境在 `tests/loop/CASES.md`。
 - #23 init 互動流程（AskUserQuestion 確認後執行）還沒實測：第一次在真的 repo 跑 `/autoloop init` 時驗證。
-- 之後：用假 `claude`（`CLAUDE_BIN`）把 `run-round.sh` 的機制情境寫成自動測試，再接進 CI。
+- 之後：先把腳本層情境（CASES.md 分層表：2、18、30、38、43、45、49）寫成 `tests/loop/run-script-cases.sh`，讓 `release.sh` 直接呼叫；再用假 `claude`（`CLAUDE_BIN`）把工作者層的機制情境寫成自動測試，接進 CI。
+- 2026-10-15 教訓：0.2.0 是在別的 repo 的 session 裡發布的，只跑了 `check.sh` 就 release，沙盒事後才補跑。規則已搬進 `changes/README.md` 與 `release.sh` 的 `tested:` 門檻。
 
 ## 跨 repo 的輪次排隊（避免效能量測互相干擾）
 
