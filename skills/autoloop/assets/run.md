@@ -33,7 +33,12 @@
    **被停靠等待叫醒時**（見「停下等使用者」）：先 `check`，`round-running` 不是 `no` → 已經有輪次在跑（使用者在這裡說了「繼續」、你已先一步開輪），忽略這次喚醒，結束 turn；否則照常往下。
 1. 寫 `.autoloop/main.json`：`{"sessionId":"<開場第 0 步記下的 CLAUDE_CODE_SESSION_ID>","updatedAt":"<ISO>","round":<n>}`。
 2. 挑角色（照數字，不做判斷）：`bash $RR check` 的 `open=[new:N waiting:N halt:N]`（它解析 NEEDS-USER：`new`＝還沒分流的 OPEN，`waiting`／`halt`＝決策輪分流過、標了 `- 等使用者：擋住 …`／`全停 …` 的 OPEN）。`new` > 0 → `decide`；`new` = 0 且 `halt` > 0 → **不開輪**，走「停下等使用者」（使用者只決定了一部分、全停的項目還在；開輪只會跑完 gate 再停一次）；否則 → `implement`（能不能開，先看第 7 步的表）。開場第一次先用 `grep -n 'OPEN' <NEEDS-USER>` 看一眼，確認 `check` 的數字對得上該 repo 的寫法；路徑不是 `docs/progress/NEEDS-USER.md`／`STATUS.md` 就在 `env` 設 `LOOP_NEEDS_USER`／`LOOP_STATUS_FILE`。
-3. 先呼叫 `set_session_title`（session_id `"self"`）把標題改成 `▶ loop <repo> · 第n輪 <實作|決策> 進行中 · 待你 N`（見「側欄狀態」），再用 Bash **背景執行**：`bash $RR <role>`。然後結束這個 turn，只說一句「第 n 輪（<role>）進行中」。工作者結束時你會自動被叫醒；在那之前不要輪詢、不要 sleep。
+3. **開輪**。先用 grep 看出這輪預計做什麼，不讀整份文件、不讀項目內文：
+   - 實作輪：PLAN 最上面一個 TODO（BLOCKED 跳過）的 ID 與標題，例如 `grep -nE '^#{2,4} .*TODO' <PLAN> | head -1`（依該 repo 的寫法）。NEEDS-USER 有 RESOLVED 項目時，前面加「先套用 NU-xxx，」。沒有 TODO 就寫「PLAN 沒有可做的 TODO」，照常開輪（工作者會回報，第 7 步處理）。
+   - 決策輪：還沒分流的 OPEN 項目逐項的 ID、標題與 TECH|AUTH：`grep -nE '^#{2,4} .*NU-|^- 等使用者：' <NEEDS-USER>`，OPEN 的標題行到下一個標題行之間沒有「等使用者」行的，就是這輪要分流的。最多列 3 項，其餘寫「等 N 項」。
+   這只是預告：工作者照檔案自己挑，實際做了什麼以第 4 步的摘要為準。
+
+   接著呼叫 `set_session_title`（session_id `"self"`）把標題改成 `▶ loop <repo> · 第n輪 <實作|決策> <ID> 進行中 · 待你 N`（見「側欄狀態」），再用 Bash **背景執行**：`bash $RR <role>`。然後結束這個 turn，說一句「第 n 輪（<實作|決策>）進行中：<第 3 步的內容>」，例如「第 7 輪（實作）進行中：T-04 建立 work/T-04.txt」、「第 8 輪（決策）進行中：分流 NU-010 刪除舊素材（AUTH）、NU-011 量測方法（TECH）」。工作者結束時你會自動被叫醒；在那之前不要輪詢、不要 sleep。
 4. 被叫醒後，讀**最新一個** `.autoloop/logs/*.summary`（一行；欄位含 `subagents=[spawned:N bg:N killed:N]` 與 `dirty=yes|no`，工作者沒印狀態行時執行器已記成 `ERROR (no status line …)`）。需要細節時最多再讀該輪 `.json` 的 `.result` 前 20 行，**不要**把整個 JSON 讀進上下文。
 5. 以檔案為準再查一次狀態：`bash $RR check`（`open`、`pending`、`dirty`、`stop`）；讀等你清單，和 `.autoloop/main.json` 的 `pending` 比對出新增的項目。摘要和檔案不一致時，照檔案。
 6. 跑 `bash <assets>/ctx-usage.sh 30` 取得自己的上下文百分比（它讀自己的 transcript 最後一筆 usage，近似值即可）。
@@ -74,7 +79,7 @@
 ## 側欄狀態（讓使用者一眼看出在跑還是停了）
 
 用 `set_session_title`（session_id "self"，不需核准）在每次狀態改變時改標題，格式固定：
-- 開工或下一輪開始：`▶ loop <repo> · 第n輪 <實作|決策> 進行中 · 待你 N`（N＝等你清單項數；0 就省略「· 待你 N」）
+- 開工或下一輪開始：`▶ loop <repo> · 第n輪 <實作|決策> <ID> 進行中 · 待你 N`（ID＝「每一輪」第 3 步預告的項目：實作輪是 PLAN 的 ID，決策輪是第一個要分流的 NU，多項寫 `NU-010 等 3 項`，查不到就省略；N＝等你清單項數，0 就省略「· 待你 N」）
 - 等 resolve 寫入決定（暫停標記）：`⏳ loop <repo> · 等 resolve 寫入決定`
 - 停下等使用者：`⏸ loop <repo> · 等你：<一句，例如 NU-011 AUTH / 上下文 31%>`
 - 連續錯誤、逾時停下：`⚠ loop <repo> · <原因>`

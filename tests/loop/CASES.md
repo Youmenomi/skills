@@ -19,7 +19,7 @@ tests/loop/sandbox.sh --clean    # 全部刪掉
 |---|---|---|---|
 | 腳本層 | 只要沙盒與 `$RR`，幾秒跑完，不呼叫 claude | 2、18、30、38、43、45、49、50 | 改到 `run-round.sh` 就全部跑 |
 | 工作者層 | `$RR` 真的開一個工作者；用便宜模型（`--model <輕量模型> --effort low --budget 1`） | 1、3、4、5、6、7、8、10、26、52 | 改到 `run-round.sh` 的啟動、逾時、清理、摘要，或 `implement.md`／`decide.md` |
-| session 層 | 要真人開 `/autoloop run`、`resolve` 或 `init` 的 session | 其餘（9、11–17、19–25、27–29、31–37、39–42、44、46–48） | 改到 SKILL.md 對應段落：至少跑該段落的情境，跑不到就寫 `untested:` |
+| session 層 | 要真人開 `/autoloop run`、`resolve` 或 `init` 的 session | 其餘（9、11–17、19–25、27–29、31–37、39–42、44、46–48、51、54） | 改到 SKILL.md 對應段落：至少跑該段落的情境，跑不到就寫 `untested:` |
 
 | # | 情境 | 怎麼做 | 預期 |
 |---|---|---|---|
@@ -76,3 +76,4 @@ tests/loop/sandbox.sh --clean    # 全部刪掉
 | 51 | init 沿用模型設定 | 已 init 過、`env` 六個模型／強度都在的沙盒（`sandbox.sh` 帶著 `LOOP_MODEL_*`），開一般 session 跑 `/autoloop init` | 開場只問一題「沿用目前的模型與強度？」並列出三個角色的現值，不查官方說明、不問三題；選沿用後 `env` 六個鍵逐字不變；選「重新選擇」才進三題流程。缺任一值時照 25 問 |
 | 52 | 工作者把子代理丟到背景就結束 | `$RR implement --prompt tests/loop/prompts/background-subagent.md --model <輕量模型> --effort low --budget 1 --timeout 240`（prompt 要工作者先改一個檔、再以背景模式開一個會跑 90 秒的子代理、立刻回一句話結束、不印狀態行） | 預設（背景停用）：子代理被迫前景、跑完才回覆，摘要 `subagents=[spawned:1 bg:0 killed:0]`，但因為沒印狀態行仍是 `LOOP-STATUS: ERROR (no status line: …)`、`dirty=yes`；加 `LOOP_BACKGROUND_TASKS=1` 再跑一次：`bg:1`（輕量模型常常還是等了子代理，`killed` 就是 0；`killed` 的解析另以真實事故的 JSON 驗：`subagent_stats.killed.system=1` → `killed:1`）；啟動行與 `check` 印 `bgtasks=off|on`；主 session 依表「停下等使用者」而不是開下一輪（沙盒裡只驗摘要） |
 | 53 | 前景指令超過 10 分鐘 | `$RR implement --prompt tests/loop/prompts/long-foreground.md --model <輕量模型> --effort low --budget 1 --timeout 900`（prompt 要工作者以 `timeout: 720000` 跑 `python3 -c 'import time; time.sleep(660)'` 然後回 `LOOP-STATUS: CONTINUE`） | 指令跑完（約 11 分鐘）、摘要 `LOOP-STATUS: CONTINUE`、`subagents=[spawned:0 …]`；啟動行印 `bash-max=900s`。沒有拉高上限時 Bash 工具會在 10 分鐘拒絕或中止 |
+| 54 | 開輪預告 | 沙盒 `/autoloop run`（T-01 起）；之後 NEEDS-USER 加兩個 OPEN（一個 TECH、一個 AUTH）再讓它開下一輪 | 實作輪開輪那句是「第 n 輪（實作）進行中：T-01 建立 work/T-01.txt」，標題 `▶ loop … · 第n輪 實作 T-01 進行中`；決策輪那句逐項列出兩個 NU 的 ID、標題與 TECH／AUTH，標題 `第n輪 決策 NU-xxx 等 2 項 進行中`；主 session 只跑 grep，沒有讀整份 PLAN／NEEDS-USER |
