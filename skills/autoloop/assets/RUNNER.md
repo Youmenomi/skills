@@ -47,11 +47,12 @@
 **摘要**（一行，同時印出並寫進 `.autoloop/logs/<時間戳>-<角色>.summary`）
 
 ```
-<時間戳> <角色> <模型> exit=<n> <秒>s turns=<n> cost=$<x.xx> is_error=<true|false> denials=<n> killed=[<pid>(<命令前 30 字>) …][ lock=removed(<lock 內容>)] | LOOP-STATUS: …
+<時間戳> <角色> <模型> exit=<n> <秒>s turns=<n> cost=$<x.xx> is_error=<true|false> denials=<n> subagents=[spawned:<n> bg:<n> killed:<n>]|[none] dirty=<yes|no> killed=[<pid>(<命令前 30 字>) …][ lock=removed(<lock 內容>)] | LOOP-STATUS: …
 ```
 
 - `LOOP-STATUS` 取工作者最後回覆裡**最後一行**以 `LOOP-STATUS:` 開頭的行。
-- 找不到 → `LOOP-STATUS: UNKNOWN (no status line; result: <前 200 字>)`；輸出無法解析 → `LOOP-STATUS: ERROR (no JSON; exit=<n>; stderr: <前 200 字>)`；逾時 → `LOOP-STATUS: TIMEOUT (killed after <秒>s)`。
+- 找不到 → `LOOP-STATUS: ERROR (no status line: the worker ended its turn without reporting; result: <前 200 字>)`：工作者沒交代就結束回合（典型是把子代理丟到背景），這是錯誤不是未知；輸出無法解析 → `LOOP-STATUS: ERROR (no JSON; exit=<n>; stderr: <前 200 字>)`；逾時 → `LOOP-STATUS: TIMEOUT (killed after <秒>s)`。
+- `subagents=`：平台有子代理統計就印 `spawned`（啟動數）、`bg`（背景啟動數）、`killed`（各種原因被殺的總數），沒有就 `none`。`dirty=`：工作者結束後 `git status --porcelain` 有沒有輸出。主迴圈用這兩個欄位加 `check` 的 `open` 判斷工作者是不是沒交代就死了。
 - 主迴圈只讀這一行，所以格式必須一致。
 
 **`sweep` 角色**：只做清理（含刪 `.loop.lock`、`.autoloop/round.pid`），印 `sweep: killed=[…]`，結束碼 0。
@@ -78,7 +79,7 @@
 
 用 `tests/loop/sandbox.sh` 建沙盒（`.sandbox/<name>/`，未追蹤），把 `RR` 換成新的執行器，至少逐項通過 `tests/loop/CASES.md` 的：
 
-- 1 正常一輪、2 殘留程序、3 逾時、6 STOP 檔、7 並行（BUSY）、10 中斷、18 check 唯讀、49 check 分辨 STOP 與 hold 的主人、50 標記不符拒開輪。
+- 1 正常一輪、2 殘留程序、3 逾時、6 STOP 檔、7 並行（BUSY）、10 中斷、18 check 唯讀、49 check 分辨 STOP 與 hold 的主人、50 標記不符拒開輪、52 工作者把子代理丟到背景就結束。
 - 另外兩項只靠假的代理就能驗：用一支假的代理 CLI（照平台的無頭輸出格式印一段固定結果）確認摘要解析：有多行 `LOOP-STATUS` 時取最後一行、沒有狀態行記 `UNKNOWN`、輸出不是預期格式記 `ERROR`。
 - 平台在強制結束時跑不了清理程式碼的話，額外驗：強制結束執行器後，工作者與它的子程序都已消失。
 

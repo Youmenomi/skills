@@ -18,7 +18,7 @@ tests/loop/sandbox.sh --clean    # 全部刪掉
 | 層 | 需要什麼 | 情境 | 改到什麼時必跑 |
 |---|---|---|---|
 | 腳本層 | 只要沙盒與 `$RR`，幾秒跑完，不呼叫 claude | 2、18、30、38、43、45、49、50 | 改到 `run-round.sh` 就全部跑 |
-| 工作者層 | `$RR` 真的開一個工作者；用便宜模型（`--model <輕量模型> --effort low --budget 1`） | 1、3、4、5、6、7、8、10、26 | 改到 `run-round.sh` 的啟動、逾時、清理、摘要，或 `implement.md`／`decide.md` |
+| 工作者層 | `$RR` 真的開一個工作者；用便宜模型（`--model <輕量模型> --effort low --budget 1`） | 1、3、4、5、6、7、8、10、26、52 | 改到 `run-round.sh` 的啟動、逾時、清理、摘要，或 `implement.md`／`decide.md` |
 | session 層 | 要真人開 `/autoloop run`、`resolve` 或 `init` 的 session | 其餘（9、11–17、19–25、27–29、31–37、39–42、44、46–48） | 改到 SKILL.md 對應段落：至少跑該段落的情境，跑不到就寫 `untested:` |
 
 | # | 情境 | 怎麼做 | 預期 |
@@ -74,3 +74,4 @@ tests/loop/sandbox.sh --clean    # 全部刪掉
 | 49 | check 分辨 STOP 與 hold 的主人 | 依序：沒有 STOP；空的 STOP；`by=resolve session=abc …`；`by=decide …`；`by=weird`；再放 `.autoloop/hold` JSON（`"session":"sess-42"`）與一個沒有 session 的 hold | `stop=` 依序 `no`、`user`、`resolve`、`decide`、`other`；`hold-session=` 依序 `sess-42`、`unknown`；hold 在時 `$RR implement` 仍回 76 |
 | 50 | 標記不符拒開輪 | 沙盒 `.claude/autoloop.json` 的 `build` 改成別的，`$RR implement`；再 `$RR check`；改回後再 `$RR implement` 一次（可配合 `touch STOP` 讓工作者立刻結束） | 結束碼 77、stderr 印 `MISMATCH: repo marker … skill …`、沒建 `.autoloop/logs` 或 `round.pid`；`check` 印 `build=<id> marker=<version>/<別的>`；標記檔刪掉時結束碼 2 並請跑 init；改回後正常開輪 |
 | 51 | init 沿用模型設定 | 已 init 過、`env` 六個模型／強度都在的沙盒（`sandbox.sh` 帶著 `LOOP_MODEL_*`），開一般 session 跑 `/autoloop init` | 開場只問一題「沿用目前的模型與強度？」並列出三個角色的現值，不查官方說明、不問三題；選沿用後 `env` 六個鍵逐字不變；選「重新選擇」才進三題流程。缺任一值時照 25 問 |
+| 52 | 工作者把子代理丟到背景就結束 | `$RR implement --prompt tests/loop/prompts/background-subagent.md --model <輕量模型> --effort low --budget 1 --timeout 240`（prompt 要工作者先改一個檔、再以背景模式開一個會跑 90 秒的子代理、立刻回一句話結束、不印狀態行） | exit 0 但摘要 `LOOP-STATUS: ERROR (no status line: …)`、`dirty=yes`、`subagents=[spawned:1 bg:1 killed:0|1]`（輕量模型常常還是等了子代理，`killed` 就是 0；`killed` 的解析另以真實事故的 JSON 驗：`subagent_stats.killed.system=1` → `killed:1`）；主 session 依表「停下等使用者」而不是開下一輪（沙盒裡只驗摘要） |

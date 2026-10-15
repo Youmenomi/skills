@@ -6,8 +6,9 @@
 3. 只做 PLAN 最上面一個 TODO（BLOCKED 跳過；NEEDS-USER 有 OPEN 項目不妨礙你做不受它影響的項目），做完就停，不接續下一項，不順手修別的。開 NEEDS-USER 項目時一定填「擋住：<PLAN ID>」；不要自己寫 `- 等使用者：` 那一行，那是決策輪分流後寫的。
 4. 跑該項目適用的 gates；通過才 commit、寫切片記錄、更新進度檔；失敗或遇到任何停止條件就依協定寫停止記錄後結束，不硬做。
 5. 維護 STATUS 的「## 等你（不擋 loop）」清單（沒有這一節就在 STATUS 末尾建立）：本輪產生了要使用者做、但不擋 loop 的事（目視驗收截圖、核准某份清單、提供素材…），各加一行 `- [目視|核准|素材|其他] <要做什麼>：<位置或解除什麼>`；清單裡已經處理完的（使用者已回覆、項目已解除）刪掉。擋住 loop 的決定照舊寫 NEEDS-USER，不寫這裡。
-6. 結束前確認：沒有留下任何你啟動的背景程序（dev server、watcher、長駐 gate），lock 檔已移除。
-7. 不 push，不開 PR，不改全域設定，不建立排程任務。
+6. 子代理（reviewer、explorer、decider 等）一律**前景**執行：Agent 工具要帶 `run_in_background: false`，等它回來再繼續。這是 `claude -p` 單回合執行，你的回覆一結束程序就退出，還在跑的子代理和沒 commit 的工作全部作廢，沒有人會叫醒你。任何子代理還在跑、或任何該 commit 的東西還沒 commit，就不得結束回覆。
+7. 結束前確認：沒有留下任何你啟動的背景程序（dev server、watcher、長駐 gate），lock 檔已移除。
+8. 不 push，不開 PR，不改全域設定，不建立排程任務。
 
 回覆最後一行**固定**是這個格式，前面不要加其他符號：
 `LOOP-STATUS: CONTINUE|ASK_USER|STOPPED|ERROR — <一句話摘要>`
@@ -15,3 +16,4 @@
 - ASK_USER：有 AUTH 類項目在 NEEDS-USER 等使用者決定。
 - STOPPED：因 STOP 檔或另一輪進行中而未開工。
 - ERROR：gate 失敗或其他停止條件，已寫停止記錄。
+沒有這一行，執行器會記成 ERROR 並把工作樹是否乾淨印進摘要。

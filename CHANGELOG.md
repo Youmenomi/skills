@@ -12,3 +12,4 @@
 - 停靠標記 `.autoloop/parked`：主 session「停下等使用者」時放標記並在背景等它消失（24 小時一期），resolve 寫完決定或使用者在主 session 回答後移除，loop 自己醒來；`check` 印 `parked=`；開場看到別的 session 留下的 parked 直接接手；「收掉」「繼續」一併清掉。主迴圈分流：`new=0` 且 `halt>0` 不開輪、直接停靠；`halt`／ASK_USER、`waiting` 且工作樹髒、PLAN 無 TODO 但有等你項目，都改為停靠等使用者。
 - 暫停標記的歸屬：resolve 收齊決定才放 `.autoloop/hold`，寫入前與放下 STOP 後都以 `check` 的 `hold-session` 認主，不是自己的就不寫、重放再等；主 session 在輪次空檔只等 10 分鐘，到期而 `stop=no` 就清掉標記繼續，否則通知並停；任何角色不刪別人的 hold 或 STOP；init 不用 hold、不用 STOP。
 - STOP 內容一行 `by=resolve|run|decide|supervisor session=<id> at=<ISO> …`（沒有 `by=` 是使用者放的，不認得的值是 `other`）；`check` 印 `build=`、`marker=`、`stop=`、`hold-session=`。
+- 工作者的子代理一律前景執行（`claude -p` 回合結束即程序結束）；執行器沒看到狀態行記 `ERROR (no status line …)`，摘要多 `subagents=` 與 `dirty=`；主 session 對沒人記錄的半成品（ERROR／TIMEOUT、`dirty=yes`、`new:0`）直接停靠等使用者。

@@ -251,22 +251,33 @@ rm -f "$RUNLOCK"
 # --- summary --------------------------------------------------------------------
 if [ "$TIMED_OUT" = 1 ]; then
   STATUS="LOOP-STATUS: TIMEOUT (killed after ${TIMEOUT}s)"
-  IS_ERR=true; DENIALS=0; COST=0; TURNS=0
+  IS_ERR=true; DENIALS=0; COST=0; TURNS=0; SUBAGENTS=none
 elif PARSED=$(perl -MJSON::PP -0777 -ne '   # perl core module: no jq needed
     my $j = eval { JSON::PP->new->utf8->decode($_) }; ref $j eq "HASH" or exit 1;
     binmode STDOUT, ":encoding(UTF-8)";
     my $r = $j->{result} // "";
     my ($st) = grep { /^LOOP-STATUS:/ } reverse split /\n/, $r;
-    unless (defined $st) { (my $h = substr($r, 0, 200)) =~ tr/\n/ /; $st = "LOOP-STATUS: UNKNOWN (no status line; result: $h)"; }
-    printf "%s\t%d\t%.2f\t%d\t%s\n", ($j->{is_error} ? "true" : "false"),
-      scalar @{ $j->{permission_denials} // [] }, $j->{total_cost_usd} // 0, $j->{num_turns} // 0, $st;
+    # No status line = the worker ended its turn without reporting (typically it backgrounded a
+    # subagent and "waited" for a wake-up that never comes in -p mode). That is an error, not unknown.
+    unless (defined $st) { (my $h = substr($r, 0, 200)) =~ tr/\n/ /; $st = "LOOP-STATUS: ERROR (no status line: the worker ended its turn without reporting; result: $h)"; }
+    # subagents=[spawned:N bg:N killed:N] from the subagent_stats of the CLI (killed = all causes summed).
+    my $s = $j->{subagent_stats}; my $sa = "none";
+    if (ref $s eq "HASH") {
+      my $k = $s->{killed}; my $kn = ref $k eq "HASH" ? (($k->{parent} // 0) + ($k->{user} // 0) + ($k->{system} // 0)) : ($k // 0);
+      $sa = sprintf "spawned:%d bg:%d killed:%d", $s->{spawned} // 0, $s->{started_in_background} // 0, $kn;
+    }
+    printf "%s\t%d\t%.2f\t%d\t%s\t%s\n", ($j->{is_error} ? "true" : "false"),
+      scalar @{ $j->{permission_denials} // [] }, $j->{total_cost_usd} // 0, $j->{num_turns} // 0, $sa, $st;
   ' "$OUT" 2>/dev/null); then
-  IFS=$'\t' read -r IS_ERR DENIALS COST TURNS STATUS <<< "$PARSED"
+  IFS=$'\t' read -r IS_ERR DENIALS COST TURNS SUBAGENTS STATUS <<< "$PARSED"
 else
   STATUS="LOOP-STATUS: ERROR (no JSON; exit=$EXIT; stderr: $(head -c 200 "$ERR" | tr '\n' ' '))"
-  IS_ERR=true; DENIALS=0; COST=0; TURNS=0
+  IS_ERR=true; DENIALS=0; COST=0; TURNS=0; SUBAGENTS=none
 fi
-SUMMARY="$TS $ROLE $MODEL exit=$EXIT ${ELAPSED}s turns=$TURNS cost=\$$COST is_error=$IS_ERR denials=$DENIALS killed=[${KILLED# }]$LOCK_NOTE | $STATUS"
+# dirty=yes|no: the worker left uncommitted changes (a half-done slice nobody recorded, or the
+# protocol's own stop record alongside its leftovers; the main loop tells them apart via check's open=).
+DIRTY=no; [ -n "$(git -C "$ROOT" status --porcelain 2>/dev/null)" ] && DIRTY=yes
+SUMMARY="$TS $ROLE $MODEL exit=$EXIT ${ELAPSED}s turns=$TURNS cost=\$$COST is_error=$IS_ERR denials=$DENIALS subagents=[$SUBAGENTS] dirty=$DIRTY killed=[${KILLED# }]$LOCK_NOTE | $STATUS"
 echo "$SUMMARY" | tee "$SUM"
 [ "$TIMED_OUT" = 1 ] && exit 124
 exit 0
