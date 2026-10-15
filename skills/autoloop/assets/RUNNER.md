@@ -12,7 +12,7 @@
 - `implement` 用 skill 的 `implement.md` 當 prompt，`decide` 用 `decide.md`；`--prompt` 可換。
 - 模型與強度：`--model`／`--effort` 優先，否則 `LOOP_MODEL_IMPLEMENT`／`LOOP_EFFORT_IMPLEMENT`（或 `_DECIDE`）。**沒有後備預設**：兩者都沒有就印出缺哪個、請使用者跑 `/autoloop init`，結束碼 2。
 - `LOOP_TIMEOUT`（秒，預設 5400）、`LOOP_BUDGET`（美元，預設 20，平台不支援費用上限就忽略並在 `check` 註明）、`LOOP_SWEEP_PATTERN`（殘留程序名單，正規式）。
-- 結束碼：`0` 工作者已結束（結果看摘要）；`75` 另一輪在跑；`76` 暫停中（見下）；`124` 逾時；`130` 被中斷；`2` 參數錯誤或缺檔。
+- 結束碼：`0` 工作者已結束（結果看摘要）；`75` 另一輪在跑；`76` 暫停中（見下）；`77` 版本或 build 和 repo 標記不符（見下）；`124` 逾時；`130` 被中斷；`2` 參數錯誤或缺檔。
 
 ## 2. 必須保證的行為
 
@@ -20,6 +20,10 @@
 - 執行狀態都放 repo 的 `.autoloop/`（必須被 gitignore；沒被 ignore 就印出原因、結束碼 2）：`round.pid`、`hold`、`parked`、`logs/`，主 session 另有 `main.json`。`STOP`、`.loop.lock` 留在根目錄，那是 repo 自己 harness 的檔案；harness 只看 `STOP` 存不存在，autoloop 的寫入者會在裡面放一行 `by=resolve|run|decide|supervisor session=<id> at=<ISO> …`，空檔或看不懂的內容一律當使用者放的。
 - 開始時看 `.autoloop/round.pid`：裡面的 pid 還活著 → 印 `BUSY: …`，結束碼 75，什麼都不動。pid 已死 → 刪掉它和 `.loop.lock`（上一輪的執行器死了，它的 lock 必然是殘留）。
 - 然後把自己的 pid 寫進 `.autoloop/round.pid`；結束時（任何結束方式）刪掉。
+
+**版本與 build**
+- skill 目錄的 `VERSION` 是 semver，只在發布時動；`BUILD` 由安裝程序（`install.sh`、沙盒）在安裝時寫入（`git describe` 加時間戳），每次重裝都不同。`/autoloop init` 把兩者寫進 repo 的 `.claude/autoloop.json`（`version`、`build`）。
+- `implement`／`decide` 開始前比對：標記檔不存在 → 結束碼 2、請跑 init；`version` 或 `build` 任一和 skill 不同 → 印 `MISMATCH: …`，結束碼 77，什麼都不建立。這就是「重新安裝 = 正在跑的 loop 在這輪結束後自己停」的機制，主 session 收到 77 就通知並停。
 
 **暫停標記**
 - `.autoloop/hold` 存在時，`implement`／`decide` 不啟動工作者：印 `HOLD: <標記內容>`，結束碼 76，什麼都不建立。`sweep`、`check` 照常。`.autoloop/parked`（主 session 停下等使用者時放的標記）只由 `check` 回報，不擋啟動。
@@ -52,7 +56,7 @@
 
 **`sweep` 角色**：只做清理（含刪 `.loop.lock`、`.autoloop/round.pid`），印 `sweep: killed=[…]`，結束碼 0。
 
-**`check` 角色**：唯讀，不殺程序、不建目錄、不動任何 lock。印一行：`check: version=<skill 版本> root=<repo> <依賴>=ok|missing <代理 CLI>=<路徑>|missing round-running=no|pid <n> loop-lock=none|<分鐘>min-old stop=no|user|resolve|run|decide|supervisor hold=none|<分鐘>min-old hold-session=none|<id>|unknown parked=none|<分鐘>min-old ignored=yes|no models=[implement:<模型>/<強度> decide:<模型>/<強度> main:<模型>/<強度>]（沒設的寫 unset） open=[new:N waiting:N halt:N] pending=N dirty=yes|no would-kill=[…]`。`open` 解析 NEEDS-USER（預設 `docs/progress/NEEDS-USER.md`，可用 `LOOP_NEEDS_USER` 改）：標題行有 `OPEN` 的項目中，沒有 `- 等使用者：` 行的算 `new`，有且含「全停」的算 `halt`，其餘算 `waiting`；項目範圍到下一個標題為止。`pending` 是 STATUS（預設 `docs/progress/STATUS.md`，可用 `LOOP_STATUS_FILE` 改）`## 等你` 一節底下以 `- [` 開頭的行數。`dirty` 是 `git status --porcelain` 有沒有輸出。`stop` 取 `STOP` 內容的 `by=` 欄位，沒有或不是上列值就是 `user`；`hold-session` 取 `.autoloop/hold` 的 `"session"`，沒有就是 `unknown`。init 診斷、run 主 session 挑角色與決定停不停、resolve 都用它。
+**`check` 角色**：唯讀，不殺程序、不建目錄、不動任何 lock。印一行：`check: version=<skill 版本> build=<BUILD 內容>|none marker=<標記的 version>/<標記的 build>|missing root=<repo> <依賴>=ok|missing <代理 CLI>=<路徑>|missing round-running=no|pid <n> loop-lock=none|<分鐘>min-old stop=no|user|resolve|run|decide|supervisor|other hold=none|<分鐘>min-old hold-session=none|<id>|unknown parked=none|<分鐘>min-old ignored=yes|no models=[implement:<模型>/<強度> decide:<模型>/<強度> main:<模型>/<強度>]（沒設的寫 unset） open=[new:N waiting:N halt:N] pending=N dirty=yes|no would-kill=[…]`。`open` 解析 NEEDS-USER（預設 `docs/progress/NEEDS-USER.md`，可用 `LOOP_NEEDS_USER` 改）：標題行有 `OPEN` 的項目中，沒有 `- 等使用者：` 行的算 `new`，有且含「全停」的算 `halt`，其餘算 `waiting`；項目範圍到下一個標題為止。`pending` 是 STATUS（預設 `docs/progress/STATUS.md`，可用 `LOOP_STATUS_FILE` 改）`## 等你` 一節底下以 `- [` 開頭的行數。`dirty` 是 `git status --porcelain` 有沒有輸出。`stop` 取 `STOP` 內容的 `by=` 欄位：沒有 `by=`（例如 `touch STOP`）是 `user`，有但不是上列值是 `other`（某個 writer 寫到一半）；`hold-session` 取 `.autoloop/hold` 的 `"session"`，沒有就是 `unknown`。init 診斷、run 主 session 挑角色與決定停不停、resolve 都用它。
 
 ## 3. 主迴圈需要的平台能力
 
@@ -74,7 +78,7 @@
 
 用 `tests/loop/sandbox.sh` 建沙盒（`.sandbox/<name>/`，未追蹤），把 `RR` 換成新的執行器，至少逐項通過 `tests/loop/CASES.md` 的：
 
-- 1 正常一輪、2 殘留程序、3 逾時、6 STOP 檔、7 並行（BUSY）、10 中斷、18 check 唯讀、49 check 分辨 STOP 與 hold 的主人。
+- 1 正常一輪、2 殘留程序、3 逾時、6 STOP 檔、7 並行（BUSY）、10 中斷、18 check 唯讀、49 check 分辨 STOP 與 hold 的主人、50 標記不符拒開輪。
 - 另外兩項只靠假的代理就能驗：用一支假的代理 CLI（照平台的無頭輸出格式印一段固定結果）確認摘要解析：有多行 `LOOP-STATUS` 時取最後一行、沒有狀態行記 `UNKNOWN`、輸出不是預期格式記 `ERROR`。
 - 平台在強制結束時跑不了清理程式碼的話，額外驗：強制結束執行器後，工作者與它的子程序都已消失。
 

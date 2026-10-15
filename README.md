@@ -53,7 +53,8 @@ install.sh                  複製到 ~/.claude/skills/
 ## 改動與升版
 
 - 日常改動在 `dev` 分支。改了 `skills/` 任何檔，就在 `changes/` 放一個 `<slug>.md`，檔頭 `type: patch|minor|major`，接一行說明（`tools/check.sh` 會要求）。只改文件、tests、tools 不需要。
-- 版本是 semver，單一來源 `skills/autoloop/assets/VERSION`：**patch** 修復、**minor** 功能、**major** 不相容。
-- 發布：在 `dev` 跑 `tools/release.sh`，它取最高的 type 升版、合併 `changes/` 進 CHANGELOG、commit、打 tag `autoloop-vX.Y.Z`、fast-forward `main`；然後 `git push origin dev main --follow-tags`。**發布前**先依 `tests/loop/CASES.md` 的分層表跑測試床，把跑過的情境編號寫進 change 檔的 `tested:`（`release.sh` 沒看到就拒絕）。**main 永遠是已發布狀態**，CI 會擋 main 上殘留的 change 檔。
+- 版本是 semver，單一來源 `skills/autoloop/assets/VERSION`：**patch** 修復、**minor** 功能、**major** 不相容。開發期維持 `0.0.0`，本機改動**不升版**。
+- 本機安裝的識別是 `BUILD`：`install.sh` 把 `git describe` 加時間戳寫進裝好的 `assets/BUILD`，`/autoloop init` 記進每個 repo 的 `.claude/autoloop.json`，`run-round.sh` 要求 `version` 與 `build` 都相同才開輪。所以每次 `./install.sh` 之後，正在跑的 loop 會在這輪結束後自己停，各 repo 重跑 `/autoloop init` 才能繼續。
+- 發布：由 CI 跑 `tools/release.sh`（取最高的 type 升版、合併 `changes/` 進 CHANGELOG、commit、打 tag `autoloop-vX.Y.Z`、fast-forward `main`）。CI 的發布流程接好之前，只有負責人決定要發布時才在本機跑它；開發期不跑，版號不動。**發布前**先依 `tests/loop/CASES.md` 的分層表跑測試床，把跑過的情境編號寫進 change 檔的 `tested:`（`release.sh` 沒看到就拒絕）。**main 永遠是已發布狀態**，CI 會擋 main 上殘留的 change 檔。
 - 使用者更新：重新安裝，然後在每個 repo 重跑 `/autoloop init`（任何版本都要，`.claude/autoloop.json` 的版號必須完全相同）。
 - CI（GitHub Actions）每次 push 跑 `tools/check.sh`。

@@ -17,7 +17,8 @@
 ## 發布流程與 CI
 
 已決定：
-- 版本維持 0.0.0 直到滿意；保留 VERSION、`changes/`、CHANGELOG、`release.sh`。
+- 版本維持 0.0.0 直到滿意；保留 VERSION、`changes/`、CHANGELOG、`release.sh`。本機安裝用 `BUILD`（`install.sh` 寫入）區分，重裝就要重跑 init，版號不動。
+- 本機 `main` 等 CI 發布流程決定後再從 `dev` 建立。
 - 開發期間 dev 上只放一個 change 檔；`check.sh` 的 change 檔規則只在 CI、推到 main 時檢查。
 - 發布：合併 dev 到 main 後由 CI 跑發布（升版、CHANGELOG、刪 change 檔、tag、推 main，並把 main 同步回 dev）。
 - 公開之前：強推 dev、刪掉遠端 main。
@@ -34,7 +35,7 @@
 - 本機沙盒：`tests/loop/sandbox.sh`，情境在 `tests/loop/CASES.md`。
 - #23 init 互動流程（AskUserQuestion 確認後執行）還沒實測：第一次在真的 repo 跑 `/autoloop init` 時驗證。
 - 之後：先把腳本層情境（CASES.md 分層表：2、18、30、38、43、45、49）寫成 `tests/loop/run-script-cases.sh`，讓 `release.sh` 直接呼叫；再用假 `claude`（`CLAUDE_BIN`）把工作者層的機制情境寫成自動測試，接進 CI。
-- 2026-10-15 教訓：0.2.0 是在別的 repo 的 session 裡發布的，只跑了 `check.sh` 就 release，沙盒事後才補跑。規則已搬進 `changes/README.md` 與 `release.sh` 的 `tested:` 門檻。
+- 發布前必跑沙盒的規則在 `changes/README.md` 與 `release.sh` 的 `tested:` 門檻，在別的資料夾改本 repo 時也一樣（只跑 `check.sh` 不夠）。
 
 ## 跨 repo 的輪次排隊（避免效能量測互相干擾）
 

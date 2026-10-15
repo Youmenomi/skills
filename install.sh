@@ -16,13 +16,21 @@ if [ -z "$SRC" ] || [ ! -d "$SRC/skills" ]; then
 fi
 
 mkdir -p "$DEST"
+# Build id of this install: <git describe --always --dirty>.<UTC time>, or tarball.<UTC time> when
+# not installing from a clone. Written to <skill>/assets/BUILD; /autoloop init records it in each
+# repo's .claude/autoloop.json and run-round.sh refuses to start a round when it differs, so every
+# reinstall (same VERSION or not) stops running loops at their next round until init is rerun.
+G=$(git -C "$SRC" describe --always --dirty 2>/dev/null) || G=tarball
+BUILD="$G.$(date -u +%Y%m%dT%H%M%SZ)"
 installed=""
 for d in "$SRC"/skills/*/; do
   name=$(basename "$d")
   [ -f "$d/SKILL.md" ] || continue
   rm -rf "$DEST/$name"
   cp -R "$d" "$DEST/$name"
+  [ -d "$DEST/$name/assets" ] && echo "$BUILD" > "$DEST/$name/assets/BUILD"
   installed="$installed $name"
 done
-echo "installed:$installed → $DEST"
+echo "installed:$installed → $DEST (build $BUILD)"
 echo "next: in each repo you want to automate, run /autoloop init in Claude Code, then /autoloop run."
+echo "      repos initialised with an earlier build stop at their next round until /autoloop init is rerun."

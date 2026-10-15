@@ -9,6 +9,8 @@
 # Exit codes: 0 round process finished (read the summary for its outcome)
 #             75 another round is already running in this repo
 #             76 on hold: /autoloop resolve is writing a decision (.autoloop/hold); start nothing
+#             77 mismatch: the repo's .claude/autoloop.json version/build differs from this skill's
+#                VERSION/BUILD (the skill was reinstalled): run /autoloop init, then a new /autoloop run
 #             130 the round was interrupted (TaskStop, Ctrl-C, kill)
 #             124 round timed out and was killed
 #             2 bad usage / missing files / .autoloop/ not gitignored
@@ -26,9 +28,17 @@
 # STOP exists; autoloop writers put one line in it (`by=resolve|run|decide session=<id> at=<ISO> ...`)
 # so `check` can say whose it is. An empty or unrecognised STOP counts as the user's.
 set -u
-LOOP_HOME=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)   # prompts and VERSION live here
+LOOP_HOME=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)   # prompts, VERSION and BUILD live here
 ROOT=${LOOP_ROOT:-$(git rev-parse --show-toplevel 2>/dev/null || pwd)}
 cd "$ROOT" || exit 2
+# Identity of this installed skill: VERSION is semver and only moves on a release; BUILD is written
+# by install.sh / sandbox.sh at install time (git describe + timestamp), so every reinstall is a new
+# build. /autoloop init records both in .claude/autoloop.json; a round starts only when both match.
+VERSION=$(cat "$LOOP_HOME/VERSION" 2>/dev/null || echo none)
+BUILD=$(cat "$LOOP_HOME/BUILD" 2>/dev/null || echo none)
+MARKER=$ROOT/.claude/autoloop.json
+marker_field() { sed -nE "s/.*\"$1\" *: *\"([^\"]*)\".*/\\1/p" "$MARKER" 2>/dev/null | head -1; }
+MV=$(marker_field version); MB=$(marker_field build); [ -n "$MB" ] || MB=none
 
 ROLE=${1:-}; shift || true
 case "$ROLE" in
@@ -78,6 +88,12 @@ PARKED=$STATE/parked
 IGN=yes; git -C "$ROOT" check-ignore -q .autoloop/ 2>/dev/null || IGN=no
 if [ "$IGN" = no ] && [ "$ROLE" != check ]; then
   echo ".autoloop/ is not gitignored in $ROOT: run /autoloop init" >&2; exit 2
+fi
+if [ "$ROLE" != check ] && [ "$ROLE" != sweep ]; then
+  [ -f "$MARKER" ] || { echo "no $MARKER: run /autoloop init" >&2; exit 2; }
+  if [ "$MV" != "$VERSION" ] || [ "$MB" != "$BUILD" ]; then
+    echo "MISMATCH: repo marker version=$MV build=$MB, skill version=$VERSION build=$BUILD — the skill was reinstalled; run /autoloop init, then open a new /autoloop run" >&2; exit 77
+  fi
 fi
 if [ -f "$HOLD" ] && [ "$ROLE" != check ] && [ "$ROLE" != sweep ]; then
   echo "HOLD: $(head -c 200 "$HOLD" | tr '\n' ' ') — not starting a round" >&2; exit 76
@@ -148,11 +164,12 @@ if [ "$ROLE" = check ]; then  # init's diagnosis: same rules as a real round, no
   C=missing; [ -x "$CLAUDE" ] && C=$CLAUDE
   B=no; [ -f "$RUNLOCK" ] && kill -0 "$(cat "$RUNLOCK" 2>/dev/null)" 2>/dev/null && B="pid $(cat "$RUNLOCK")"
   L=none; [ -f "$ROOT/.loop.lock" ] && L="$(( ( $(date +%s) - $(stat -c %Y "$ROOT/.loop.lock" 2>/dev/null || stat -f %m "$ROOT/.loop.lock") ) / 60 ))min-old"
-  # stop=no|user|resolve|run|decide|supervisor: who wrote STOP (its `by=` field); empty or unknown = user.
+  # stop=no|user|resolve|run|decide|supervisor|other: who wrote STOP (its `by=` field).
+  # No by= at all (e.g. `touch STOP`) = the user; a by= nobody knows = other (someone's write in progress).
   S=no
   if [ -e "$ROOT/STOP" ]; then
     S=$(sed -nE 's/.*(^|[[:space:]])by=([A-Za-z]+).*/\2/p' "$ROOT/STOP" 2>/dev/null | head -1)
-    case "$S" in resolve|run|decide|supervisor) ;; *) S=user ;; esac
+    case "$S" in resolve|run|decide|supervisor) ;; "") S=user ;; *) S=other ;; esac
   fi
   # hold=none|<minutes>min-old; hold-session=<id> from the marker, so resolve can check it still owns it.
   H=none; HS=none
@@ -177,7 +194,8 @@ if [ "$ROLE" = check ]; then  # init's diagnosis: same rules as a real round, no
   PN=$(perl -CSD -Mutf8 -ne '$f = 1, next if /^##\s+等你/; $f = 0 if /^##\s/; $n++ if $f && /^- \[/; END { print $n + 0 }' "$ST" 2>/dev/null || echo "?")
   D=no; [ -n "$(git -C "$ROOT" status --porcelain 2>/dev/null)" ] && D=yes
   sweep dry
-  echo "check: version=$(cat "$LOOP_HOME/VERSION") root=$ROOT perl=$P claude=$C round-running=$B loop-lock=$L stop=$S hold=$H hold-session=$HS parked=$K ignored=$IGN models=[$M] open=[$O] pending=$PN dirty=$D would-kill=[${KILLED# }]"
+  MK=missing; [ -f "$MARKER" ] && MK="${MV:-none}/$MB"
+  echo "check: version=$VERSION build=$BUILD marker=$MK root=$ROOT perl=$P claude=$C round-running=$B loop-lock=$L stop=$S hold=$H hold-session=$HS parked=$K ignored=$IGN models=[$M] open=[$O] pending=$PN dirty=$D would-kill=[${KILLED# }]"
   exit 0
 fi
 

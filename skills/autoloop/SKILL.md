@@ -5,7 +5,7 @@ description: 自動開發 loop，一個 skill 三個子指令。`/autoloop init`
 
 # 用法
 
-- `/autoloop init`：每個 repo 做一次；本 skill 升版後再做一次（任何版本都要）。
+- `/autoloop init`：每個 repo 做一次；本 skill **重新安裝後**再做一次（版號沒變也要：安裝時產生的 `BUILD` 不同，`run-round.sh` 就不開輪，正在跑的 loop 會在這輪結束後自己停）。
 - `/autoloop run`：在已 init 的 repo 啟動或接續 loop。
 - `/autoloop resolve`：loop 停下來、或等你清單有事時用。另開一個 session 叫它，它講清楚狀況、給建議，你拍板後它把決定寫進 repo，再問你要不要通知主 session 繼續。
 - 沒給子指令：看 repo 有沒有 `.claude/autoloop.json`，沒有就當 `init`，有就當 `run`，並說一句你選了哪個。
@@ -59,7 +59,7 @@ init 先做**開場**（自我檢查、平台、選模型），再分三段：**
 
 1. **找 `$A`**：`ls .claude/skills/autoloop/assets/VERSION` 有就用 repo 層，否則 `ls ~/.claude/skills/autoloop/assets/VERSION`。都沒有 → **擋**：請使用者先安裝 skill，結束。
 2. **環境**：先跑 `bash <$A 的文字路徑>/run-round.sh check`（唯讀，什麼都不改），它印出 perl、claude CLI、輪次是否在跑、`.loop.lock` 年齡、STOP、sweep 會殺哪些程序。再補：`uname` 是 Darwin 或 Linux（原生 Windows 不支援，請用 WSL）；`perl` 在 PATH（macOS 與 Linux 內建；`run-round.sh` 與 `ctx-usage.sh` 只依賴它）；獨立 CLI 已安裝（預設 `~/.local/bin/claude`，可用 `CLAUDE_BIN` 指定；沒有就給 `curl -fsSL https://claude.ai/install.sh | bash`）且 `claude auth status` 的 `loggedIn` 為 true（否則請使用者在終端機執行 `claude` 登入，憑證由使用者親自處理）。缺任何一項都不擋 init，列成「你要做」（run 需要它們）。
-3. **輪次狀態**（看 `check` 的 `round-running`、`loop-lock`、`stop`）：有輪次在跑，或 `.loop.lock` 在 30 分鐘內有更新（依指令檔的心跳規則）→ **擋**：有輪次在跑，只輸出診斷，請使用者等它結束或在主 session 說「立刻停」。只有 `STOP` 檔 → 列成「你要做」：確認不需要後刪掉，否則 run 會一直回 STOPPED。
+3. **輪次狀態**（看 `check` 的 `round-running`、`loop-lock`、`stop`、`marker`）：有輪次在跑，或 `.loop.lock` 在 30 分鐘內有更新（依指令檔的心跳規則）→ **擋**：只輸出診斷，不寫入。init **不放 `.autoloop/hold`、不放 `STOP`、不等空檔**，那些是 resolve 與 run 的機制。`marker` 和 `version`/`build` 不同（skill 重新安裝過）→ 告訴使用者：這輪結束後 `run-round.sh` 會拒絕開下一輪（結束碼 77），主 session 會自己停，等 `round-running=no` 再跑一次 init 就好；`marker` 相同、只是要改設定 → 請使用者先到主 session 說「停」，等這輪做完再跑 init。只有 `STOP` 檔 → 列成「你要做」：確認不需要後刪掉，否則 run 會一直回 STOPPED。
 4. **git 狀態**：不是 git repo 或沒有任何 commit → 列成「需同意」：`git init` 並做第一個 commit。有進行中的 merge、rebase、cherry-pick（`.git/MERGE_HEAD`、`.git/rebase-*`）→ **擋**。否則把 `git status --porcelain` 分成三類：
    - **乾淨**。
    - **與停止記錄完全一致**（NEEDS-USER 停止項或 STATUS 記下的未提交清單）：harness 停在停止狀態是正常的，不影響 init；記下 run 會續做哪個 PLAN 項目。
@@ -132,7 +132,7 @@ init 先做**開場**（自我檢查、平台、選模型），再分三段：**
 
 ### 寫設定
 
-1. `.claude/autoloop.json`：`{"version":"<cat $A/VERSION>","assets":"<$A 的文字路徑>"}`（非 Claude Code 平台另加 `"runner":"<執行器路徑>"`）。這是 repo 的版本標記；`run` 開場拿它和 skill 比，不同就要求重跑 init。
+1. `.claude/autoloop.json`：`{"version":"<cat $A/VERSION>","build":"<cat $A/BUILD，沒有就 none>","assets":"<$A 的文字路徑>"}`（非 Claude Code 平台另加 `"runner":"<執行器路徑>"`）。這是 repo 的版本標記：`version` 是 semver、只在發布時動；`build` 是安裝時產生的識別，每次重裝都不同。`run` 開場和 `run-round.sh` 每次開輪都要求兩者和 skill 完全相同，不同就要求重跑 init。
 2. `.claude/settings.json`：`permissions.allow` 加 `"Bash(<$A 的文字路徑>/run-round.sh *)"`（例如 `Bash(~/.claude/skills/autoloop/assets/run-round.sh *)`；這是窄規則，auto 模式下仍有效、在分類器之前判定，主 session 啟動工作者才不會被臨場擋下）；新 repo 另加 `"effortLevel": "high"`、deny `git push`、只預先允許明確列出的安全指令。已有內容就合併，不動其他鍵。
 3. `.gitignore` 確保有 `STOP`、`.loop.lock`、`.autoloop/`（沿用檔內既有的寫法，例如前導 `/`）。`.autoloop/` 放 autoloop 自己的執行狀態（`round.pid`、`hold`、`parked`、`main.json`、`logs/`），沒被 ignore 時 `run-round.sh` 拒絕開輪；`STOP`、`.loop.lock` 留在根目錄，因為 repo 自己的 harness 用它們。
 4. `env`：開場選的六個 `LOOP_MODEL_*`、`LOOP_EFFORT_*`（一律明寫），加上使用者同意的 `LOOP_SWEEP_PATTERN`、`LOOP_TIMEOUT`、`LOOP_BUDGET`。
@@ -142,7 +142,7 @@ init 先做**開場**（自我檢查、平台、選模型），再分三段：**
 ## 收尾
 
 
-回報：改了哪些檔、commit hash、指令檔行數、gates 分級、`SWEEP_PATTERN` 與逾時／預算、本 repo 額外的 AUTH 動作、這次跳過（擋）的項目。然後列出 **「run 之前你要做的事」**（依順序，每項一句怎麼做）；清單是空的，下一步就是：「開一個 `<LOOP_MODEL_MAIN>` / `<LOOP_EFFORT_MAIN>` 的 session（寫出選定的值），執行 `/autoloop run`」。已在停止狀態的 repo 另說一句 run 第一輪會續做哪個項目。
+回報：改了哪些檔、commit hash、指令檔行數、gates 分級、`SWEEP_PATTERN` 與逾時／預算、本 repo 額外的 AUTH 動作、這次跳過（擋）的項目。然後列出 **「run 之前你要做的事」**（依順序，每項一句怎麼做）；清單是空的，下一步就是：「開一個 `<LOOP_MODEL_MAIN>` / `<LOOP_EFFORT_MAIN>` 的 session（寫出選定的值），執行 `/autoloop run`」。已在停止狀態的 repo 另說一句 run 第一輪會續做哪個項目。重新安裝後重跑的 init 要提醒：舊的 run 主 session 載的是舊協定，請把它「收掉」再開新的。
 
 不做的事：不建立排程任務、不 push、不改 `~/.claude/` 下的任何檔、不跑實作輪、不在未經使用者同意下改指令檔內容。
 
@@ -163,7 +163,7 @@ init 先做**開場**（自我檢查、平台、選模型），再分三段：**
 照編號做，不要合併或跳過；每一步都是實際的工具呼叫。
 
 0. **載入桌面 app 工具並取得自己的資訊**：先 `ToolSearch` 查 `select:mcp__ccd_session_mgmt__get_session,mcp__ccd_session_mgmt__set_session_title,mcp__ccd_sidebar__set_unread,PushNotification`（這些是延後載入的工具，不先載入就不能呼叫）。再呼叫 `get_session`（session_id `"self"`）記下自己的模型與強度，並用 `printenv CLAUDE_CODE_SESSION_ID` 記下自己的 **session id**（桌面 app 與純 CLI 都有）；`.autoloop/main.json` 一律寫這個實際的 id，不是字串 `self`。查不到這些工具 → 純 CLI 環境，見「沒有桌面 app 工具時」。接著呼叫 `set_session_title` 把標題改成 `▶ loop <repo> · 開場檢查中`，讓使用者馬上看出 loop 已啟動。
-1. 版本核對：讀 `.claude/autoloop.json` 的 `version` 與 `assets`（沒有這個檔 → 請先跑 `/autoloop init`，結束）。`RR="<assets>/run-round.sh"`；有 `runner` 就用它（照檔裡的字串，不展開 `~`，之後所有呼叫都用這個字串，允許規則才會匹配）。`S=$(cat <assets 展開後>/VERSION)`。`version` 和 `S` **不完全相同**（patch 不同也算）→ **不啟動**，只告訴使用者「repo 是 version，skill 是 S，請先跑 `/autoloop init`」並結束。不要自己改標記檔、不要降級處理。
+1. 版本核對：讀 `.claude/autoloop.json` 的 `version` 與 `assets`（沒有這個檔 → 請先跑 `/autoloop init`，結束）。`RR="<assets>/run-round.sh"`；有 `runner` 就用它（照檔裡的字串，不展開 `~`，之後所有呼叫都用這個字串，允許規則才會匹配）。`S=$(cat <assets 展開後>/VERSION)`、`B=$(cat <assets 展開後>/BUILD)`（沒有就 `none`）。`version`／`build` 和 `S`／`B` **任一不完全相同**（patch 不同、只有 build 不同都算）→ **不啟動**，只告訴使用者「repo 是 version/build，skill 是 S/B，請先跑 `/autoloop init`」並結束。不要自己改標記檔、不要降級處理。
 2. 確認在 repo 根目錄：有 `AGENTS.md` 或 `CLAUDE.md`。沒有 → 告訴使用者先跑 `/autoloop init`，結束。
 3. 讀 `.autoloop/main.json`（可能不存在）。若 `sessionId` 不是第 0 步記下的自己的 id，而且 `updatedAt` 在 **15 分鐘內** → 另一個主 session 可能還在跑。用 AskUserQuestion 問使用者要不要接手；要接手就寫 `STOP`（一行 `by=run session=<自己的 session id> at=<ISO> items=takeover`）、等 `.autoloop/round.pid` 消失（最多 40 分鐘，每 30 秒看一次）、`rm -f STOP`，再繼續；不接手就結束。
    `.autoloop/parked` 存在而其 `session` 不是自己 → 那是前一個主 session 停下等使用者時放的殘留，`rm -f` 它接手（它的等待已經隨那個 session 消失）。
@@ -176,8 +176,8 @@ init 先做**開場**（自我檢查、平台、選模型），再分三段：**
 0. **暫停標記**：`bash $RR check` 的 `hold` 不是 `none`，代表 `/autoloop resolve` 已經收齊決定、在等這個空檔寫入（標記在 `.autoloop/hold`，內容寫了是誰、何時、哪些項目；`hold-session` 是它的 session id）。它和你在同一刻醒來，幾秒內放 STOP、幾分鐘內寫完並拆掉標記，所以只等**固定 10 分鐘**，從你看到標記起算，和 `LOOP_TIMEOUT` 無關。把標題改成 `⏳ loop <repo> · 等 resolve 寫入決定`，用 Bash **背景執行**下面這行，然後結束這個 turn：
    `H=.autoloop/hold; end=$(( $(date +%s) + 600 )); while [ -f "$H" ] && [ "$(date +%s)" -lt "$end" ]; do sleep 20; done; [ ! -f "$H" ]`
    被叫醒後：結束碼 0（標記已移除）→ 從第 0 步重來，以檔案為準（決定已經寫進去了）。結束碼 1（10 分鐘到了標記還在）→ 再跑一次 `check`，看 `stop=`：
-   - 不是 `resolve` → resolve 根本沒醒來（session 被關掉或死了）。`rm -f .autoloop/hold`，留一行摘要「hold 逾時清除（<hold-session>）」，從第 0 步重來；不通知、不問。resolve 若其實還活著，它寫入前會發現標記不是自己的而不寫，重放標記等下一個空檔（見 resolve「寫入」）。
-   - `resolve` → resolve 醒了、寫到一半卡住或死掉，工作樹可能有它的半成品。不清 hold、不清 STOP、不動檔案：**通知並停**，標題 `⚠ loop <repo> · resolve 寫入卡住`，請使用者看那個 session。
+   - `no` → resolve 根本沒醒來（session 被關掉或死了）。`rm -f .autoloop/hold`，留一行摘要「hold 逾時清除（<hold-session>）」，從第 0 步重來；不通知、不問。resolve 若其實還活著，它寫入前會發現標記不是自己的而不寫，重放標記等下一個空檔（見 resolve「寫入」）。
+   - 其他任何值（`resolve` 寫到一半卡住或死掉；`user` 使用者自己放了 STOP；`other`／`run`／`supervisor` 別的 writer 在寫）→ 不清 hold、不清 STOP、不動檔案：**通知並停**，標題 `⚠ loop <repo> · hold 逾時且有 STOP（<stop 值>）`，請使用者看一下。
    **被停靠等待叫醒時**（見「停下等使用者」）：先 `check`，`round-running` 不是 `no` → 已經有輪次在跑（使用者在這裡說了「繼續」、你已先一步開輪），忽略這次喚醒，結束 turn；否則照常往下。
 1. 寫 `.autoloop/main.json`：`{"sessionId":"<開場第 0 步記下的 CLAUDE_CODE_SESSION_ID>","updatedAt":"<ISO>","round":<n>}`。
 2. 挑角色（照數字，不做判斷）：`bash $RR check` 的 `open=[new:N waiting:N halt:N]`（它解析 NEEDS-USER：`new`＝還沒分流的 OPEN，`waiting`／`halt`＝決策輪分流過、標了 `- 等使用者：擋住 …`／`全停 …` 的 OPEN）。`new` > 0 → `decide`；`new` = 0 且 `halt` > 0 → **不開輪**，走「停下等使用者」（使用者只決定了一部分、全停的項目還在；開輪只會跑完 gate 再停一次）；否則 → `implement`（能不能開，先看第 7 步的表）。開場第一次先用 `grep -n 'OPEN' <NEEDS-USER>` 看一眼，確認 `check` 的數字對得上該 repo 的寫法；路徑不是 `docs/progress/NEEDS-USER.md`／`STATUS.md` 就在 `env` 設 `LOOP_NEEDS_USER`／`LOOP_STATUS_FILE`。
@@ -191,13 +191,14 @@ init 先做**開場**（自我檢查、平台、選模型），再分三段：**
 |---|---|
 | CONTINUE，`open` 全為 0，上下文未超標 | 留一行摘要，回到 0 |
 | `run-round.sh` 結束碼 76（HOLD） | 不算一輪，不留摘要；回到 0（會進入等待暫停標記） |
+| `run-round.sh` 結束碼 77（MISMATCH） | skill 重新安裝過（版號或 build 和 `.claude/autoloop.json` 不同）：**通知並停**，標題 `⚠ loop <repo> · skill 已更新，請重跑 init`；告訴使用者重跑 `/autoloop init` 後開**新的** run session，本 session 做「收掉」（它載的是舊協定） |
 | `halt` > 0，或工作者回 ASK_USER | **停下等使用者**：列出全停的項目、理由與 supervisor 建議，以及其他等使用者的項目；不開下一輪 |
 | `waiting` > 0 且 `dirty=yes` | **停下等使用者**：工作樹有未提交的半成品，不能先做別的切片（repo 的開場腳本可能會直接續做那個還在等決定的項目） |
 | `waiting` > 0、`halt` = 0、`dirty=no` | **不停**：留摘要，回到 0（實作輪做沒被擋的項目）。新分流的項目已由決策輪寫進等你清單，照第 8 步通知 |
 | 工作者回 STOPPED 或 ERROR，原因是 PLAN 沒有可做的 TODO（全部 DONE 或 BLOCKED） | 有等使用者的項目 → **停下等使用者**，列出它們；沒有就說 PLAN 做完了，**通知並停** |
 | 上下文 ≥ 30% | **通知並停**：說明「主 session 上下文約 xx%，建議開新 session 執行 `/autoloop run` 接續」。若同時有 AUTH 待決，**併成一則通知**。使用者說繼續 → 回到迴圈，之後每輪摘要加一句「上下文約 xx%，已超過 30%」，不再重複通知 |
 | ERROR 或 TIMEOUT 或 exit≠0 | 第一次：留摘要，回到 0（下一輪的開場檢查會因停止記錄或髒工作樹而停下並寫 NEEDS-USER，之後自然走決策輪）。**連續第二次**：通知並停 |
-| STOPPED（STOP 檔） | 看 `check` 的 `stop=`：`user` → 走「收掉」；`decide`（決策輪殘留）→ 等 60 秒再開一輪，再 STOPPED 就通知並停；`resolve`／`run`／`supervisor` → 別人寫到一半留下的，不碰，通知並停 |
+| STOPPED（STOP 檔） | 看 `check` 的 `stop=`：`user` → 走「收掉」；`decide`（決策輪殘留）→ 等 60 秒再開一輪，再 STOPPED 就通知並停；`resolve`／`run`／`supervisor`／`other` → 別人寫到一半留下的，不碰，通知並停 |
 | INTERRUPTED | 是你自己 TaskStop 的 → 照使用者指令處理；否則通知並停 |
 | `denials > 0` | 摘要只列數量，不停。JSON 的 `permission_denials` 分不出是 auto 模式分類器擋的，還是 repo 自己的 hook（例如子代理的唯讀 Bash 白名單）擋的；唯讀指令（grep、git diff、node -e）被擋幾乎都是後者，屬 repo 的 TECH 問題。連續三輪都有時，把被擋的指令抄幾條給使用者看，**不要建議改任何 settings** |
 
@@ -262,7 +263,7 @@ init 先做**開場**（自我檢查、平台、選模型），再分三段：**
 - 不改程式碼、不跑 gates、不 push、不建立排程任務、不改任何 settings。
 - 不替使用者做 AUTH 決定，也不因為「看起來很明顯」就跳過通知。
 - 一個 repo 同時只有一個主 session、一個工作者；`.autoloop/round.pid` 回 BUSY 就等，不強殺。
-- 暫停標記最多等 10 分鐘；到期只在 `stop` 不是 `resolve` 時清掉它，從不清 STOP、不動工作樹。
+- 暫停標記最多等 10 分鐘；到期只在 `stop=no` 時清掉它，從不清 STOP、不動工作樹、不刪別人的標記。
 - 門檻、模型、逾時都是 `run-round.sh` 與本檔的參數，不在對話裡臨時改。
 
 ---
@@ -278,7 +279,7 @@ init 先做**開場**（自我檢查、平台、選模型），再分三段：**
 照編號做，每一步都是實際的工具呼叫。
 
 0. `ToolSearch` 查 `select:mcp__ccd_session_mgmt__get_session,mcp__ccd_session_mgmt__list_sessions,mcp__ccd_session_mgmt__send_message,mcp__ccd_session_mgmt__set_session_title`（查不到就是純 CLI：之後找主 session、通知它的步驟改成請使用者自己做）。`set_session_title` 改成 `🔎 resolve <repo>`。
-1. 讀 `.claude/autoloop.json`（沒有 → 請先跑 `/autoloop init`，結束）；`RR="<assets>/run-round.sh"`。版本和 skill 不同只提醒，不影響 resolve。
+1. 讀 `.claude/autoloop.json`（沒有 → 請先跑 `/autoloop init`，結束）；`RR="<assets>/run-round.sh"`。版本或 build 和 skill 不同只提醒（loop 下一輪會自己停、要重跑 init），不影響 resolve。
 2. **舊的暫停標記**：`check` 的 `hold` 不是 `none` → 讀 `.autoloop/hold`（`hold-session` 是誰、何時、哪些項目），告訴使用者：可能是另一個 resolve 正在等空檔寫入，或之前的 resolve 被關掉沒寫完（主 session 在下一個空檔等 10 分鐘後會自己清掉它）。之後寫入時再決定接手或等待。`stop=resolve` 而 `hold=none` → 之前的 resolve 寫到一半死了，工作樹可能有半成品，先講清楚再處理。
    `parked` 不是 `none` → 讀 `.autoloop/parked`：主 session 停著等決定，它的 `session` 就是要叫醒的對象（桌面 app 用 `list_sessions` 確認它還在；找不到就是殘留，寫完決定時清掉並請使用者重開 run）。
 3. **自我檢查**：`get_session self` 的模型（純 CLI 看 `ctx-usage.sh` 的 `model=`）與 `printenv CLAUDE_EFFORT`，對照決策輪的 `LOOP_MODEL_DECIDE`／`LOOP_EFFORT_DECIDE`（讀 `.claude/settings.json` 的 `env`）。比較輕 → AskUserQuestion「切換後重開（建議）／照目前的繼續」。沒有 AskUserQuestion（headless）→ 只講解、不寫入，在開頭註明。
@@ -332,6 +333,8 @@ AskUserQuestion，每個 OPEN 項目一題（一次最多四題），選項是�
 ---
 
 # 寫入使用者的決定（run 與 resolve 共用）
+
+誰可以寫：**resolve**（靠 `.autoloop/hold` 佔住兩輪之間的空檔）與 **run 主 session**（它自己就是開輪的人，沒有輪次在跑時直接寫，不需要 hold）。**init 不走這段**：它不在 loop 跑著的時候寫。所有 writer 共同的規矩：**不刪別人的標記**：`.autoloop/hold` 只有 `hold-session` 是自己時才刪，`STOP` 只有 `stop=` 是自己的角色時才刪；看到別人的就停下來講清楚，不接手。
 
 1. 確認沒有輪次在跑：`bash $RR check` 的 `round-running=no`，`.loop.lock` 不存在或依指令檔的心跳規則已過期。否則不寫。
 2. 寫 `STOP`，內容一行 `by=<resolve|run> session=<CLAUDE_CODE_SESSION_ID> at=<ISO> items=<要寫的項目>`（repo 的 harness 只看檔案存不存在，內容讓 `check` 的 `stop=` 分辨是誰放的），再確認一次 `round-running=no`；resolve 另外確認 `hold-session` 仍是自己（見 resolve「寫入」第 5 步）。

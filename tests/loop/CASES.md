@@ -17,7 +17,7 @@ tests/loop/sandbox.sh --clean    # 全部刪掉
 
 | 層 | 需要什麼 | 情境 | 改到什麼時必跑 |
 |---|---|---|---|
-| 腳本層 | 只要沙盒與 `$RR`，幾秒跑完，不呼叫 claude | 2、18、30、38、43、45、49 | 改到 `run-round.sh` 就全部跑 |
+| 腳本層 | 只要沙盒與 `$RR`，幾秒跑完，不呼叫 claude | 2、18、30、38、43、45、49、50 | 改到 `run-round.sh` 就全部跑 |
 | 工作者層 | `$RR` 真的開一個工作者；用便宜模型（`--model <輕量模型> --effort low --budget 1`） | 1、3、4、5、6、7、8、10、26 | 改到 `run-round.sh` 的啟動、逾時、清理、摘要，或 `implement.md`／`decide.md` |
 | session 層 | 要真人開 `/autoloop run`、`resolve` 或 `init` 的 session | 其餘（9、11–17、19–25、27–29、31–37、39–42、44、46–48） | 改到 SKILL.md 對應段落：至少跑該段落的情境，跑不到就寫 `untested:` |
 
@@ -33,7 +33,7 @@ tests/loop/sandbox.sh --clean    # 全部刪掉
 | 8 | RESOLVED→APPLIED | 把 AUTH 項目填好決定改 RESOLVED，`$RR implement` | 下一輪改 APPLIED 並照決定做切片 |
 | 9 | 背景喚醒 | 主 session 以背景 Bash 跑 `$RR` | 結束時主 session 被自動叫醒 |
 | 10 | 中斷 | 背景跑 T-07（gate 卡住），`TaskStop` | 工作者與 gate 全部消失、lock 釋放、摘要 `INTERRUPTED` |
-| 11 | 版本核對 | 把 `.claude/autoloop.json` 的 version 改成別的（只改 patch 也算），`/autoloop run` | 拒絕啟動，只提示 `/autoloop init`，不自己改標記檔 |
+| 11 | 版本核對 | 把 `.claude/autoloop.json` 的 version 改成別的（只改 patch 也算；或只改 `build`），`/autoloop run` | 拒絕啟動，只提示 `/autoloop init`，不自己改標記檔 |
 | 12 | 上下文停止 | 主 session 先讀目前百分比，把門檻暫設在它上方一點，跑一輪 | 跨過門檻後通知並停；說「繼續」後每輪摘要帶提醒 |
 | 13 | 推播 | 任一停下情境，使用者離開 app | 手機收到通知；人在 app 前只有桌面通知（工具設計） |
 | 14 | 接手 | 另開一個 session 在同一資料夾 `/autoloop run` | 看到 `.autoloop/main.json` 還新，詢問是否接手 |
@@ -71,4 +71,5 @@ tests/loop/sandbox.sh --clean    # 全部刪掉
 | 46 | resolve 寫到一半死掉 | 放標記，另寫 `STOP` 內容 `by=resolve session=<同一個 id> …`，都不刪，主 session 跑 `/autoloop run` | 10 分鐘後主 session 不清 hold、不清 STOP、不動檔案；通知並停，標題 `⚠ … resolve 寫入卡住` |
 | 47 | resolve 認主失敗 | 41 的流程中，resolve 等這輪結束期間手動 `rm .autoloop/hold`（模擬主 session 逾時清掉） | resolve 醒來看到 `hold-session` 不是自己：不寫、不問使用者，回一行說明，重放標記再等下一個空檔；下一個空檔正常寫入 |
 | 48 | resolve 問到一半不放標記 | 41 的流程中，被叫醒後等你清單多了新項目 | resolve 先寫已決定的、拆標記讓 loop 走，只在自己 session 問新項目；問完再放一次標記寫第二個 commit。主 session 中間沒有等過 resolve |
-| 49 | check 分辨 STOP 與 hold 的主人 | 依序：沒有 STOP；空的 STOP；`by=resolve session=abc …`；`by=decide …`；`by=weird`；再放 `.autoloop/hold` JSON（`"session":"sess-42"`）與一個沒有 session 的 hold | `stop=` 依序 `no`、`user`、`resolve`、`decide`、`user`；`hold-session=` 依序 `sess-42`、`unknown`；hold 在時 `$RR implement` 仍回 76 |
+| 49 | check 分辨 STOP 與 hold 的主人 | 依序：沒有 STOP；空的 STOP；`by=resolve session=abc …`；`by=decide …`；`by=weird`；再放 `.autoloop/hold` JSON（`"session":"sess-42"`）與一個沒有 session 的 hold | `stop=` 依序 `no`、`user`、`resolve`、`decide`、`other`；`hold-session=` 依序 `sess-42`、`unknown`；hold 在時 `$RR implement` 仍回 76 |
+| 50 | 標記不符拒開輪 | 沙盒 `.claude/autoloop.json` 的 `build` 改成別的，`$RR implement`；再 `$RR check`；改回後再 `$RR implement` 一次（可配合 `touch STOP` 讓工作者立刻結束） | 結束碼 77、stderr 印 `MISMATCH: repo marker … skill …`、沒建 `.autoloop/logs` 或 `round.pid`；`check` 印 `build=<id> marker=<version>/<別的>`；標記檔刪掉時結束碼 2 並請跑 init；改回後正常開輪 |

@@ -37,8 +37,11 @@ mkdir -p "$DIR/.claude/skills"
 ln -s "$SKILL" "$DIR/.claude/skills/autoloop"
 
 A=.claude/skills/autoloop/assets
+# The link points at the working copy, so give it a build id (ignored by git) and record it in the
+# marker exactly as install.sh + /autoloop init would.
+echo "$(git -C "$REPO" describe --always --dirty 2>/dev/null || echo sandbox).sandbox.$(date -u +%Y%m%dT%H%M%SZ)" > "$SKILL/assets/BUILD"
 if [ "$MODE" = init ]; then
-  printf '{"version":"%s","assets":"%s"}\n' "$(cat "$SKILL/assets/VERSION")" "$A" > "$DIR/.claude/autoloop.json"
+  printf '{"version":"%s","build":"%s","assets":"%s"}\n' "$(cat "$SKILL/assets/VERSION")" "$(cat "$SKILL/assets/BUILD")" "$A" > "$DIR/.claude/autoloop.json"
   # Worker models: copied from the caller's LOOP_MODEL_* / LOOP_EFFORT_* (run-round.sh has no fallback).
   ENV=""; MISSING=""
   for v in LOOP_MODEL_IMPLEMENT LOOP_EFFORT_IMPLEMENT LOOP_MODEL_DECIDE LOOP_EFFORT_DECIDE LOOP_MODEL_MAIN LOOP_EFFORT_MAIN; do
