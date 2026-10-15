@@ -1,6 +1,6 @@
 ---
 name: autoloop
-description: 自動開發 loop，一個 skill 三個子指令。`/autoloop init`：把 repo 準備好（新 repo 從零建 harness；已有 harness 的瘦身指令檔），讓使用者選模型，寫允許規則、ignore 與版本標記。`/autoloop run`：本 session 當主迴圈，每輪直接呼叫本 skill 的 run-round.sh 開一個獨立的 claude -p 工作者（NEEDS-USER 有 OPEN 就開決策輪，否則開實作輪），清理、留一行摘要、再開下一輪；要人決定的事由決策輪分流，loop 先做不受影響的項目，只有全部被擋、有半成品或上下文超標時才推手機通知並停下。`/autoloop resolve`：loop 停下或有事等使用者時叫它，講清楚為什麼停、要決定什麼、建議怎麼選，使用者拍板後照 supervisor 流程寫入決定，並可通知主 session 繼續。repo 裡不放任何腳本。
+description: 自動開發 loop，一個 skill 三個子指令。`/autoloop init`：把 repo 準備好（新 repo 從零建 harness；已有 harness 的瘦身指令檔），讓使用者選模型，寫允許規則、ignore 與版本標記。`/autoloop run`：本 session 當主迴圈，每輪直接呼叫本 skill 的 run-round.sh 開一個獨立的 claude -p 工作者（NEEDS-USER 有 OPEN 就開決策輪，否則開實作輪），清理、留一行摘要、再開下一輪；要人決定的事由決策輪分流，loop 先做不受影響的項目，只有全部被擋、有半成品或上下文超標時才推手機通知並停下。`/autoloop resolve`：loop 停下、有事等使用者、或想插需求先討論時叫它，講清楚為什麼停、要決定什麼、建議怎麼選，使用者拍板後照 supervisor 流程寫入決定，並可通知主 session 繼續。repo 裡不放任何腳本。
 ---
 
 # 用法
@@ -8,6 +8,7 @@ description: 自動開發 loop，一個 skill 三個子指令。`/autoloop init`
 - `/autoloop init`：每個 repo 做一次；本 skill **重新安裝後**再做一次（版號沒變也要：安裝時產生的 `BUILD` 不同，`run-round.sh` 就不開輪，正在跑的 loop 會在這輪結束後自己停）。
 - `/autoloop run`：在已 init 的 repo 啟動或接續 loop。
 - `/autoloop resolve`：loop 停下來、或等你清單有事時用。另開一個 session 叫它，它講清楚狀況、給建議，你拍板後它把決定寫進 repo，再問你要不要通知主 session 繼續。
+- **插需求**（loop 跑著時要加新工作或改規則）：想清楚了就直接在主 session 說「插需求：…」；想先評估會不會出問題、怎麼寫比較好，就另開 session 叫 `/autoloop resolve` 討論，拍板後由它寫入。兩邊寫法相同（見最後「寫入使用者的決定」），都在兩輪之間寫進 NEEDS-USER，下一個實作輪套用。
 - 沒給子指令：看 repo 有沒有 `.claude/autoloop.json`，沒有就當 `init`，有就當 `run`，並說一句你選了哪個。
 
 本 skill 的所有執行檔都在安裝目錄的 `assets/`：`init.md`／`run.md`／`resolve.md`（三個子指令的協定，見「子指令」）、`run-round.sh`（輪次啟動器）、`decide.md`（決策輪 prompt）、`implement.md`（實作輪 prompt）、`ctx-usage.sh`、`VERSION`（semver）、`BUILD`（安裝時產生）、`RUNNER.md`（執行器規格，給 Claude Code 以外的平台）。skill 可以裝在 repo 層或使用者層，所以路徑要用找的，而且要以**文字形式**記住，因為允許規則是字串比對：
@@ -64,6 +65,7 @@ description: 自動開發 loop，一個 skill 三個子指令。`/autoloop init`
    - NEEDS-USER：該項改 `RESOLVED`，「使用者決定」欄寫內容與日期（YYYY-MM-DD，使用者）。
    - 決策輪分流時標成 BLOCKED、阻擋欄寫「<該項 ID>（等使用者決定）」的 PLAN 項目：改回 `TODO`（位置不動）。PLAN 在停止清單裡就寫進該項「套用方式」，交給實作輪。
    - 決定改變切片範圍、驗收條件或新增項目：PLAN 不在停止清單裡就直接改它擋住的項目；在停止清單裡（有未提交的修改）就只寫進該項的「套用方式」，交給實作輪連同切片一起提交。
+   - **使用者主動提的需求**（插需求，不是回答既有項目）：在 NEEDS-USER 新增一項，用下一個號碼，標題 `需求：<一句>`（用 repo 文件的語言），狀態直接 `RESOLVED`、類別 `AUTH`（使用者明講的需求本身就是授權）。「使用者決定」欄照抄使用者原話與日期；「套用方式」寫三件事：做什麼（新增 PLAN 項目／改既有 PLAN 項目／改指令檔的規則）、放哪裡（插到最上面＝下一輪就做／排在 <ID> 之後／排最後；改規則不用）、使用者講到的驗收或限制。其餘欄位照 repo 格式填（例如擋住：無）。寫入者**不自己改 PLAN 或指令檔、不替需求補規格**：下一個實作輪開場把它寫成 repo 格式的 PLAN 項目或改規則，再改 APPLIED。
    - 使用者處理掉的等你清單項目（包括這一項的 `[決定]` 行）：從 STATUS 的等你清單刪掉；目視驗收的結論寫進 STATUS 對應的里程碑或項目。
 4. 跑 repo 的文件檢查（若有）。只 `git add` 明確路徑，不含停止清單裡的檔案；`docs:` commit；不 push。
 5. `rm -f STOP`（只刪自己放的：`check` 的 `stop=` 是自己的角色）。回報 commit hash 與寫了什麼。

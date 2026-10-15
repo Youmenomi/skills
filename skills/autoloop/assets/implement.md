@@ -2,7 +2,7 @@
 
 依目前資料夾的 AGENTS.md（或 CLAUDE.md）的 loop 協定執行**一輪**：
 1. 先跑協定規定的開場檢查（STOP 檔、loop:start 或等價腳本、lock）。它說本輪不該開工就立即結束，不寫任何檔、不 commit。
-2. 讀 STATUS、PLAN、NEEDS-USER。有 RESOLVED 的 NEEDS-USER 項目先套用並改 APPLIED。
+2. 讀 STATUS、PLAN、NEEDS-USER。有 RESOLVED 的 NEEDS-USER 項目先套用並改 APPLIED。標題以「需求：」開頭的是使用者在 loop 跑著時插的需求：照它的「套用方式」寫成 repo PLAN 格式的完整項目（目標、驗收、gate）放到指定位置，或改指令檔的規則（從本輪起照新規則做）；工作樹有停止項的半成品時，新項目排在那一項之後。需求太含糊、寫不成能驗收的項目，就開一個 OPEN 的 NEEDS-USER 項目問清楚（擋住：該需求），不要猜。
 3. 只做 PLAN 最上面一個 TODO（BLOCKED 跳過；NEEDS-USER 有 OPEN 項目不妨礙你做不受它影響的項目），做完就停，不接續下一項，不順手修別的。開 NEEDS-USER 項目時一定填「擋住：<PLAN ID>」；不要自己寫 `- 等使用者：` 那一行，那是決策輪分流後寫的。
 4. 跑該項目適用的 gates；通過才 commit、寫切片記錄、更新進度檔；失敗或遇到任何停止條件就依協定寫停止記錄後結束，不硬做。
 5. 維護 STATUS 的「## 等你（不擋 loop）」清單（沒有這一節就在 STATUS 末尾建立）：本輪產生了要使用者做、但不擋 loop 的事（目視驗收截圖、核准某份清單、提供素材…），各加一行 `- [目視|核准|素材|其他] <要做什麼>：<位置或解除什麼>`；清單裡已經處理完的（使用者已回覆、項目已解除）刪掉。擋住 loop 的決定照舊寫 NEEDS-USER，不寫這裡。

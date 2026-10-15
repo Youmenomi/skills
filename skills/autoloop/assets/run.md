@@ -38,7 +38,7 @@
    - 決策輪：還沒分流的 OPEN 項目逐項的 ID、標題與 TECH|AUTH：`grep -nE '^#{2,4} .*NU-|^- 等使用者：' <NEEDS-USER>`，OPEN 的標題行到下一個標題行之間沒有「等使用者」行的，就是這輪要分流的。最多列 3 項，其餘寫「等 N 項」。
    這只是預告：工作者照檔案自己挑，實際做了什麼以第 4 步的摘要為準。
 
-   接著呼叫 `set_session_title`（session_id `"self"`）把標題改成 `▶ loop <repo> · 第n輪 <實作|決策> <ID> 進行中 · 待你 N`（見「側欄狀態」），再用 Bash **背景執行**：`bash $RR <role>`。然後結束這個 turn，說一句「第 n 輪（<實作|決策>）進行中：<第 3 步的內容>」，例如「第 7 輪（實作）進行中：T-04 建立 work/T-04.txt」、「第 8 輪（決策）進行中：分流 NU-010 刪除舊素材（AUTH）、NU-011 量測方法（TECH）」。工作者結束時你會自動被叫醒；在那之前不要輪詢、不要 sleep。
+   接著呼叫 `set_session_title`（session_id `"self"`）把標題改成 `▶ loop <repo> · 第n輪 <實作|決策> <ID> 進行中 · 👤N`（見「側欄狀態」），再用 Bash **背景執行**：`bash $RR <role>`。然後結束這個 turn，說一句「第 n 輪（<實作|決策>）進行中：<第 3 步的內容>」，例如「第 7 輪（實作）進行中：T-04 建立 work/T-04.txt」、「第 8 輪（決策）進行中：分流 NU-010 刪除舊素材（AUTH）、NU-011 量測方法（TECH）」。工作者結束時你會自動被叫醒；在那之前不要輪詢、不要 sleep。
 4. 被叫醒後，讀**最新一個** `.autoloop/logs/*.summary`（一行；欄位含 `subagents=[spawned:N bg:N killed:N]` 與 `dirty=yes|no`，工作者沒印狀態行時執行器已記成 `ERROR (no status line …)`）。需要細節時最多再讀該輪 `.json` 的 `.result` 前 20 行，**不要**把整個 JSON 讀進上下文。
 5. 以檔案為準再查一次狀態：`bash $RR check`（`open`、`pending`、`dirty`、`stop`）；讀等你清單，和 `.autoloop/main.json` 的 `pending` 比對出新增的項目。摘要和檔案不一致時，照檔案。
 6. 跑 `bash <assets>/ctx-usage.sh 30` 取得自己的上下文百分比（它讀自己的 transcript 最後一筆 usage，近似值即可）。
@@ -79,7 +79,7 @@
 ## 側欄狀態（讓使用者一眼看出在跑還是停了）
 
 用 `set_session_title`（session_id "self"，不需核准）在每次狀態改變時改標題，格式固定：
-- 開工或下一輪開始：`▶ loop <repo> · 第n輪 <實作|決策> <ID> 進行中 · 待你 N`（ID＝「每一輪」第 3 步預告的項目：實作輪是 PLAN 的 ID，決策輪是第一個要分流的 NU，多項寫 `NU-010 等 3 項`，查不到就省略；N＝等你清單項數，0 就省略「· 待你 N」）
+- 開工或下一輪開始：`▶ loop <repo> · 第n輪 <實作|決策> <ID> 進行中 · 👤N`（ID＝「每一輪」第 3 步預告的項目：實作輪是 PLAN 的 ID，決策輪是第一個要分流的 NU，多項寫 `NU-010 等 3 項`，查不到就省略；👤N＝等你清單項數，用符號是為了不分語系都看得懂；0 就省略「· 👤N」）
 - 等 resolve 寫入決定（暫停標記）：`⏳ loop <repo> · 等 resolve 寫入決定`
 - 停下等使用者：`⏸ loop <repo> · 等你：<一句，例如 NU-011 AUTH / 上下文 31%>`
 - 連續錯誤、逾時停下：`⚠ loop <repo> · <原因>`
@@ -103,9 +103,9 @@
 - 通知：改用 `LOOP_NOTIFY_CMD` 環境變數（若有設，執行它並把訊息當第一個參數）；沒設就用系統通知：macOS `osascript -e 'display notification "<訊息>" with title "loop"'`，Linux `notify-send loop "<訊息>"`。都不可用就只在對話裡寫。
 - 其餘流程完全相同。
 
-## 使用者回答 AUTH 之後
+## 使用者回答 AUTH 或插需求之後
 
-使用者在這個對話裡回答。**輪次正在跑**：記下決定，回一句「這輪結束後寫入」，被叫醒後先寫入再挑下一輪的角色。沒有輪次在跑：照「寫入使用者的決定」（SKILL.md 最後）寫進 repo，`rm -f .autoloop/parked`（若有），然後回到迴圈（下一輪實作輪會把 RESOLVED 套用成 APPLIED；背景的停靠等待會因此醒來一次，第 0 步看到輪次已在跑就忽略）。使用者若已經用 `/autoloop resolve` 寫好決定、叫你「繼續」，就直接回到「每一輪」第 0 步，以檔案為準，不要重寫。
+使用者在這個對話裡回答，或提出新的需求（見「使用者指令」的「插需求」）。**輪次正在跑**：記下決定，回一句「這輪結束後寫入」，被叫醒後先寫入再挑下一輪的角色。沒有輪次在跑：照「寫入使用者的決定」（SKILL.md 最後）寫進 repo，`rm -f .autoloop/parked`（若有），然後回到迴圈（下一輪實作輪會把 RESOLVED 套用成 APPLIED；背景的停靠等待會因此醒來一次，第 0 步看到輪次已在跑就忽略）。使用者若已經用 `/autoloop resolve` 寫好決定、叫你「繼續」，就直接回到「每一輪」第 0 步，以檔案為準，不要重寫。
 
 ## 使用者指令
 
@@ -113,6 +113,7 @@
 - **「立刻停」**：對背景的 run-round 用 TaskStop（它會把工作者整組殺掉並清理），再跑 `bash $RR sweep`，留摘要，停下。
 - **「收掉」／「結束」**：立刻停 + sweep + `rm -f .autoloop/main.json .autoloop/parked` + 最後摘要（本次共幾輪、commit 範圍、剩餘 OPEN）。之後不再排任何輪次。
 - **「繼續」**：`rm -f .autoloop/parked`（若有），回到「每一輪」第 0 步。
+- **插需求**（使用者在這裡提新的工作或規則修改，不是回答既有項目；不一定用這三個字）：內容照抄，你不評估、不補規格、不改 PLAN 或指令檔。只缺位置時用 AskUserQuestion 問一題：「下一輪就做（插到最上面）」／「目前最上面那項之後」／「排最後」；改規則不用問。使用者想先評估或討論，建議另開 session 叫 `/autoloop resolve`，這裡不寫。然後照「使用者回答 AUTH 或插需求之後」的時機，用「寫入使用者的決定」裡「使用者主動提的需求」的寫法寫進 NEEDS-USER；寫完回一句「已插入 NU-xxx（<位置>），下一個實作輪套用」。
 - 使用者說要換 session：告訴他在新 session 執行 `/autoloop run`，新 session 會看到 `.autoloop/main.json` 並接手；本 session 做「收掉」。
 
 ## 鐵律
