@@ -1,0 +1,106 @@
+<!-- 由 SKILL.md 的「子指令」段載入：`/autoloop init` 開始前整份讀進來。共用的「寫入使用者的決定」在 SKILL.md 最後。 -->
+
+# init
+
+init 先做**開場**（自我檢查、平台、選模型），再分三段：**診斷**（唯讀，任何時候都能跑）→ **計畫**（給使用者看一次）→ **執行**（只做能做的）。repo 不乾淨、harness 不相容都不是拒絕的理由；只有下面標「擋」的情況不寫入，其餘照做，做不了的列成「run 之前你要做的事」。**沒有 AskUserQuestion 可用時（headless，例如 `claude -p`）**：沒人能選模型或同意改動，所以 (1) 使用者必須先把設定寫好（見開場第 3 步），沒寫好就在開場停下，不做診斷；(2) 設定齊全時也只做開場檢查、診斷與計畫，任何檔案都不寫、不 commit，「自動」項目也一樣，結尾請使用者在一般 session 重跑以執行。
+
+## 0. 開場（讀 repo 之前）
+
+1. **自我檢查**：拿自己目前的模型與推理強度對照「init session」的需求。強度用 `printenv CLAUDE_EFFORT` 取得（Claude Code 會設成 low／medium／high／xhigh／max；上下文裡的 `<reasoning_effort>` 數字沒有對應表，不要拿它推斷）；其他平台用它自己的方式，拿不到就說拿不到，不要猜。不符或拿不準 → 用 AskUserQuestion 說明判斷（目前是什麼、init 需要什麼、你平台上建議哪個模型與強度），讓使用者選「切換後重跑（建議）」或「照目前的繼續」；選切換就停，什麼都不做。headless 時問不了：明顯不足就停下並建議，拿不準就繼續並在報告開頭註明。
+2. **平台**：這裡是 Claude Code 且有 `claude` CLI → 照常。不是 → 說明 `run-round.sh` 與 run 主迴圈依賴 Claude Code，請使用者看 `$A/RUNNER.md`；使用者同意時，依 RUNNER.md 為這個平台寫一支執行器（放哪裡由使用者決定，路徑之後寫進 `.claude/autoloop.json` 的 `runner`），並逐項跑過 RUNNER.md 的驗收清單；通過前不建議執行 run。其餘 init 步驟照做。
+3. **選模型**：先讀 repo 的 `.claude/settings.json`（及 `.claude/settings.local.json`）的 `env`。六個 `LOOP_MODEL_IMPLEMENT`／`LOOP_EFFORT_IMPLEMENT`／`LOOP_MODEL_DECIDE`／`LOOP_EFFORT_DECIDE`／`LOOP_MODEL_MAIN`／`LOOP_EFFORT_MAIN` **都有值** → 只問一題 AskUserQuestion「沿用目前的模型與強度？」，題目裡列出三個角色目前的「模型 / 強度」，選項「沿用（建議）」／「重新選擇」。選沿用就**不查官方說明、不問三題**，這六個鍵在「寫設定」時原樣保留。選「重新選擇」，或六個值不齊（已有的標成「目前」、只補問缺的角色也可）→ 才依「對照方法」查官方說明，再用一次 AskUserQuestion 問三題——實作輪、決策輪、run 主 session。每題的選項是「模型 / 強度」組合（2–4 個，例如同一模型的兩個強度、或兩個模型），最符合的放第一個並標「（建議）」，每個選項的說明寫官方定位與為什麼適合這個角色；選單內建的「其他」讓使用者自己輸入任何組合。**寫進設定的一定是使用者選的**，AI 不代選；使用者三題都選建議，就等於交給 AI。結果在「寫設定」寫進 `env`。
+   **headless 時不問、也不用任何預設值**：讀 repo 的 `.claude/settings.json`（及 `.claude/settings.local.json`）的 `env` 與目前的環境變數，`LOOP_MODEL_IMPLEMENT`、`LOOP_EFFORT_IMPLEMENT`、`LOOP_MODEL_DECIDE`、`LOOP_EFFORT_DECIDE`、`LOOP_MODEL_MAIN`、`LOOP_EFFORT_MAIN` 六個都要有值。缺任何一個 → 停下，不做診斷，回報缺哪幾個，並給出可以直接貼進 `.claude/settings.json` 的 `env` 片段（依「對照方法」查過官方說明後填好，註明是建議），請使用者寫好後重跑。六個都有 → 拿它們對照角色需求，明顯不符的在報告裡指出（不擋），再繼續診斷。
+
+## 1. 診斷（唯讀）
+
+逐項檢查，結果記成一張表（項目、現況、分類）：
+
+1. **找 `$A`**：`ls .claude/skills/autoloop/assets/VERSION` 有就用 repo 層，否則 `ls ~/.claude/skills/autoloop/assets/VERSION`。都沒有 → **擋**：請使用者先安裝 skill，結束。
+2. **環境**：先跑 `bash <$A 的文字路徑>/run-round.sh check`（唯讀，什麼都不改），它印出 perl、claude CLI、輪次是否在跑、`.loop.lock` 年齡、STOP、sweep 會殺哪些程序。再補：`uname` 是 Darwin 或 Linux（原生 Windows 不支援，請用 WSL）；`perl` 在 PATH（macOS 與 Linux 內建；`run-round.sh` 與 `ctx-usage.sh` 只依賴它）；獨立 CLI 已安裝（預設 `~/.local/bin/claude`，可用 `CLAUDE_BIN` 指定；沒有就給 `curl -fsSL https://claude.ai/install.sh | bash`）且 `claude auth status` 的 `loggedIn` 為 true（否則請使用者在終端機執行 `claude` 登入，憑證由使用者親自處理）。缺任何一項都不擋 init，列成「你要做」（run 需要它們）。
+3. **輪次狀態**（看 `check` 的 `round-running`、`loop-lock`、`stop`、`marker`）：有輪次在跑，或 `.loop.lock` 在 30 分鐘內有更新（依指令檔的心跳規則）→ **擋**：只輸出診斷，不寫入。init **不放 `.autoloop/hold`、不放 `STOP`、不等空檔**，那些是 resolve 與 run 的機制。`marker` 和 `version`/`build` 不同（skill 重新安裝過）→ 告訴使用者：這輪結束後 `run-round.sh` 會拒絕開下一輪（結束碼 77），主 session 會自己停，等 `round-running=no` 再跑一次 init 就好；`marker` 相同、只是要改設定 → 請使用者先到主 session 說「停」，等這輪做完再跑 init。只有 `STOP` 檔 → 列成「你要做」：確認不需要後刪掉，否則 run 會一直回 STOPPED。
+4. **git 狀態**：不是 git repo 或沒有任何 commit → 列成「需同意」：`git init` 並做第一個 commit。有進行中的 merge、rebase、cherry-pick（`.git/MERGE_HEAD`、`.git/rebase-*`）→ **擋**。否則把 `git status --porcelain` 分成三類：
+   - **乾淨**。
+   - **與停止記錄完全一致**（NEEDS-USER 停止項或 STATUS 記下的未提交清單）：harness 停在停止狀態是正常的，不影響 init；記下 run 會續做哪個 PLAN 項目。
+   - **其他未提交檔**（使用者自己的半成品等）：init 只 `git add` 明確路徑，所以不影響 init 本身；但 loop 的第一輪會因「未提交檔對不上停止記錄」而停，列成「你要做」：run 之前先 commit 或處理掉。其中若有 init 要改的檔（指令檔、`.claude/settings.json`、`.gitignore`、`.claude/autoloop.json`，新 repo 另含 `docs/progress/`）→ 那幾個檔**擋**：請使用者先 commit，其餘照做。
+   一律不 reset、stash、覆寫、刪除使用者的檔。
+5. **模式**：
+   - **新 repo**：沒有指令檔的 loop 協定、沒有 `docs/progress/PLAN.md` → 執行時走「建立 harness」再「寫設定」。
+   - **已有 harness**：有協定與進度檔 → 走「瘦身指令檔」再「寫設定」。
+   - **已 init 過**：有 `.claude/autoloop.json` → 版本或 assets 路徑和現在不同就更新它與允許規則；其餘照下面的相容性與設定檢查補齊。
+6. **harness 相容性**（已有 harness、已 init 過）：
+   - 指令檔：AGENTS.md 或 CLAUDE.md 只能有一個生效（有 CLAUDE.md 時 AGENTS.md 不會被讀）；兩個都有 → 列成「需同意」。
+   - NEEDS-USER 格式：`grep -cE '^#{2,4} +NU-[0-9]+.*\bOPEN\b'`（run 用來挑決策輪的同一條）抓得到 OPEN 項目的標題行嗎？檔案存在、裡面有待決事項卻抓不到（例如整份是一份停止報告、以「檔案存在＝未處理」為規則）→ **缺口**：決策輪不會啟動，所有停下都會變成實作輪回 ASK_USER 由使用者處理。列成「需同意」，二選一：(a) 把現有待決事項改寫成標準格式的項目（純文件，init 自己做）；(b) 指令檔的規則也依賴舊格式（例如「檔案存在＝未處理」）時，改成 PLAN 加一個「NEEDS-USER 格式對齊」項目（PLAN 已有等價項目就只註明它要先做；插在最前面會動到 PLAN 順序，要明講）。
+   - Loop 協定：指令檔有沒有 STOP 檔檢查、`.loop.lock` 與心跳、停止記錄、`LOOP-STATUS` 之外的回覆要求衝突。缺的列成「需同意」的指令檔修改。
+   - OPEN 與 BLOCKED：開場腳本或指令檔是不是「只要 NEEDS-USER 有 OPEN（或 OPEN AUTH）就不開工」？是 → **缺口**：決策輪分流後 loop 仍會整個停下，先做不受影響的項目這件事不會發生。列成「需同意」：改成「OPEN 不擋開工、BLOCKED 跳過；只有停止項的半成品還在等決定時不續做」。開場腳本會在工作樹與停止清單一致時直接續做該項目、不看它是不是還 OPEN 的，一併指出（run 主 session 會在這種情況先停下，但腳本最好也擋）。
+   - 等你清單：STATUS 有沒有 `## 等你（不擋 loop）` 一節、格式對不對。沒有、或有類似的段落但標題或格式不同（例如「仍需使用者」散在一段文字裡）→ 列成「需同意」：建立或改寫成標準格式，把現有的待辦（待目視的截圖、待核准的清單、PLAN 裡阻擋者是使用者的項目）逐項搬進去。
+   - 決策政策全文、執行方式：見「瘦身指令檔」。
+7. **設定**：`.claude/autoloop.json`、允許規則、`.gitignore` 的 loop 條目缺哪些（`check` 的 `ignored=no` 代表 `.autoloop/` 還沒被 ignore）；gates 用到的長駐程序是否在 `run-round.sh` 的 `SWEEP_PATTERN`（vite、node、npm、blender、cargo、playwright、chrom*、python、tail…）裡；`check` 的 `would-kill` 不是空的（例如使用者開著的 dev server）→ 列成「你要做」：run 每輪結束都會清掉它們，要保留就改 `LOOP_SWEEP_PATTERN` 或別在 repo 目錄裡跑。用最近幾個切片記錄的實際耗時估 `LOOP_TIMEOUT`（最長一輪的兩倍）與 `LOOP_BUDGET`。
+8. **新 repo 的盤點**：建置／測試／lint 指令、既有指令檔、測試工具、既有進度文件與大小、gates 會不會啟動長駐子程序。
+
+可調參數都放 repo 的 `.claude/settings.json` 的 `env`，不碰全域設定：`LOOP_MODEL_IMPLEMENT`／`LOOP_EFFORT_IMPLEMENT`／`LOOP_MODEL_DECIDE`／`LOOP_EFFORT_DECIDE`／`LOOP_MODEL_MAIN`／`LOOP_EFFORT_MAIN`（開場選的）、`LOOP_TIMEOUT`（秒，預設 5400）、`LOOP_BUDGET`（美元，預設 20）、`LOOP_SWEEP_PATTERN`、`LOOP_CTX_WINDOW`（主 session 的上下文視窗 token 數，`ctx-usage.sh` 猜不準時設）、`LOOP_NOTIFY_CMD`（非桌面 app 環境的通知指令）、`LOOP_BACKGROUND_TASKS`（預設不設：工作者沒有背景子代理與背景指令，Bash 一律前景、單次上限等於 `LOOP_TIMEOUT`；只有確定需要背景時才設 `1`）。
+
+## 2. 計畫（給使用者看一次）
+
+把診斷結果整理成一張表，每個要做的事標一類：
+- **自動**：init 自己做、不改使用者規則的事——`.claude/autoloop.json`、允許規則、`.gitignore` 條目、開場選好的模型與強度寫進 `env`、`check` 試跑。
+- **需同意**：改指令檔（瘦身、補協定、相容性缺口）、PLAN 加項目、`git init`、`env` 參數建議。每項寫三件事：改哪裡（白話，例如「AGENTS.md 第 9、10 節」）、改了會怎樣、不改會怎樣；標出建議做或不做與一句理由。要改的段落原文與替換文字放在表下面，給想細看的人。
+- **你要做**：只有使用者能做的——登入、刪 STOP、commit 自己的半成品、AUTH 決定。
+- **擋**：哪些檔或哪個步驟這次不能做、為什麼。
+
+新 repo 另外一次問三件事：指令檔用哪個檔名；哪些檢查每切片必跑、哪些 milestone 才跑、哪些定期跑；允不允許 push，以及這個 repo **額外**要問人的動作（`decide.md` 已涵蓋刪已追蹤檔、遠端操作、放寬 gate、改驗收或方向、改 PLAN 順序、改寫 history、付費、核准 ADR）。
+
+確認「需同意」的項目分兩步，讓不想細看的人一鍵完成：
+1. 先在對話裡貼出上面那張表，然後一題 AskUserQuestion（單選）：「照建議做（建議）」——做所有標建議的項目；「逐項選」；「需同意的都不做」——只做自動項目。選項說明寫清楚各自會做哪幾項。
+2. 選「逐項選」才再問一次（多選）：每個需同意的項目一個選項，標籤寫白話（例如「精簡 AGENTS.md 的決策規則」，不要只寫節號），建議做的標「（建議）」，說明寫改了會怎樣。超過 4 項就拆成多題。
+表裡沒有任何需同意的事（例如已是最新）就不用問，直接說並執行自動項目。
+
+## 3. 執行
+
+只做「自動」與使用者同意的項目，跳過「擋」的檔。新 repo 依序走「建立 harness」→「寫設定」；已有 harness 走「瘦身指令檔」→「寫設定」。
+
+### 建立 harness（新 repo）
+
+指令檔 200 行內，用一般 Markdown 連結指向其他文件，不用 @ 匯入。章節固定：
+
+1. **邊界與工程規範**：從既有文件濃縮，不複製整份規格。
+2. **Gates 分級**：每切片／milestone／定期三級，各列實際指令。不得為綠燈刪測試、放寬 tolerance、重跑到綠。pre-commit 只檢查變動檔；完整掃描留在完整 CI。
+3. **Loop 協定**：開場先跑開場腳本（`npm run loop:start` 或等價，結束碼 0＝有工作且已建 lock、3＝停止條件、4＝STOP 檔或另一輪進行中），讀 STATUS、PLAN、NEEDS-USER，必要時讀 CODEMAP；有 RESOLVED 的 NEEDS-USER 項目先套用再開工。NEEDS-USER 有 OPEN 項目本身不是停止條件（決策輪會把它擋住的 PLAN 項目標 BLOCKED）；工作樹有停止項的半成品、而該項還是 OPEN 時不續做。中間只做 PLAN 最上面一個 TODO（BLOCKED 跳過）；每個長步驟前 `touch .loop.lock`；中途發現 STOP 只回報不改檔。結尾跑適用 gates、請 reviewer 子代理看實際 diff、commit、寫切片記錄 `docs/progress/log/<切片ID>.md`、更新 STATUS 與驗收狀態、RESOLVED 改 APPLIED、`rm -f .loop.lock`。
+4. **定期完整檢查**：距上次完整 CI 超過 24 小時或已完成 5 個實作切片時，該輪只跑完整 CI；失敗寫 NEEDS-USER 並停止。
+5. **停止條件與停止記錄**：STOP 檔；同一切片連續兩輪 gates 不過；需要人決定；工作樹的未提交檔與停止項清單不一致；STATUS 起點核對不符；PLAN 無 TODO。停止時只提交 NEEDS-USER 與 STATUS 的停止記錄，`git status --porcelain` 原樣寫進該項。例外（可帶著 BLOCKED 提交）的三個條件同時成立才適用，且不得把驗收項改 PASS。
+6. **單一 writer**：同一時間只有一個代理寫 working tree；子代理只做調查與審查；supervisor（決策輪）寫入前建 STOP、寫完移除。
+7. **PLAN 規則**：順序由使用者決定；代理可拆分項目、標 DONE、把新項目插在最後一項之前；每項含 ID、目標、驗收條件與驗證指令、狀態；200 行內。
+8. **NEEDS-USER 格式與本 repo 的補充**：每項 `### ID 標題 — OPEN|RESOLVED|APPLIED — TECH|AUTH`，含背景、選項、建議、擋住的 PLAN 項目、使用者決定、套用方式。寫一句：「決策政策（哪些可由 supervisor 決定、例外、寫入流程）見 autoloop 的 `decide.md`；本 repo 額外必須問使用者的動作：…」。writer 在輪中遇到 TECH 問題可交 `decider` 子代理，ESCALATE 才寫 NEEDS-USER。
+9. **ADR 規則**：架構決定以 PROPOSED 提交並寫 NEEDS-USER，核准前不做依賴它的切片。
+10. **腳本規則**：`scripts/harness/*.sh` 一律 `set -eu`；有逾時的 gate 逾時要終止整個程序群組並清暫存；每輪結尾不得留下背景程序。
+11. **Git 規則**：小而完整的 commit，Conventional Commits；不 push、不開 PR、不改全域設定。
+12. **環境備註**：機器、工具版本、已知的環境坑。
+13. **執行方式**：「用 `/autoloop run` 驅動，每輪由 autoloop 的 `run-round.sh` 啟動獨立工作者；逾時與費用上限可在 `.claude/settings.json` 的 `env` 設 `LOOP_TIMEOUT`、`LOOP_BUDGET`；log 在 `.autoloop/logs/`；版本標記在 `.claude/autoloop.json`。」
+
+其他檔案：`docs/progress/PLAN.md`、`STATUS.md`（含起點核對值一行與 `## 等你（不擋 loop）` 一節）、`NEEDS-USER.md`、`log/`；機器可讀的驗收清單（`docs/progress/ACCEPTANCE.json`，每項有通過條件、負向案例、狀態 PASS／FAIL／BLOCKED／NOT_RUN／NA、證據路徑）；`docs/CODEMAP.md`（200 行內）；`docs/adr/` 與模板；`.claude/agents/`：explorer（唯讀調查，需求同 run 主 session）、doc-writer（只寫 docs，需求同 run 主 session）、reviewer（唯讀，審實際 diff 找錯，用實作輪的模型、強度再高一級）、decider（唯讀，輪中 TECH 決策，用決策輪的模型與強度）；模型寫法依平台的子代理格式，列在計畫裡給使用者確認；唯讀子代理用白名單腳本把 Bash 限制成唯讀。既有巨大的進度文件原文搬到 `docs/progress/archive/`。PLAN 第一項放「驗收稽核」；gates 會啟動長駐子程序時，第一個產品切片之前加「逾時終止與殘留清理」項目。
+
+### 瘦身指令檔（已有 harness）
+
+指令檔是使用者的規則，只動計畫裡使用者同意的段落，一次 `docs:` commit：
+- NEEDS-USER 協定裡的 TECH／AUTH 分類細則、decider 核准流程、Supervisor 規則整節 → 換成第 8 章節那一句指向 `decide.md` 的話，加上本 repo 額外要問人的動作（從原文裡挑出 `decide.md` 沒有的）。整節刪掉會讓其他章節的 § 引用錯位時，保留標題只留一行指向。
+- 結尾補「不得留下背景程序」（若缺）。
+- 沒有說明怎麼驅動 loop 的段落 → 補第 13 章節「執行方式」。
+- 相容性缺口裡使用者同意的修改。
+- 指令檔若規定「起點核對值之後只能有 docs commit」，init 的 `chore:` commit 會違反它：在同一個 docs commit 裡把起點核對值移到那個 commit，不要放寬規則。
+- 其餘章節不動。改完跑 repo 的文件檢查（若有）。
+
+### 寫設定
+
+1. `.claude/autoloop.json`：`{"version":"<cat $A/VERSION>","build":"<cat $A/BUILD，沒有就 none>","assets":"<$A 的文字路徑>"}`（非 Claude Code 平台另加 `"runner":"<執行器路徑>"`）。這是 repo 的版本標記：`version` 是 semver、只在發布時動；`build` 是安裝時產生的識別，每次重裝都不同。`run` 開場和 `run-round.sh` 每次開輪都要求兩者和 skill 完全相同，不同就要求重跑 init。
+2. `.claude/settings.json`：`permissions.allow` 加 `"Bash(<$A 的文字路徑>/run-round.sh *)"`（例如 `Bash(~/.claude/skills/autoloop/assets/run-round.sh *)`；這是窄規則，auto 模式下仍有效、在分類器之前判定，主 session 啟動工作者才不會被臨場擋下）；新 repo 另加 `"effortLevel": "high"`、deny `git push`、只預先允許明確列出的安全指令。已有內容就合併，不動其他鍵。
+3. `.gitignore` 確保有 `STOP`、`.loop.lock`、`.autoloop/`（沿用檔內既有的寫法，例如前導 `/`）。`.autoloop/` 放 autoloop 自己的執行狀態（`round.pid`、`hold`、`parked`、`main.json`、`logs/`），沒被 ignore 時 `run-round.sh` 拒絕開輪；`STOP`、`.loop.lock` 留在根目錄，因為 repo 自己的 harness 用它們。
+4. `env`：開場選的六個 `LOOP_MODEL_*`、`LOOP_EFFORT_*`（一律明寫；使用者選「沿用」就不動這六個鍵），加上使用者同意的 `LOOP_SWEEP_PATTERN`、`LOOP_TIMEOUT`、`LOOP_BUDGET`。
+5. 試跑 `bash <$A 的文字路徑>/run-round.sh check`，確認允許規則讓它不必核准就能跑；不要用 `sweep` 試跑（它會真的殺程序）。
+6. commit（`chore: autoloop <版本>` 或與 harness 一起），只 add 明確路徑，不含停止記錄清單與使用者的未提交檔。不 push。
+
+## 收尾
+
+
+回報：改了哪些檔、commit hash、指令檔行數、gates 分級、`SWEEP_PATTERN` 與逾時／預算、本 repo 額外的 AUTH 動作、這次跳過（擋）的項目。然後列出 **「run 之前你要做的事」**（依順序，每項一句怎麼做）；清單是空的，下一步就是：「開一個 `<LOOP_MODEL_MAIN>` / `<LOOP_EFFORT_MAIN>` 的 session（寫出選定的值），執行 `/autoloop run`」。已在停止狀態的 repo 另說一句 run 第一輪會續做哪個項目。重新安裝後重跑的 init 要提醒：舊的 run 主 session 載的是舊協定，請把它「收掉」再開新的。
+
+不做的事：不建立排程任務、不 push、不改 `~/.claude/` 下的任何檔、不跑實作輪、不在未經使用者同意下改指令檔內容。
+

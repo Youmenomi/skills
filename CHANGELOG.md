@@ -15,3 +15,4 @@
 - 工作者的子代理一律前景執行（`claude -p` 回合結束即程序結束）；執行器沒看到狀態行記 `ERROR (no status line …)`，摘要多 `subagents=` 與 `dirty=`；主 session 對沒人記錄的半成品（ERROR／TIMEOUT、`dirty=yes`、`new:0`）直接停靠等使用者。
 - 執行器預設關掉工作者的背景功能（`CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1`），`LOOP_BACKGROUND_TASKS=1` 才打開；單次 Bash 最長 10 分鐘，長 gate 要拆。
 - 工作者單次前景 Bash 的上限等於 `LOOP_TIMEOUT`（`BASH_MAX_TIMEOUT_MS`），預設 10 分鐘；長 gate 帶 `timeout` 即可。
+- SKILL.md 只留用法、角色、子指令索引與共用寫入流程；init／run／resolve 協定在 `assets/init.md`、`run.md`、`resolve.md`，子指令開場整份讀入，主 session 的上下文少背其他子指令的內容。

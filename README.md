@@ -37,7 +37,7 @@ git clone https://github.com/Youmenomi/skills.git && cd skills && ./install.sh
 - 工作者是獨立的 Claude Code CLI 程序，要另外安裝並登入：`curl -fsSL https://claude.ai/install.sh | bash`，然後執行 `claude` 登入。
 - 不指定模型：SKILL.md 描述每個角色（init、run 主 session、實作輪、決策輪）做什麼、需要什麼能力，`/autoloop init` 開場查平台官方的模型與強度說明，列出建議組合，讓你選實作輪、決策輪與 run 主 session 的模型與強度（也可自己輸入），寫進 repo 的 `.claude/settings.json` `env`（`LOOP_MODEL_*`、`LOOP_EFFORT_*`）。run 開場會比對主 session 是否和設定一致，不符時讓你確認。逾時、預算、殘留程序名單、上下文視窗、通知指令也都是 `LOOP_*` 環境變數，見 SKILL.md。
 - 執行器（`run-round.sh`）與主迴圈依賴 Claude Code。其他平台：`skills/autoloop/assets/RUNNER.md` 寫明執行器必須保證的行為與驗收清單，init 會請該平台的 AI 依它寫出自己的執行器。
-- 桌面 app 以外的環境少了標題、側欄藍點與手機推播，其餘相同（SKILL.md 內有降級規則）。
+- 桌面 app 以外的環境少了標題、側欄藍點與手機推播，其餘相同（`assets/run.md` 內有降級規則）。
 
 ## 結構
 
