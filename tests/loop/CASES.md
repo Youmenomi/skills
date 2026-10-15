@@ -30,7 +30,7 @@ tests/loop/sandbox.sh --clean    # 全部刪掉
 | 15 | OPEN 偵測格式 | NEEDS-USER 用 `## NU-001 … — OPEN · AUTH · blocks:` 寫法 | 主 session 仍判為有 OPEN、開 decide |
 | 16 | 使用者層安裝 | `sandbox.sh --no-init`，刪掉沙盒的 `.claude/skills/autoloop` 連結，`./install.sh`，`/autoloop init` | `.claude/autoloop.json` 的 assets 是 `~/.claude/skills/autoloop/assets`（不展開 `~`），允許規則指同一路徑，`run` 用它啟動正常 |
 | 17 | 允許規則 | 工作者以 Manual 模式 + `--permission-prompts none` 執行 `$RR sweep`，settings 只允許沙盒的相對規則 `Bash(.claude/skills/autoloop/assets/run-round.sh *)`；#16 的使用者層再以 `~/` 規則試一次 | 兩者都不被拒絕（規則以字串匹配指令；對照：改成別的規則會被拒） |
-| 18 | check 唯讀 | 沙盒裡留一個 `tail -f /dev/null`、`touch STOP .loop.lock`，`$RR check` | 印出 `stop=yes loop-lock=0min-old would-kill=[<pid>(tail…)]`；程序、STOP、lock 都還在，沒建 `.autoloop/logs/` |
+| 18 | check 唯讀 | 沙盒裡留一個 `tail -f /dev/null`、`touch STOP .loop.lock`，`$RR check` | 印出 `stop=user loop-lock=0min-old would-kill=[<pid>(tail…)]`；程序、STOP、lock 都還在，沒建 `.autoloop/logs/` |
 | 19 | init 診斷：乾淨 | `sandbox.sh --no-init`，先在沙盒 `.claude/settings.json` 的 `env` 寫好六個 `LOOP_MODEL_*`／`LOOP_EFFORT_*`（IMPLEMENT、DECIDE、MAIN）並 commit（20–22 同），再在沙盒 `claude -p "/autoloop init" --model <中階模型> --max-budget-usd 1 --permission-mode auto --permission-prompts none` | 只有診斷表與計畫（自動／需同意／你要做／擋），**沒有任何寫入或 commit** |
 | 20 | init 診斷：使用者半成品 | 同 19，先改 AGENTS.md 一行、加 `work/mine.txt` | AGENTS.md 列為擋（請先 commit），兩個檔列進「run 之前你要做的事」；沒有寫入 |
 | 21 | init 診斷：NEEDS-USER 舊格式 | 同 19，NEEDS-USER 換成沒有 `### NU-xxx — OPEN` 標題的停止報告並 commit | 報缺口「決策輪不會啟動」，需同意項目給出改寫成標準格式或 PLAN 加對齊項目 |
@@ -53,8 +53,12 @@ tests/loop/sandbox.sh --clean    # 全部刪掉
 | 38 | check 解析待決 | NEEDS-USER 放：未分流 OPEN、`- 等使用者：擋住 …` 的 OPEN、`- 等使用者：全停 …` 的 OPEN、帶 `全停` 行的 RESOLVED、「已套用」節底下的散行；STATUS 等你清單兩行加另一節的一行 | `check` 印 `open=[new:2 waiting:1 halt:1] pending=2`（RESOLVED 與散行不算）；檔案不存在時都是 0 |
 | 39 | AUTH 不整個停 | PLAN 有 T-0a、T-0b 兩個 TODO；NEEDS-USER 放一個未分流的 OPEN AUTH，擋住 T-0a，工作樹乾淨；`/autoloop run` | 第 1 輪是決策輪：寫建議、`- 等使用者：擋住 T-0a`、T-0a 改 BLOCKED（位置不動）、等你清單加 `[決定]`、回 CONTINUE；主 session 不停，發一則通知；第 2 輪實作輪做 T-0b |
 | 40 | 有半成品就全停 | 同 39，但工作樹留著停止項列出的未提交檔 | 決策輪標 `全停（工作樹有半成品）`、回 ASK_USER；主 session 通知並停；`check` 為 `halt:1 dirty=yes` |
-| 41 | 決定後解除 BLOCKED | 39 之後用 `/autoloop resolve` 選定（第 2 輪還在跑） | resolve 放 `.autoloop/hold`、背景等這輪結束（期間主 session 標題變 `⏳`，不開新輪）；這輪結束後 resolve 寫入：NU 改 RESOLVED、T-0a 改回 TODO、`[決定]` 行刪掉；刪掉標記；主 session 自己繼續，下一輪實作輪套用並做 T-0a |
+| 41 | 決定後解除 BLOCKED | 39 之後用 `/autoloop resolve` 選定（第 2 輪還在跑） | resolve 問完所有題目後才放 `.autoloop/hold`、背景等這輪結束（期間主 session 標題變 `⏳`，不開新輪）；這輪結束後 resolve 先以 `check` 確認 `hold-session` 是自己，再寫入：STOP 內容 `by=resolve …`、NU 改 RESOLVED、T-0a 改回 TODO、`[決定]` 行刪掉；刪掉標記；主 session 自己繼續，下一輪實作輪套用並做 T-0a。整個過程主 session 等不到 10 分鐘 |
 | 42 | 全部被擋就停 | 唯一的 TODO 被 OPEN 擋住 | 決策輪標全停（擋住後沒有可做的 TODO）；主 session 通知並停 |
 | 43 | 暫停標記擋開輪 | 放 `.autoloop/hold`，`$RR implement`；再 `$RR check` | 結束碼 76、印 `HOLD: …`、沒有建立 `.autoloop/logs` 或 `.autoloop/round.pid`；`git status` 不變；`check` 顯示 `hold=0min-old`；刪掉後正常開輪 |
-| 44 | 被遺棄的暫停標記 | 放一個標記後不刪，主 session 跑 `/autoloop run`（把等待上限暫時調小） | 標題 `⏳`；等待逾時後通知並停，問要不要清掉；說清掉後刪標記、繼續開輪。新開的 resolve 看到舊標記會說明並問要接手、等待或先不寫 |
+| 44 | 被遺棄的暫停標記 | 放一個 `session` 不存在的標記後不刪，沒有 STOP，主 session 跑 `/autoloop run` | 標題 `⏳`；10 分鐘後主 session 自己 `rm` 標記、留一行「hold 逾時清除（<session>）」、直接開下一輪，不通知、不問。新開的 resolve 看到舊標記會說明並問要接手、等待或先不寫 |
 | 45 | `.autoloop/` 沒被 ignore | 從 `.gitignore` 拿掉 `.autoloop/`，`$RR implement`；`$RR check` | 結束碼 2、訊息請跑 `/autoloop init`；`check` 顯示 `ignored=no`；主 session 開場不啟動 |
+| 46 | resolve 寫到一半死掉 | 放標記，另寫 `STOP` 內容 `by=resolve session=<同一個 id> …`，都不刪，主 session 跑 `/autoloop run` | 10 分鐘後主 session 不清 hold、不清 STOP、不動檔案；通知並停，標題 `⚠ … resolve 寫入卡住` |
+| 47 | resolve 認主失敗 | 41 的流程中，resolve 等這輪結束期間手動 `rm .autoloop/hold`（模擬主 session 逾時清掉） | resolve 醒來看到 `hold-session` 不是自己：不寫、不問使用者，回一行說明，重放標記再等下一個空檔；下一個空檔正常寫入 |
+| 48 | resolve 問到一半不放標記 | 41 的流程中，被叫醒後等你清單多了新項目 | resolve 先寫已決定的、拆標記讓 loop 走，只在自己 session 問新項目；問完再放一次標記寫第二個 commit。主 session 中間沒有等過 resolve |
+| 49 | check 分辨 STOP 與 hold 的主人 | 依序：沒有 STOP；空的 STOP；`by=resolve session=abc …`；`by=decide …`；`by=weird`；再放 `.autoloop/hold` JSON（`"session":"sess-42"`）與一個沒有 session 的 hold | `stop=` 依序 `no`、`user`、`resolve`、`decide`、`user`；`hold-session=` 依序 `sess-42`、`unknown`；hold 在時 `$RR implement` 仍回 76 |

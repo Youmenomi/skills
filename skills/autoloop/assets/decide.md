@@ -27,7 +27,7 @@
 1. 確認沒有輪次在進行：`.loop.lock` 不存在或已過期（依指令檔的心跳規則）、沒有建置／測試程序在跑、工作樹乾淨或只含停止項列出的未提交檔。有輪次在進行就立即結束，不寫任何檔。
 2. 讀 STATUS、整份 PLAN（判斷擋住範圍要看所有 TODO 與前置）、NEEDS-USER、最近一個切片記錄。需要證據就自己讀記錄與 log，不要求任何人轉貼。
 3. 依「分類」逐項處理。
-4. 寫入：先 `touch STOP`，再次確認沒有輪次進行中。只做純文件修改（NEEDS-USER、PLAN 項目內容與狀態、STATUS 的近期決定清單與等你清單、ADR 狀態、例外 2 的指令檔措辭）。PLAN 若在停止清單裡（有未提交的修改）就不能提交它：這種情況本來就是全停，不改 PLAN。不改程式碼、腳本、設定檔。處理停止案時先核對該項的未提交檔清單與 `git status --porcelain` 完全一致，不一致就不 commit、回 ERROR。commit 前跑指令檔指定的文件檢查（若有）；只 `git add` 明確路徑；commit 訊息 `docs:` 前綴；不 push。commit 後 `rm STOP`。
+4. 寫入：先寫 `STOP`（一行 `by=decide session=<CLAUDE_CODE_SESSION_ID，拿不到就寫 pid> at=<ISO>`；repo 的 harness 只看檔案存不存在，內容讓主 session 分辨是誰放的），再次確認沒有輪次進行中。只做純文件修改（NEEDS-USER、PLAN 項目內容與狀態、STATUS 的近期決定清單與等你清單、ADR 狀態、例外 2 的指令檔措辭）。PLAN 若在停止清單裡（有未提交的修改）就不能提交它：這種情況本來就是全停，不改 PLAN。不改程式碼、腳本、設定檔。處理停止案時先核對該項的未提交檔清單與 `git status --porcelain` 完全一致，不一致就不 commit、回 ERROR。commit 前跑指令檔指定的文件檢查（若有）；只 `git add` 明確路徑；commit 訊息 `docs:` 前綴；不 push。commit 後 `rm STOP`。
 5. 結束前確認沒有留下背景程序，STOP 已移除。
 
 # 回覆

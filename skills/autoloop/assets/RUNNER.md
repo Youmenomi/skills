@@ -17,13 +17,13 @@
 ## 2. 必須保證的行為
 
 **一個 repo 同時只有一輪**
-- 執行狀態都放 repo 的 `.autoloop/`（必須被 gitignore；沒被 ignore 就印出原因、結束碼 2）：`round.pid`、`hold`、`parked`、`logs/`，主 session 另有 `main.json`。`STOP`、`.loop.lock` 留在根目錄，那是 repo 自己 harness 的檔案。
+- 執行狀態都放 repo 的 `.autoloop/`（必須被 gitignore；沒被 ignore 就印出原因、結束碼 2）：`round.pid`、`hold`、`parked`、`logs/`，主 session 另有 `main.json`。`STOP`、`.loop.lock` 留在根目錄，那是 repo 自己 harness 的檔案；harness 只看 `STOP` 存不存在，autoloop 的寫入者會在裡面放一行 `by=resolve|run|decide|supervisor session=<id> at=<ISO> …`，空檔或看不懂的內容一律當使用者放的。
 - 開始時看 `.autoloop/round.pid`：裡面的 pid 還活著 → 印 `BUSY: …`，結束碼 75，什麼都不動。pid 已死 → 刪掉它和 `.loop.lock`（上一輪的執行器死了，它的 lock 必然是殘留）。
 - 然後把自己的 pid 寫進 `.autoloop/round.pid`；結束時（任何結束方式）刪掉。
 
 **暫停標記**
 - `.autoloop/hold` 存在時，`implement`／`decide` 不啟動工作者：印 `HOLD: <標記內容>`，結束碼 76，什麼都不建立。`sweep`、`check` 照常。`.autoloop/parked`（主 session 停下等使用者時放的標記）只由 `check` 回報，不擋啟動。
-- 這個標記由 `/autoloop resolve` 在寫入使用者的決定前放、寫完後刪：它保證 resolve 寫入時沒有輪次在跑，也不會有新的一輪開始。
+- 這個標記由 `/autoloop resolve` 在收齊使用者的決定後放、寫完後刪（內容一行 JSON，`session` 是它的 session id）：它保證 resolve 寫入時沒有輪次在跑，也不會有新的一輪開始。主 session 在輪次空檔看到標記只等 10 分鐘，到期而 STOP 不是 resolve 放的就清掉它繼續；resolve 寫入前以 `check` 的 `hold-session` 確認標記還是自己的，不是就不寫、重放再等。
 
 **啟動工作者**
 - 以該平台的無頭（非互動）模式執行一個代理：prompt 是上面的檔案內容；指定模型與強度；不跳出任何權限詢問（沒人在看）；有費用上限就帶上；stdin 關閉。
@@ -52,7 +52,7 @@
 
 **`sweep` 角色**：只做清理（含刪 `.loop.lock`、`.autoloop/round.pid`），印 `sweep: killed=[…]`，結束碼 0。
 
-**`check` 角色**：唯讀，不殺程序、不建目錄、不動任何 lock。印一行：`check: version=<skill 版本> root=<repo> <依賴>=ok|missing <代理 CLI>=<路徑>|missing round-running=no|pid <n> loop-lock=none|<分鐘>min-old stop=yes|no hold=none|<分鐘>min-old parked=none|<分鐘>min-old ignored=yes|no models=[implement:<模型>/<強度> decide:<模型>/<強度> main:<模型>/<強度>]（沒設的寫 unset） open=[new:N waiting:N halt:N] pending=N dirty=yes|no would-kill=[…]`。`open` 解析 NEEDS-USER（預設 `docs/progress/NEEDS-USER.md`，可用 `LOOP_NEEDS_USER` 改）：標題行有 `OPEN` 的項目中，沒有 `- 等使用者：` 行的算 `new`，有且含「全停」的算 `halt`，其餘算 `waiting`；項目範圍到下一個標題為止。`pending` 是 STATUS（預設 `docs/progress/STATUS.md`，可用 `LOOP_STATUS_FILE` 改）`## 等你` 一節底下以 `- [` 開頭的行數。`dirty` 是 `git status --porcelain` 有沒有輸出。init 診斷、run 主 session 挑角色與決定停不停、resolve 都用它。
+**`check` 角色**：唯讀，不殺程序、不建目錄、不動任何 lock。印一行：`check: version=<skill 版本> root=<repo> <依賴>=ok|missing <代理 CLI>=<路徑>|missing round-running=no|pid <n> loop-lock=none|<分鐘>min-old stop=no|user|resolve|run|decide|supervisor hold=none|<分鐘>min-old hold-session=none|<id>|unknown parked=none|<分鐘>min-old ignored=yes|no models=[implement:<模型>/<強度> decide:<模型>/<強度> main:<模型>/<強度>]（沒設的寫 unset） open=[new:N waiting:N halt:N] pending=N dirty=yes|no would-kill=[…]`。`open` 解析 NEEDS-USER（預設 `docs/progress/NEEDS-USER.md`，可用 `LOOP_NEEDS_USER` 改）：標題行有 `OPEN` 的項目中，沒有 `- 等使用者：` 行的算 `new`，有且含「全停」的算 `halt`，其餘算 `waiting`；項目範圍到下一個標題為止。`pending` 是 STATUS（預設 `docs/progress/STATUS.md`，可用 `LOOP_STATUS_FILE` 改）`## 等你` 一節底下以 `- [` 開頭的行數。`dirty` 是 `git status --porcelain` 有沒有輸出。`stop` 取 `STOP` 內容的 `by=` 欄位，沒有或不是上列值就是 `user`；`hold-session` 取 `.autoloop/hold` 的 `"session"`，沒有就是 `unknown`。init 診斷、run 主 session 挑角色與決定停不停、resolve 都用它。
 
 ## 3. 主迴圈需要的平台能力
 
@@ -61,7 +61,7 @@
 | 能力 | 用途 | 缺少時的替代 |
 |---|---|---|
 | 背景執行指令，結束時喚醒 session | 每輪啟動工作者後等它結束 | 前景執行並把工具逾時設得比 `LOOP_TIMEOUT` 長；或定時看 `.autoloop/round.pid` 是否消失（較耗上下文） |
-| 停止背景指令 | 使用者說「立刻停」 | `touch STOP` 後終止 `.autoloop/round.pid` 裡的執行器（執行器要能正確收掉工作者） |
+| 停止背景指令 | 使用者說「立刻停」 | 寫 `STOP`（`by=run …`）後終止 `.autoloop/round.pid` 裡的執行器（執行器要能正確收掉工作者） |
 | 有選項的提問介面 | init 選模型、確認需同意的項目；run 接手詢問 | 用文字列出選項，請使用者回覆編號 |
 | 改 session 標題、未讀標記、手機推播 | 讓使用者一眼看出停了 | `LOOP_NOTIFY_CMD` 或系統通知；都沒有就只在對話裡寫 |
 | 知道自己的模型、強度、上下文用量 | 提醒換模型、上下文超過 30% 時停 | 用平台自己的用量顯示；拿不到就略過門檻並在開場說明（`ctx-usage.sh` 讀的是 Claude Code 的 transcript） |
@@ -74,7 +74,7 @@
 
 用 `tests/loop/sandbox.sh` 建沙盒（`.sandbox/<name>/`，未追蹤），把 `RR` 換成新的執行器，至少逐項通過 `tests/loop/CASES.md` 的：
 
-- 1 正常一輪、2 殘留程序、3 逾時、6 STOP 檔、7 並行（BUSY）、10 中斷、18 check 唯讀。
+- 1 正常一輪、2 殘留程序、3 逾時、6 STOP 檔、7 並行（BUSY）、10 中斷、18 check 唯讀、49 check 分辨 STOP 與 hold 的主人。
 - 另外兩項只靠假的代理就能驗：用一支假的代理 CLI（照平台的無頭輸出格式印一段固定結果）確認摘要解析：有多行 `LOOP-STATUS` 時取最後一行、沒有狀態行記 `UNKNOWN`、輸出不是預期格式記 `ERROR`。
 - 平台在強制結束時跑不了清理程式碼的話，額外驗：強制結束執行器後，工作者與它的子程序都已消失。
 

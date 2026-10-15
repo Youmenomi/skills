@@ -22,7 +22,9 @@
 #
 # Everything autoloop itself keeps in the repo lives in .autoloop/ (gitignored): round.pid, hold,
 # parked, main.json (the main session's), logs/. STOP and .loop.lock stay at the root: the repo's own
-# harness (start script, instruction file, gate heartbeat) uses them.
+# harness (start script, instruction file, gate heartbeat) uses them. The harness only tests whether
+# STOP exists; autoloop writers put one line in it (`by=resolve|run|decide session=<id> at=<ISO> ...`)
+# so `check` can say whose it is. An empty or unrecognised STOP counts as the user's.
 set -u
 LOOP_HOME=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)   # prompts and VERSION live here
 ROOT=${LOOP_ROOT:-$(git rev-parse --show-toplevel 2>/dev/null || pwd)}
@@ -63,8 +65,10 @@ esac
 
 STATE=$ROOT/.autoloop
 RUNLOCK=$STATE/round.pid
-# Hold: /autoloop resolve sets it before writing a decision, so no new round starts while it
-# waits for the current one to end.
+# Hold: /autoloop resolve sets it (one line with its session id) once it has every decision in
+# hand, so no new round starts while it waits for the current one to end. Only its owner removes
+# it after writing; the main session removes an abandoned one (hold still there minutes after a
+# round gap, no resolve STOP) and carries on.
 HOLD=$STATE/hold
 # Parked: the main session sets it when it stops to wait for the user; whoever writes the
 # decision (resolve, or the main session itself) removes it and the main session wakes up.
@@ -144,8 +148,18 @@ if [ "$ROLE" = check ]; then  # init's diagnosis: same rules as a real round, no
   C=missing; [ -x "$CLAUDE" ] && C=$CLAUDE
   B=no; [ -f "$RUNLOCK" ] && kill -0 "$(cat "$RUNLOCK" 2>/dev/null)" 2>/dev/null && B="pid $(cat "$RUNLOCK")"
   L=none; [ -f "$ROOT/.loop.lock" ] && L="$(( ( $(date +%s) - $(stat -c %Y "$ROOT/.loop.lock" 2>/dev/null || stat -f %m "$ROOT/.loop.lock") ) / 60 ))min-old"
-  S=no; [ -e "$ROOT/STOP" ] && S=yes
-  H=none; [ -f "$HOLD" ] && H="$(( ( $(date +%s) - $(stat -c %Y "$HOLD" 2>/dev/null || stat -f %m "$HOLD") ) / 60 ))min-old"
+  # stop=no|user|resolve|run|decide|supervisor: who wrote STOP (its `by=` field); empty or unknown = user.
+  S=no
+  if [ -e "$ROOT/STOP" ]; then
+    S=$(sed -nE 's/.*(^|[[:space:]])by=([A-Za-z]+).*/\2/p' "$ROOT/STOP" 2>/dev/null | head -1)
+    case "$S" in resolve|run|decide|supervisor) ;; *) S=user ;; esac
+  fi
+  # hold=none|<minutes>min-old; hold-session=<id> from the marker, so resolve can check it still owns it.
+  H=none; HS=none
+  if [ -f "$HOLD" ]; then
+    H="$(( ( $(date +%s) - $(stat -c %Y "$HOLD" 2>/dev/null || stat -f %m "$HOLD") ) / 60 ))min-old"
+    HS=$(sed -nE 's/.*"session" *: *"([^"]*)".*/\1/p' "$HOLD" 2>/dev/null | head -1); [ -n "$HS" ] || HS=unknown
+  fi
   K=none; [ -f "$PARKED" ] && K="$(( ( $(date +%s) - $(stat -c %Y "$PARKED" 2>/dev/null || stat -f %m "$PARKED") ) / 60 ))min-old"
   M="implement:${LOOP_MODEL_IMPLEMENT:-unset}/${LOOP_EFFORT_IMPLEMENT:-unset} decide:${LOOP_MODEL_DECIDE:-unset}/${LOOP_EFFORT_DECIDE:-unset} main:${LOOP_MODEL_MAIN:-unset}/${LOOP_EFFORT_MAIN:-unset}"
   # What the main loop decides on, parsed here so it never hand-rolls grep/awk:
@@ -163,7 +177,7 @@ if [ "$ROLE" = check ]; then  # init's diagnosis: same rules as a real round, no
   PN=$(perl -CSD -Mutf8 -ne '$f = 1, next if /^##\s+等你/; $f = 0 if /^##\s/; $n++ if $f && /^- \[/; END { print $n + 0 }' "$ST" 2>/dev/null || echo "?")
   D=no; [ -n "$(git -C "$ROOT" status --porcelain 2>/dev/null)" ] && D=yes
   sweep dry
-  echo "check: version=$(cat "$LOOP_HOME/VERSION") root=$ROOT perl=$P claude=$C round-running=$B loop-lock=$L stop=$S hold=$H parked=$K ignored=$IGN models=[$M] open=[$O] pending=$PN dirty=$D would-kill=[${KILLED# }]"
+  echo "check: version=$(cat "$LOOP_HOME/VERSION") root=$ROOT perl=$P claude=$C round-running=$B loop-lock=$L stop=$S hold=$H hold-session=$HS parked=$K ignored=$IGN models=[$M] open=[$O] pending=$PN dirty=$D would-kill=[${KILLED# }]"
   exit 0
 fi
 
