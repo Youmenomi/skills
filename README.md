@@ -43,7 +43,7 @@ git clone https://github.com/Youmenomi/skills.git && cd skills && ./install.sh
 
 ### claudeloop — 自動開發 loop，桌面 app 版（試作中）
 
-autoloop 的後繼，只支援 Claude 桌面 app 的 Code tab。差別在於工作者不是 `claude -p` 程序，而是主 session 用 `start_session` 開的獨立 session，所以背景 gate 不會被丟掉、卡權限看得到、側欄看得到每一輪；主 session 就是你的窗口，問狀況、插需求、回答問題、停或繼續都在同一個 session 說。
+autoloop 的後繼，只支援 Claude 桌面 app 的 Code tab。差別在於工作者不是 `claude -p` 程序，而是主 session 開場用 `start_session` 開好的兩個長命 session（工作者、顧問），每輪先 `clear_session` 洗成空白對話再用 `SendMessage` 派工，所以背景 gate 不會被丟掉、卡權限看得到、側欄固定三張卡；主 session 就是你的窗口，問狀況、插需求、回答問題、停或繼續都在同一個 session 說。（app 只允許在你親口說話的回合開 session，所以不能每輪開新的，換代也要你開新 session。）
 
 | 子指令 | 做什麼 |
 |---|---|

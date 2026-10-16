@@ -1,6 +1,6 @@
 ---
 name: claudeloop
-description: 自動開發 loop 的桌面 app 版（autoloop 的後繼，試作中）。`/claudeloop init`：把 repo 準備好（harness、模型、允許規則、ignore、版本標記）。`/claudeloop run`：本 session 是你的窗口兼總調度：每輪用 start_session 開一個獨立的工作者 session 做 PLAN 最上面可做的一項，用看門狗盯它、收摘要、再開下一輪；要人決定的事先開顧問 session 讀證據寫簡報，再由主 session 問你、寫入決定；只擋相依的項目，不擋整個 loop；上下文到門檻就自己交棒給下一代主 session。要插需求、要問狀況、要停，都直接在主 session 說。repo 裡不放任何腳本。
+description: 自動開發 loop 的桌面 app 版（autoloop 的後繼，試作中）。`/claudeloop init`：把 repo 準備好（harness、模型、允許規則、ignore、版本標記）。`/claudeloop run`：本 session 是你的窗口兼總調度：開場開好一個工作者 session 與一個顧問 session，之後每輪先洗掉工作者的對話再用訊息派工（做 PLAN 最上面可做的一項），用看門狗盯它、收摘要、再派下一輪；要人決定的事先派顧問讀證據寫簡報，再由主 session 問你、寫入決定；只擋相依的項目，不擋整個 loop；上下文到門檻就請你開新 session 接手。要插需求、要問狀況、要停，都直接在主 session 說。repo 裡不放任何腳本。
 ---
 
 # 用法
@@ -9,7 +9,7 @@ description: 自動開發 loop 的桌面 app 版（autoloop 的後繼，試作�
 - `/claudeloop run`：在已 init 的 repo 啟動或接手 loop。**這個 session 就是你的窗口**：問狀況、插需求、回答問題、說「停」「繼續」「收掉」都在這裡；它不寫程式、不讀大文件，所有重活都開別的 session 做。
 - 沒給子指令：repo 有 `.claude/claudeloop.json` 就當 `run`，沒有就當 `init`，並說一句你選了哪個。
 
-**平台**：只支援 Claude 桌面 app 的 Code tab（工作者與顧問是 `start_session` 開的 session；看門狗用 `claude agents --json` 看它們）。純 CLI 不支援，開場查不到 app 工具就直接說明並結束。
+**平台**：只支援 Claude 桌面 app 的 Code tab（工作者與顧問是 `start_session` 開的長命 session，每輪用 `clear_session` 洗掉對話、用 `SendMessage` 派工；看門狗用 `claude agents --json` 看它們）。純 CLI 不支援，開場查不到 app 工具就直接說明並結束。
 
 **路徑**：本 skill 的執行檔都在安裝目錄的 `assets/`（下文 `$A`）：`init.md`／`run.md`（兩個子指令的協定）、`implement.md`（工作者 prompt）、`advise.md`（顧問 prompt）、`loop.sh`（唯一的 shell 工具：check、find、watch、status、usage、sweep）、`VERSION`、`BUILD`（安裝時產生）。skill 可以裝在 repo 層或使用者層，路徑要用找的，而且以**文字形式**記住（允許規則是字串比對）：repo 層 `.claude/skills/claudeloop/assets`，使用者層 `~/.claude/skills/claudeloop/assets`（寫 `~`，不要展開）。init 把找到的字串寫進 `.claude/claudeloop.json` 的 `assets`，run 之後一律照那個字串呼叫，例如 `bash ~/.claude/skills/claudeloop/assets/loop.sh check`。
 
@@ -22,6 +22,7 @@ description: 自動開發 loop 的桌面 app 版（autoloop 的後繼，試作�
 - **狀態在 repo 不在對話**：PLAN、STATUS、NEEDS-USER 是真相；主 session 自己的狀態在 `.claudeloop/state.json`（gitignore）。任何一個 session 死掉，下一個照檔案接手。
 - **訊息只是叫醒，內容在檔案**：app 的「session 結束回合」通知只引最後回覆的前 400 字，推播 200 字。所以工作者最後一行固定格式、細節寫進切片記錄；主 session 被叫醒後以 `loop.sh` 讀檔案為準。
 - **回合結束不等於做完**：工作者把指令丟到背景、結束回合，app 一樣會通知主 session、列表也顯示 idle（實測）。主 session 只認最後回覆裡的 `LOOP-STATUS` 行；沒有就是還在做，繼續等看門狗。
+- **session 只在使用者開口的回合能開**：app 把 `start_session` 限制在使用者親口說話的回合，被事件、背景指令或別的 session 叫醒的回合一律被拒（實測）。所以工作者與顧問在 `run` 那一回合開好、長期留著；每輪靠 `clear_session`（洗成空白對話，等於新 session，CLI session id 會換、標題不變）加 `SendMessage`（派工，對方的回合立刻開始）。換代也因此要使用者開新 session。
 - **一個 repo 同時一個工作者**（第一期）。PLAN 格式從現在起就照平行設計（每項可寫 `- 前置：<IDs>`、`- 獨占：是`），第二期把「同時一個」改成 N 個，各在自己的 worktree。
 - **只擋相依的項目**：一個 OPEN 問題擋住的是它「擋住」欄列的項目與相依它們的項目，其他照做；全部都被擋才停。
 - **主 session 是唯一的輪間寫入者**：使用者的決定、插的需求，都由主 session 在沒有工作者跑的空檔寫進 repo。顧問只讀、只寫簡報與 NEEDS-USER 的分流行（它跑的時候沒有工作者）。
@@ -33,7 +34,7 @@ description: 自動開發 loop 的桌面 app 版（autoloop 的後繼，試作�
 
 這個 skill 不指定模型。init 開場讀平台官方的模型與強度說明，依下面的工作內容列選項讓使用者選。三個長期角色記在 repo `.claude/settings.json` 的 `env`：`CLOOP_MODEL_IMPLEMENT`／`CLOOP_EFFORT_IMPLEMENT`、`CLOOP_MODEL_ADVISE`／`CLOOP_EFFORT_ADVISE`、`CLOOP_MODEL_MAIN`／`CLOOP_EFFORT_MAIN`。
 
-- **主 session**（run）：掛好幾天。每輪只跑 `loop.sh check`、開一個 session、等、讀一行、改標題、發通知；問使用者時只轉述顧問的簡報。不寫程式、不做取捨。**硬限制**：`start_session` 開出來的 session 模型與強度不能高於主 session（高的會被降到主 session 的），所以主 session 的模型與強度必須**不低於**工作者與顧問；它每輪只花幾千 token，用最強的不貴。這個上限只管 session，不管 session 裡用 Agent 開的子代理（實測：haiku/low 的 session 開得出 opus/high 的子代理），所以 reviewer、decider 用顧問的設定不受工作者的模型影響。
+- **主 session**（run）：掛好幾天。每輪只跑 `loop.sh check`、洗一個 session、送一則訊息、等、讀一行、改標題、發通知；問使用者時只轉述顧問的簡報。不寫程式、不做取捨。**模型的一個未定事項**：`start_session` 的工具說明寫它開出的 session 模型與強度不會高於主 session，但這**沒有實測**（要測得在一個弱模型的 session 裡由使用者親口叫它開強的）。所以 init 建議主 session 用三者中最強的組合當保險，run 開場開完工作者後用 `get_session` 核對實際模型，不同就報告給使用者。已實測的是：這個上限（若存在）不管 session 裡用 Agent 開的子代理（haiku/low 的 session 開得出 opus/high 的子代理），所以 reviewer、decider 用顧問的設定不受工作者的模型影響。
 - **工作者**（implement）：最重的工程工作，無人監督做完一個切片：讀規格、改多檔、跑 gate、除錯到過、請子代理審查、寫記錄、commit。做不到要正確停下並留停止記錄。需要頂尖的程式與除錯能力、嚴守協定。
 - **顧問**（advise）：最難的推理。只在有 OPEN 項目時跑：讀背景與證據，分 TECH（自己決定）或 AUTH（留給使用者），算出擋住哪些項目，寫一份給人看的簡報（發生什麼、為什麼要你決定、各選項後果、建議）。不寫程式。錯判的代價是越權或讓 loop 白停。
 - **init session**：一次性，讀規則與進度文件、改指令檔、寫設定。需要長文閱讀與嚴謹比對。
@@ -66,7 +67,7 @@ description: 自動開發 loop 的桌面 app 版（autoloop 的後繼，試作�
 
 # 第二期（平行）要做的事，第一期先不做
 
-- 工作者各開 worktree（`start_session` 的 `use_worktree: true`），做完由主 session 合併回 dev，衝突交顧問。
+- 工作者各開 worktree（`start_session` 的 `use_worktree: true`，一樣只能在 `run` 那一回合開好 N 個長命工作者），做完由主 session 合併回 dev，衝突交顧問。
 - 進度文件所有權反轉：PLAN、STATUS、NEEDS-USER 只有主 session 寫；工作者只寫程式與自己的切片記錄，要開的 NEEDS-USER 項目寫在切片記錄的固定段落，主 session 搬入。
 - `獨占：是` 的項目不和任何人同時跑；主 session 依 `前置` 與 `獨占` 排程，同時最多 `CLOOP_PARALLEL` 個。
 - 看門狗每個工作者一支，`state.json` 的 `worker` 變成陣列。

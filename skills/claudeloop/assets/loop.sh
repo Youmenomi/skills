@@ -5,9 +5,12 @@
 #
 #   loop.sh check                      one line: marker, STOP, dirty, open=[new waiting halt], pending, next TODO
 #   loop.sh find <title>               "<cli-session-id> <pid> <status>" of the live session titled <title>
-#   loop.sh watch <title> [--stall SEC] [--tokens N]
+#   loop.sh watch <title> [--stall SEC] [--tokens N] [--since EPOCH]
 #                                      block until that worker is finished, stalled or over budget (see codes)
-#   loop.sh status <cli-session-id>    the worker's last LOOP-STATUS line, read from its transcript
+#   loop.sh status <cli-session-id> [--since EPOCH]
+#                                      the worker's last LOOP-STATUS line, read from its transcript (only
+#                                      messages at or after --since: a cleared session gets a new id, but a
+#                                      session whose clear was refused still carries the previous round)
 #   loop.sh usage <cli-session-id>     "tokens=<total> output=<n> turns=<n>" summed over its transcript
 #   loop.sh sweep                      kill leftover build/test/server processes whose cwd is inside this repo
 #
@@ -83,10 +86,14 @@ find)
   r=$(find_session "$1"); [ -n "$r" ] && echo "$r" || { echo "not found: $1" >&2; exit 3; } ;;
 
 status)
-  f=$(transcript_file "${1:?cli-session-id}"); [ -n "$f" ] || { echo "no transcript for $1" >&2; exit 3; }
-  perl -MJSON::PP -ne '
-    BEGIN { binmode STDOUT, ":utf8" }
+  SID=${1:?cli-session-id}; shift; SINCE=0
+  while [ $# -gt 0 ]; do case "$1" in --since) SINCE=$2; shift 2;; *) usage;; esac; done
+  f=$(transcript_file "$SID"); [ -n "$f" ] || { echo "no transcript for $SID" >&2; exit 3; }
+  SINCE=$SINCE perl -MJSON::PP -MTime::Local -ne '
+    BEGIN { binmode STDOUT, ":utf8"; $since = $ENV{SINCE} || 0 }
     my $j = eval { decode_json($_) } or next; next unless ($j->{type} // "") eq "assistant";
+    if ($since > 0) { my @t = ($j->{timestamp} // "") =~ /^(\d+)-(\d+)-(\d+)T(\d+):(\d+):(\d+)/ or next;
+      next if timegm($t[5], $t[4], $t[3], $t[2], $t[1] - 1, $t[0]) < $since }
     my $c = $j->{message}{content}; next unless ref $c eq "ARRAY";
     for my $b (@$c) { next unless ref $b eq "HASH" && ($b->{type} // "") eq "text";
       for (split /\n/, $b->{text} // "") { $last = $_ if /^LOOP-STATUS:/ } }
@@ -103,8 +110,8 @@ usage)
 
 watch)
   TITLE=${1:-}; shift || true; [ -n "$TITLE" ] || usage
-  STALL=${CLOOP_STALL:-1800}; TOKENS=${CLOOP_TOKENS:-0}
-  while [ $# -gt 0 ]; do case "$1" in --stall) STALL=$2; shift 2;; --tokens) TOKENS=$2; shift 2;; *) usage;; esac; done
+  STALL=${CLOOP_STALL:-1800}; TOKENS=${CLOOP_TOKENS:-0}; SINCE=0
+  while [ $# -gt 0 ]; do case "$1" in --stall) STALL=$2; shift 2;; --tokens) TOKENS=$2; shift 2;; --since) SINCE=$2; shift 2;; *) usage;; esac; done
   LAST_MOVE=$(date +%s); LAST_M=0; LAST_CPU=0; QUIET=0; SID=""; MISS=0
   while :; do
     r=$(find_session "$TITLE")
@@ -121,7 +128,7 @@ watch)
     if [ "${M:-0}" -gt "$LAST_M" ] || perl -e 'exit !($ARGV[0] - $ARGV[1] >= 1)' "${CPU:-0}" "$LAST_CPU"; then LAST_MOVE=$NOW; fi
     LAST_M=${M:-0}; LAST_CPU=${CPU:-0}
     if [ "$STATUS" = idle ] && [ "${LIVE:-0}" -eq 0 ]; then
-      if [ -n "$("$0" status "$SID" 2>/dev/null)" ]; then echo "watch: finished sid=$SID"; exit 0; fi
+      if [ -n "$("$0" status "$SID" --since "$SINCE" 2>/dev/null)" ]; then echo "watch: finished sid=$SID"; exit 0; fi
       QUIET=$(( QUIET + 1 ))
       if [ "$QUIET" -ge 2 ]; then echo "watch: idle without LOOP-STATUS sid=$SID" >&2; exit 10; fi
     else QUIET=0; fi

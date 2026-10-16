@@ -6,9 +6,9 @@ init 先做**開場**（平台、自我檢查、選模型），再分三段：**
 
 ## 0. 開場
 
-1. **平台**：`ToolSearch` 查 `select:mcp__ccd_session_mgmt__get_session`。查不到 → 不是桌面 app：說明 claudeloop 只支援桌面 app（工作者用 `start_session` 開），結束。有 → `get_session self` 記下自己的模型與強度。
+1. **平台**：`ToolSearch` 查 `select:mcp__ccd_session_mgmt__get_session`。查不到 → 不是桌面 app：說明 claudeloop 只支援桌面 app（工作者與顧問是 `start_session` 開的長命 session，每輪 `clear_session` 加 `SendMessage` 派工），結束。有 → `get_session self` 記下自己的模型與強度。
 2. **自我檢查**：對照 SKILL.md「init session」的需求。不符 → AskUserQuestion「切換後重跑（建議）」／「照目前的繼續」；選切換就停。
-3. **選模型**：讀 repo `.claude/settings.json`（及 `settings.local.json`）的 `env`。六個 `CLOOP_MODEL_IMPLEMENT`／`CLOOP_EFFORT_IMPLEMENT`／`CLOOP_MODEL_ADVISE`／`CLOOP_EFFORT_ADVISE`／`CLOOP_MODEL_MAIN`／`CLOOP_EFFORT_MAIN` 都有值 → 只問一題「沿用目前的模型與強度？」（列出三個角色的值），選沿用就不查官方說明、六個鍵原樣保留。否則依 SKILL.md「對照方法」查官方說明，一次 AskUserQuestion 問三題（工作者、顧問、主 session），每題 2–4 個「模型 / 強度」組合，最符合的放第一個標「（建議）」，說明寫官方定位與為什麼適合。**硬限制要在題目裡講明**：主 session 的模型與強度不能低於工作者與顧問（`start_session` 開不出比自己高的），所以主 session 題的建議是三者中最高的那個組合。寫進設定的一定是使用者選的。
+3. **選模型**：讀 repo `.claude/settings.json`（及 `settings.local.json`）的 `env`。六個 `CLOOP_MODEL_IMPLEMENT`／`CLOOP_EFFORT_IMPLEMENT`／`CLOOP_MODEL_ADVISE`／`CLOOP_EFFORT_ADVISE`／`CLOOP_MODEL_MAIN`／`CLOOP_EFFORT_MAIN` 都有值 → 只問一題「沿用目前的模型與強度？」（列出三個角色的值），選沿用就不查官方說明、六個鍵原樣保留。否則依 SKILL.md「對照方法」查官方說明，一次 AskUserQuestion 問三題（工作者、顧問、主 session），每題 2–4 個「模型 / 強度」組合，最符合的放第一個標「（建議）」，說明寫官方定位與為什麼適合。**主 session 題的建議固定是三者中最強的組合**，題目裡講明理由：`start_session` 的工具說明寫它開出的 session 模型與強度不會高於自己，這沒有實測，先當保險；主 session 每輪只花幾千 token，用最強的不貴；run 開場會用 `get_session` 核對工作者實際拿到的模型，不同會報告。寫進設定的一定是使用者選的。
 
 ## 1. 診斷（唯讀）
 
@@ -54,7 +54,7 @@ init 先做**開場**（平台、自我檢查、選模型），再分三段：**
 7. **PLAN 規則**：順序由使用者決定；代理可拆分正在做的項目（範圍不變、留原位置）、標 DONE；**新項目只能提案**（寫進切片記錄 `## 提案`、等你清單加 `[核准]` 行，使用者核准才進 PLAN；開場選「不要核准」的 repo 改寫成「代理可把新項目插在最後一項之前，不需使用者核准」）；每項含 ID、目標、驗收條件與驗證指令、狀態，驗收條件附 `- 達成判準：…；沒達到：…` 與 `- 最可能錯在哪：…`（寫不出「沒達到」的標 `記錄用`，不當驗收），可選 `- 前置：<IDs>`、`- 獨占：是`；200 行內。
 8. **NEEDS-USER 格式與本 repo 補充**：每項 `### ID 標題 — OPEN|RESOLVED|APPLIED — TECH|AUTH`，含背景、選項（每個選項附達成判準／沒達到與最可能錯在哪）、建議、擋住的 PLAN 項目、使用者決定、套用方式。一句：「決策政策見 claudeloop 的 `advise.md`；本 repo 額外必須問使用者的動作：…」。gate 或測試失敗涉及環境（負載、別的程序、螢幕鎖定、磁碟、網路）時，先把證據寫進 NEEDS-USER 討論，不自行新增優化或量測項目。
 9. **ADR 規則**、10. **腳本規則**（`set -eu`、逾時終止整個程序群組、每輪結尾不留背景程序；文件檢查腳本守記錄 commit 的機械規則：驗收改 PASS 要附存在的證據路徑、PLAN 只刪 DONE 項、RESOLVED 改 APPLIED 時決定已抄進記錄；驗證器要核對模型、強度等設定時從 `.claude/settings.json` 的 `env` 讀，不寫死常數；harness 的測試不要每個案例複製整份 repo）、11. **Git 規則**（小 commit、Conventional Commits、不 push）、12. **環境備註**。
-13. **執行方式**：「用 `/claudeloop run` 驅動：主 session 每輪用 `start_session` 開一個工作者 session；看門狗用 claudeloop 的 `loop.sh watch`；`CLOOP_STALL`、`CLOOP_TOKENS`、`CLOOP_CTX_MAX` 在 `.claude/settings.json` 的 `env`；主 session 狀態在 `.claudeloop/state.json`；版本標記在 `.claude/claudeloop.json`。」
+13. **執行方式**：「用 `/claudeloop run` 驅動：主 session 開場開好一個工作者 session 與一個顧問 session，每輪先 `clear_session` 洗掉對話再用 `SendMessage` 派工；看門狗用 claudeloop 的 `loop.sh watch`；`CLOOP_STALL`、`CLOOP_TOKENS`、`CLOOP_CTX_MAX` 在 `.claude/settings.json` 的 `env`；主 session 狀態在 `.claudeloop/state.json`；版本標記在 `.claude/claudeloop.json`。」
 
 其他檔案與 autoloop 相同：`docs/progress/PLAN.md`、`STATUS.md`（含起點核對值、`## 等你（不擋 loop）` 與 `## 擱置提案`）、`NEEDS-USER.md`、`log/`、`ACCEPTANCE.json`、`docs/CODEMAP.md`、`docs/adr/`、`.claude/agents/`（explorer＝工作者的模型與強度：讀程式碼用寫程式碼的模型；doc-writer＝主 session 的：機械工作；reviewer＝顧問的：和 writer 不同模型才沒有相關盲點，審 diff 並核對提議的兩行判準；decider＝顧問的；沒有加減一級。模型與強度寫在 frontmatter 的 `model`／`effort`，`check` 的 `agents=` 拿它們和 `env` 比對；唯讀子代理用白名單腳本限制 Bash）。PLAN 第一項放「驗收稽核」。
 
