@@ -26,7 +26,7 @@ init 先做**開場**（平台、自我檢查、選模型），再分三段：**
    - **新項目核准**：指令檔的 PLAN 規則若允許代理自行把新項目插進 PLAN → 缺口：代理發現的工具、量測、清理工作會合法地擠掉產品項目。需同意（建議做）：改成提案制（規則文字照「建立 harness」第 7 章節）。使用者要讓代理自主擴張就選不做，指令檔明寫「新項目不需核准」。
    - **可證偽格式**：PLAN 規則與 NEEDS-USER 格式沒有要求「達成判準（含沒達到）」與「最可能錯在哪」兩行 → 需同意：補進規則（既有項目不回頭補，工作者碰到時補；reviewer 核對）。
    - 決策政策全文、執行方式：見「瘦身指令檔」。
-7. **設定**：`.claude/claudeloop.json`、允許規則、`.gitignore` 的 `.claudeloop/`；gates 用到的長駐程序是否在 `loop.sh` 的 sweep 名單（vite、node、npm、blender、cargo、playwright、chrom*、python、tail…）；用最近幾個切片記錄估 `CLOOP_TOKENS`（最貴一輪的兩倍，看切片記錄或主 session 摘要的 tok）；gates 裡有長時間不吃 CPU 的等待就把 `CLOOP_STALL` 調到比它長。**子代理設定**：政策是每個子代理等於三個角色之一——reviewer、decider＝顧問；explorer＝工作者；doc-writer＝主 session。`check` 的 `agents=` 比的是 session 啟動時的 `env`，開場若重新選了模型就把選定的六個 `CLOOP_*` 值行內帶進去再跑。結果不是 `ok` → 需同意：對齊 agents 檔（只改 frontmatter 的 `model`／`effort`）；`none`（已有 harness 但沒有 `.claude/agents/`）→ 需同意：建立四個子代理檔（規格同「建立 harness」）。**產品 ID**：看 PLAN 的 ID 前綴分出產品項目與工具／流程項目，建議 `CLOOP_PRODUCT_IDS`（對整個 ID 比對的 regex，例如 `^(P[0-9]+|F)-`）；分不出就不設並說明不設就沒有大局提醒。
+7. **設定**：`.claude/claudeloop.json`、允許規則、`.gitignore` 的 `.claudeloop/`；gates 用到的長駐程序是否在 `loop.sh` 的 sweep 名單（vite、node、npm、blender、cargo、playwright、chrom*、python、tail…）；用最近幾個切片記錄估 `CLOOP_TOKENS`（最貴一輪的兩倍，看切片記錄或主 session 摘要的 tok）；gates 裡有長時間不吃 CPU 的等待就把 `CLOOP_STALL` 調到比它長。**子代理設定**：政策是每個子代理等於三個角色之一——reviewer、decider＝顧問；explorer＝工作者；doc-writer＝主 session。`check` 的 `agents=` 比的是 session 啟動時的 `env`，開場若重新選了模型就把選定的六個 `CLOOP_*` 值行內帶進去再跑。結果不是 `ok` → 需同意：對齊 agents 檔（改 frontmatter 的 `model`／`effort`，指令檔裡寫出子代理模型與強度的表或句子一併改，同一個 docs commit）；`none`（已有 harness 但沒有 `.claude/agents/`）→ 需同意：建立四個子代理檔（規格同「建立 harness」）。**產品 ID**：看 PLAN 的 ID 前綴分出產品項目與工具／流程項目，建議 `CLOOP_PRODUCT_IDS`（對整個 ID 比對的 regex，例如 `^(P[0-9]+|F)-`）；分不出就不設並說明不設就沒有大局提醒。
 8. **新 repo 的盤點**：建置／測試／lint 指令、既有指令檔、測試工具、既有進度文件與大小、gates 會不會啟動長駐子程序。
 
 可調參數都放 repo `.claude/settings.json` 的 `env`，不碰全域：六個模型／強度、`CLOOP_STALL`（1800）、`CLOOP_TOKENS`（0）、`CLOOP_CTX_MAX`（30）、`CLOOP_SWEEP_PATTERN`、`CLOOP_PRODUCT_IDS`、`CLOOP_PROPOSAL_TTL`（10）、`CLOOP_NEEDS_USER`／`CLOOP_STATUS_FILE`／`CLOOP_PLAN`／`CLOOP_LOG_DIR`。
@@ -60,7 +60,7 @@ init 先做**開場**（平台、自我檢查、選模型），再分三段：**
 
 ### 瘦身指令檔（已有 harness）
 
-只動使用者同意的段落，一次 `docs:` commit：NEEDS-USER 協定裡的 TECH／AUTH 細則與 Supervisor 規則整節 → 換成第 8 章節那一句指向 `advise.md` 的話加本 repo 額外動作；補「不得留下背景程序」；補或改第 13 章節「執行方式」；PLAN 規則補 `前置`／`獨占` 欄位；相容性缺口裡同意的修改；從 autoloop 遷移的段落替換；同意「對齊 agents 檔」時只改 `.claude/agents/*.md` frontmatter 的 `model`／`effort`，同意「建立子代理檔」時照「建立 harness」的規格建四個檔，改完以選定的六個值行內帶入跑 `check`，`agents=` 要是 `ok`；結尾審查兩次的指令檔 → 需同意：改成一次（文件草稿寫好後、commit 前），記錄 commit 交文件檢查腳本。其餘不動。改完跑 repo 的文件檢查（若有）。
+只動使用者同意的段落，一次 `docs:` commit：NEEDS-USER 協定裡的 TECH／AUTH 細則與 Supervisor 規則整節 → 換成第 8 章節那一句指向 `advise.md` 的話加本 repo 額外動作；補「不得留下背景程序」；補或改第 13 章節「執行方式」；PLAN 規則補 `前置`／`獨占` 欄位；相容性缺口裡同意的修改；從 autoloop 遷移的段落替換；同意「對齊 agents 檔」時改 `.claude/agents/*.md` frontmatter 的 `model`／`effort` 並同步指令檔裡的子代理模型表述，同意「建立子代理檔」時照「建立 harness」的規格建四個檔，改完以選定的六個值行內帶入跑 `check`，`agents=` 要是 `ok`；結尾審查兩次的指令檔 → 需同意：改成一次（文件草稿寫好後、commit 前），記錄 commit 交文件檢查腳本。其餘不動。改完跑 repo 的文件檢查（若有）。
 
 ### 寫設定
 
