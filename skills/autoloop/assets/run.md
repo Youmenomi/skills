@@ -19,7 +19,7 @@
 2. 確認在 repo 根目錄：有 `AGENTS.md` 或 `CLAUDE.md`。沒有 → 告訴使用者先跑 `/autoloop init`，結束。
 3. 讀 `.autoloop/main.json`（可能不存在）。若 `sessionId` 不是第 0 步記下的自己的 id，而且 `updatedAt` 在 **15 分鐘內** → 另一個主 session 可能還在跑。用 AskUserQuestion 問使用者要不要接手；要接手就寫 `STOP`（一行 `by=run session=<自己的 session id> at=<ISO> items=takeover`）、等 `.autoloop/round.pid` 消失（最多 40 分鐘，每 30 秒看一次）、`rm -f STOP`，再繼續；不接手就結束。
    `.autoloop/parked` 存在而其 `session` 不是自己 → 那是前一個主 session 停下等使用者時放的殘留，`rm -f` 它接手（它的等待已經隨那個 session 消失）。
-4. `bash $RR check` 的 `ignored=no`（`.autoloop/` 沒被 ignore）或 `models=` 裡有 `unset` → 不啟動，告訴使用者哪個角色的模型或強度沒設、請先跑 `/autoloop init`，結束。`agents=` 不是 `ok` 也不是 `none`（`.claude/agents/*.md` 的模型或強度和 `env` 的政策不符，例如使用者改了 `LOOP_EFFORT_DECIDE` 但 decider.md 沒跟著改）→ 提醒一句「agents 檔與設定不符：<內容>，重跑 `/autoloop init` 可對齊」，**不擋、不自己改**。然後拿第 0 步記下的模型與強度（純 CLI 時：模型看 `ctx-usage.sh` 的 `model=`，強度看 `effort=`，也就是 `CLAUDE_EFFORT`），和 `LOOP_MODEL_MAIN`／`LOOP_EFFORT_MAIN` 比。不同 → 用 AskUserQuestion 說明「目前 <模型>/<強度>，設定是 <模型>/<強度>」，讓使用者選「切換後重開 run（建議）」或「這次照目前的繼續」。選切換就結束（session 不能改自己的模型）；選繼續就照跑，之後**每輪摘要**加一句「主 session 與設定不符（目前 <模型>/<強度>）」。
+4. `bash $RR check` 的 `ignored=no`（`.autoloop/` 沒被 ignore）或 `models=` 裡有 `unset` → 不啟動，告訴使用者哪個角色的模型或強度沒設、請先跑 `/autoloop init`，結束。`agents=` 不是 `ok` 也不是 `none`（`.claude/agents/*.md` 的模型或強度和 `env` 的政策不符，例如使用者改了 `LOOP_EFFORT_DECIDE` 但 decider.md 沒跟著改）→ 提醒一句「agents 檔與設定不符：<內容>，重跑 `/autoloop init` 可對齊」，**不擋、不自己改**，只在開場講這一次（刻意改過 agents 檔的人不需要每輪被提醒）。然後拿第 0 步記下的模型與強度（純 CLI 時：模型看 `ctx-usage.sh` 的 `model=`，強度看 `effort=`，也就是 `CLAUDE_EFFORT`），和 `LOOP_MODEL_MAIN`／`LOOP_EFFORT_MAIN` 比。不同 → 用 AskUserQuestion 說明「目前 <模型>/<強度>，設定是 <模型>/<強度>」，讓使用者選「切換後重開 run（建議）」或「這次照目前的繼續」。選切換就結束（session 不能改自己的模型）；選繼續就照跑，之後**每輪摘要**加一句「主 session 與設定不符（目前 <模型>/<強度>）」。
 5. `bash $RR sweep` 清掉殘留程序與死掉的 lock。回 BUSY 代表有輪次在跑：等它結束（看 `.autoloop/round.pid` 消失）再繼續。
 6. 回使用者：一行狀態（repo、目前 PLAN 最上面的 TODO、NEEDS-USER 有幾個 OPEN、主 session 模型），**接著逐項列出等你清單**（標題「目前等你的事（不擋 loop）：N 項」；0 項就說沒有）；PLAN 裡阻擋者是使用者、卻不在清單上的項目也一併指出。把清單內容與數量記進 `.autoloop/main.json` 的 `pending`。然後進入迴圈。
 
@@ -63,7 +63,7 @@
 
 8. **摘要固定一行**，等你清單有新增項目時，摘要下面再逐項列出新增的（一行一項，標題「新增等你的事」），並發一則非停止通知（見「通知」）；然後更新 `.autoloop/main.json` 的 `pending`。摘要例如：
    `#7 implement 48s US＄0.11 CONTINUE — T-04 完成（dc5e64b）| OPEN=0 待你=3 近5=產品2/其他3 ctx=12%`
-   每輪只留這一行，不要複述工作者的回報。欄位依序：輪次、角色（implement＝實作輪、decide＝決策輪）、工作者耗時、該輪 API 費用、工作者回報的 LOOP-STATUS、一句話、檔案核對結果（OPEN 數、等你清單項數、`check` 的 `recent=`：有 `LOOP_PRODUCT_IDS` 時寫 `近5=產品x/其他y`，沒設時照印前綴分布例如 `近5=OPS3 WF2`）、主 session 上下文百分比。工作者摘要的 `subagents=` 有 `killed` > 0 或 `dirty=yes` 時，一句話裡要提到；`check` 的 `agents=` 不是 `ok`／`none` 時尾端加「agents 不符」。
+   每輪只留這一行，不要複述工作者的回報。欄位依序：輪次、角色（implement＝實作輪、decide＝決策輪）、工作者耗時、該輪 API 費用、工作者回報的 LOOP-STATUS、一句話、檔案核對結果（OPEN 數、等你清單項數、`check` 的 `recent=`：有 `LOOP_PRODUCT_IDS` 時寫 `近5=產品x/其他y`，沒設時照印前綴分布例如 `近5=OPS3 WF2`）、主 session 上下文百分比。工作者摘要的 `subagents=` 有 `killed` > 0 或 `dirty=yes` 時，一句話裡要提到。
 
 ## 停下等使用者（停靠標記）
 

@@ -227,14 +227,14 @@ if [ "$ROLE" = check ]; then  # init's diagnosis: same rules as a real round, no
         print join " ", map { "$_:$h{$_}" } sort keys %h;
       } }' 2>/dev/null || echo "?")
   # agents=ok|none|<name>:<field>=<actual>≠<expected> …: .claude/agents/*.md frontmatter model/effort
-  # against the policy init applies (reviewer = implement model, effort one step up, max stays max;
-  # decider = decide; explorer, doc-writer = main). Reported only; the main session reminds, init realigns.
+  # against the policy init applies: each subagent equals one of the three roles exactly —
+  # reviewer, decider = decide round; explorer = implement round; doc-writer = main session.
+  # Reported only; the main session reminds once at start-up, init realigns.
   AG=none
   if ls "$ROOT"/.claude/agents/*.md >/dev/null 2>&1; then
     AG=$(perl -CSD -Mutf8 -e '
-      sub up { my @l = qw(low medium high xhigh max); my $e = shift // ""; for my $i (0 .. $#l) { return $l[$i + 1] // $l[$i] if $l[$i] eq $e } $e }
-      my %exp = (reviewer => [$ENV{LOOP_MODEL_IMPLEMENT}, up($ENV{LOOP_EFFORT_IMPLEMENT})], decider => [$ENV{LOOP_MODEL_DECIDE}, $ENV{LOOP_EFFORT_DECIDE}],
-                 explorer => [$ENV{LOOP_MODEL_MAIN}, $ENV{LOOP_EFFORT_MAIN}], "doc-writer" => [$ENV{LOOP_MODEL_MAIN}, $ENV{LOOP_EFFORT_MAIN}]);
+      my %exp = (reviewer => [$ENV{LOOP_MODEL_DECIDE}, $ENV{LOOP_EFFORT_DECIDE}], decider => [$ENV{LOOP_MODEL_DECIDE}, $ENV{LOOP_EFFORT_DECIDE}],
+                 explorer => [$ENV{LOOP_MODEL_IMPLEMENT}, $ENV{LOOP_EFFORT_IMPLEMENT}], "doc-writer" => [$ENV{LOOP_MODEL_MAIN}, $ENV{LOOP_EFFORT_MAIN}]);
       my @bad;
       for my $f (@ARGV) {
         (my $n = $f) =~ s{.*/}{}; $n =~ s/\.md$//; my $e = $exp{$n} or next; my ($em, $ee) = @$e;

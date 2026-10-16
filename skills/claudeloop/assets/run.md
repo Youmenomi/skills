@@ -17,7 +17,7 @@
 0. **載入工具、記下身分**：`ToolSearch` 查 `select:mcp__ccd_session_mgmt__get_session,mcp__ccd_session_mgmt__set_session_title,mcp__ccd_session_mgmt__get_usage,mcp__ccd_session_mgmt__stop_session,mcp__ccd_session_mgmt__archive_session,mcp__ccd_session_mgmt__list_sessions,mcp__ccd_session_mgmt__detach_session,mcp__ccd_sidebar__set_unread,PushNotification`。查不到 → 不是桌面 app，說明本 skill 只支援桌面 app，結束。`get_session`（`"self"`）記下自己的 **app id**（`sessionId`，`local_…`）、模型與強度；`printenv CLAUDE_CODE_SESSION_ID` 記下自己的 **CLI id**（transcript 檔名）。兩個 id 都要記：app 工具用 app id，`loop.sh` 與 STOP 用 CLI id。`set_session_title` 改成 `▶ loop <repo> · 開場檢查中`。
 1. **版本**：讀 `.claude/claudeloop.json` 的 `version`、`build`、`assets`（沒有 → 請先跑 `/claudeloop init`，結束）。`L="<assets>/loop.sh"`（照檔裡的字串，不展開 `~`，之後所有呼叫都用它）。`version`／`build` 和 `cat <assets 展開>/VERSION`／`BUILD` **任一不同** → 不啟動，告訴使用者「repo 是 x/y，skill 是 s/b，請先跑 `/claudeloop init`」，結束。
 2. **repo 根目錄**：有 `AGENTS.md` 或 `CLAUDE.md`，否則請先 init，結束。
-3. **自我檢查**：`bash $L check` 的 `ignored=no` 或 `models=` 有 `unset` → 請先 init，結束。`agents=` 不是 `ok`／`none`（`.claude/agents/*.md` 的模型或強度和 `env` 的政策不符）→ 提醒一句「agents 檔與設定不符：<內容>，重跑 `/claudeloop init` 可對齊」，不擋、不自己改。自己的模型與強度和 `CLOOP_MODEL_MAIN`／`CLOOP_EFFORT_MAIN` 不同，或**低於**工作者或顧問的設定（`start_session` 開不出比自己高的）→ AskUserQuestion：「切換後重開 run（建議）」／「這次照目前的繼續（工作者會被降到我的等級）」。選切換就結束。
+3. **自我檢查**：`bash $L check` 的 `ignored=no` 或 `models=` 有 `unset` → 請先 init，結束。`agents=` 不是 `ok`／`none`（`.claude/agents/*.md` 的模型或強度和 `env` 的政策不符）→ 提醒一句「agents 檔與設定不符：<內容>，重跑 `/claudeloop init` 可對齊」，不擋、不自己改，只在開場講這一次。自己的模型與強度和 `CLOOP_MODEL_MAIN`／`CLOOP_EFFORT_MAIN` 不同，或**低於**工作者或顧問的設定（`start_session` 開不出比自己高的）→ AskUserQuestion：「切換後重開 run（建議）」／「這次照目前的繼續（工作者會被降到我的等級）」。選切換就結束。
 4. **接手判斷**：讀 `.claudeloop/state.json`（可能不存在）。
    - `main.app` 不是自己，而且 `list_sessions` 找得到那個 session 且它 `isRunning` 或 `lastActivityAt` 在 15 分鐘內 → AskUserQuestion「接手（它下次醒來會自己停）」／「不接手」。不接手就結束。
    - `handoff.from` 存在 → 你是上一代交棒的下一代：`detach_session`（`"self"`）脫離上一代，之後照常。
@@ -64,7 +64,7 @@
 
 6. **摘要固定一行**，等你清單有新增項目時下面逐項列新增的（標題「新增等你的事」），並發一則非停止通知；更新 `state.pending`、`state.round`、`state.worker: null`、`state.history`（只留最近 5 行摘要）。`autoArchive` 為真就 `archive_session` 工作者（app id）；被拒就記進 `state.leftover` 之後「清理」時再收。**顧問 session 例外**：簡報有題目時不 archive（使用者可能要去那裡追問），把 app id 記在 `state.advisor`，等「問使用者」的決定寫入後再收。摘要例如：
    `#7 實作 T-04 · 48分 · 1.2M tok · CONTINUE — T-04 完成（dc5e64b）| OPEN=0 待你=3 近5=產品2/其他3 ctx=12%`
-   `近5=` 取 `check` 的 `recent=`：有 `CLOOP_PRODUCT_IDS` 時寫 `產品x/其他y`，沒設時照印前綴分布（例如 `近5=OPS3 WF2`）。`agents=` 不是 `ok`／`none` 時尾端加「agents 不符」。
+   `近5=` 取 `check` 的 `recent=`：有 `CLOOP_PRODUCT_IDS` 時寫 `產品x/其他y`，沒設時照印前綴分布（例如 `近5=OPS3 WF2`）。
 
 ## 問使用者
 

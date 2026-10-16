@@ -26,7 +26,7 @@ init 先做**開場**（平台、自我檢查、選模型），再分三段：**
    - **新項目核准**：指令檔的 PLAN 規則若允許代理自行把新項目插進 PLAN → 缺口：代理發現的工具、量測、清理工作會合法地擠掉產品項目。需同意（建議做）：改成提案制（規則文字照「建立 harness」第 7 章節）。使用者要讓代理自主擴張就選不做，指令檔明寫「新項目不需核准」。
    - **可證偽格式**：PLAN 規則與 NEEDS-USER 格式沒有要求「達成判準（含沒達到）」與「最可能錯在哪」兩行 → 需同意：補進規則（既有項目不回頭補，工作者碰到時補；reviewer 核對）。
    - 決策政策全文、執行方式：見「瘦身指令檔」。
-7. **設定**：`.claude/claudeloop.json`、允許規則、`.gitignore` 的 `.claudeloop/`；gates 用到的長駐程序是否在 `loop.sh` 的 sweep 名單（vite、node、npm、blender、cargo、playwright、chrom*、python、tail…）；用最近幾個切片記錄估 `CLOOP_TOKENS`（最貴一輪的兩倍，看切片記錄或主 session 摘要的 tok）；gates 裡有長時間不吃 CPU 的等待就把 `CLOOP_STALL` 調到比它長。**子代理設定對齊**：`check` 的 `agents=` 不是 `ok`／`none` → `.claude/agents/*.md` 的模型或強度和政策（reviewer＝工作者模型、強度高一級，已是最高就同級；decider＝顧問；explorer、doc-writer＝主 session）不符 → 需同意：對齊 agents 檔（只改 frontmatter 的 `model`／`effort`）。**產品 ID**：看 PLAN 的 ID 前綴分出產品項目與工具／流程項目，建議 `CLOOP_PRODUCT_IDS`（對整個 ID 比對的 regex，例如 `^(P[0-9]+|F)-`）；分不出就不設並說明不設就沒有大局提醒。
+7. **設定**：`.claude/claudeloop.json`、允許規則、`.gitignore` 的 `.claudeloop/`；gates 用到的長駐程序是否在 `loop.sh` 的 sweep 名單（vite、node、npm、blender、cargo、playwright、chrom*、python、tail…）；用最近幾個切片記錄估 `CLOOP_TOKENS`（最貴一輪的兩倍，看切片記錄或主 session 摘要的 tok）；gates 裡有長時間不吃 CPU 的等待就把 `CLOOP_STALL` 調到比它長。**子代理設定**：政策是每個子代理等於三個角色之一——reviewer、decider＝顧問；explorer＝工作者；doc-writer＝主 session。`check` 的 `agents=` 比的是 session 啟動時的 `env`，開場若重新選了模型就把選定的六個 `CLOOP_*` 值行內帶進去再跑。結果不是 `ok` → 需同意：對齊 agents 檔（只改 frontmatter 的 `model`／`effort`）；`none`（已有 harness 但沒有 `.claude/agents/`）→ 需同意：建立四個子代理檔（規格同「建立 harness」）。**產品 ID**：看 PLAN 的 ID 前綴分出產品項目與工具／流程項目，建議 `CLOOP_PRODUCT_IDS`（對整個 ID 比對的 regex，例如 `^(P[0-9]+|F)-`）；分不出就不設並說明不設就沒有大局提醒。
 8. **新 repo 的盤點**：建置／測試／lint 指令、既有指令檔、測試工具、既有進度文件與大小、gates 會不會啟動長駐子程序。
 
 可調參數都放 repo `.claude/settings.json` 的 `env`，不碰全域：六個模型／強度、`CLOOP_STALL`（1800）、`CLOOP_TOKENS`（0）、`CLOOP_CTX_MAX`（30）、`CLOOP_SWEEP_PATTERN`、`CLOOP_PRODUCT_IDS`、`CLOOP_PROPOSAL_TTL`（10）、`CLOOP_NEEDS_USER`／`CLOOP_STATUS_FILE`／`CLOOP_PLAN`／`CLOOP_LOG_DIR`。
@@ -47,20 +47,20 @@ init 先做**開場**（平台、自我檢查、選模型），再分三段：**
 
 1. **邊界與工程規範**：從既有文件濃縮。
 2. **Gates 分級**：每切片／milestone／定期三級，各列實際指令。不得為綠燈刪測試、放寬 tolerance、重跑到綠。
-3. **Loop 協定**：開場先跑開場腳本（`npm run loop:start` 或等價，結束碼 0＝有工作且已建 lock、3＝停止條件、4＝STOP 檔或另一輪進行中），讀 STATUS、PLAN、NEEDS-USER；有 RESOLVED 的先套用再開工。OPEN 不擋開工；BLOCKED 跳過；`前置` 未全 DONE 跳過；工作樹有停止項半成品而該項還 OPEN 時不續做。只做 PLAN 最上面一個可做的 TODO；每個長步驟前 `touch .loop.lock`；中途發現 STOP 只回報。結尾跑 gates、reviewer 子代理看 diff、commit、寫切片記錄 `docs/progress/log/<ID>.md`、更新 STATUS 與驗收狀態、RESOLVED 改 APPLIED、`rm -f .loop.lock`。
+3. **Loop 協定**：開場先跑開場腳本（`npm run loop:start` 或等價，結束碼 0＝有工作且已建 lock、3＝停止條件、4＝STOP 檔或另一輪進行中），讀 STATUS、PLAN、NEEDS-USER；有 RESOLVED 的先套用再開工。OPEN 不擋開工；BLOCKED 跳過；`前置` 未全 DONE 跳過；工作樹有停止項半成品而該項還 OPEN 時不續做。只做 PLAN 最上面一個可做的 TODO；每個長步驟前 `touch .loop.lock`；中途發現 STOP 只回報。結尾：跑 gates；寫切片記錄草稿 `docs/progress/log/<ID>.md`（含 `## 提案`）、PLAN／NEEDS-USER 修改與驗收狀態變更；reviewer 子代理看實際 diff（程式碼與文件一起，**只審一次**）；commit；記錄補 hash、更新 STATUS、RESOLVED 改 APPLIED，docs commit（機械內容由文件檢查腳本把關，不再審）；`rm -f .loop.lock`。
 4. **定期完整檢查**：距上次完整 CI 超過 24 小時或已完成 5 個切片時，該輪只跑完整 CI。
 5. **停止條件與停止記錄**：STOP 檔；同一切片連續兩輪 gates 不過；需要人決定；未提交檔與停止項清單不一致；起點核對不符；PLAN 無可做 TODO。停止時只提交 NEEDS-USER 與 STATUS 的停止記錄，`git status --porcelain` 原樣寫進該項。
 6. **單一 writer**：同一時間只有一個代理寫 working tree；子代理只調查與審查；顧問與主 session 寫入前建 STOP、寫完移除。
 7. **PLAN 規則**：順序由使用者決定；代理可拆分正在做的項目（範圍不變、留原位置）、標 DONE；**新項目只能提案**（寫進切片記錄 `## 提案`、等你清單加 `[核准]` 行，使用者核准才進 PLAN；開場選「不要核准」的 repo 改寫成「代理可把新項目插在最後一項之前，不需使用者核准」）；每項含 ID、目標、驗收條件與驗證指令、狀態，驗收條件附 `- 達成判準：…；沒達到：…` 與 `- 最可能錯在哪：…`（寫不出「沒達到」的標 `記錄用`，不當驗收），可選 `- 前置：<IDs>`、`- 獨占：是`；200 行內。
 8. **NEEDS-USER 格式與本 repo 補充**：每項 `### ID 標題 — OPEN|RESOLVED|APPLIED — TECH|AUTH`，含背景、選項（每個選項附達成判準／沒達到與最可能錯在哪）、建議、擋住的 PLAN 項目、使用者決定、套用方式。一句：「決策政策見 claudeloop 的 `advise.md`；本 repo 額外必須問使用者的動作：…」。gate 或測試失敗涉及環境（負載、別的程序、螢幕鎖定、磁碟、網路）時，先把證據寫進 NEEDS-USER 討論，不自行新增優化或量測項目。
-9. **ADR 規則**、10. **腳本規則**（`set -eu`、逾時終止整個程序群組、每輪結尾不留背景程序；驗證器要核對模型、強度等設定時從 `.claude/settings.json` 的 `env` 讀，不寫死常數；harness 的測試不要每個案例複製整份 repo）、11. **Git 規則**（小 commit、Conventional Commits、不 push）、12. **環境備註**。
+9. **ADR 規則**、10. **腳本規則**（`set -eu`、逾時終止整個程序群組、每輪結尾不留背景程序；文件檢查腳本守記錄 commit 的機械規則：驗收改 PASS 要附存在的證據路徑、PLAN 只刪 DONE 項、RESOLVED 改 APPLIED 時決定已抄進記錄；驗證器要核對模型、強度等設定時從 `.claude/settings.json` 的 `env` 讀，不寫死常數；harness 的測試不要每個案例複製整份 repo）、11. **Git 規則**（小 commit、Conventional Commits、不 push）、12. **環境備註**。
 13. **執行方式**：「用 `/claudeloop run` 驅動：主 session 每輪用 `start_session` 開一個工作者 session；看門狗用 claudeloop 的 `loop.sh watch`；`CLOOP_STALL`、`CLOOP_TOKENS`、`CLOOP_CTX_MAX` 在 `.claude/settings.json` 的 `env`；主 session 狀態在 `.claudeloop/state.json`；版本標記在 `.claude/claudeloop.json`。」
 
-其他檔案與 autoloop 相同：`docs/progress/PLAN.md`、`STATUS.md`（含起點核對值、`## 等你（不擋 loop）` 與 `## 擱置提案`）、`NEEDS-USER.md`、`log/`、`ACCEPTANCE.json`、`docs/CODEMAP.md`、`docs/adr/`、`.claude/agents/`（explorer、doc-writer＝主 session 的模型與強度；reviewer＝工作者模型、強度高一級，已是最高就同級，審 diff 並核對提議的兩行判準；decider＝顧問的模型與強度；模型與強度寫在 frontmatter 的 `model`／`effort`，`check` 的 `agents=` 拿它們和 `env` 比對；唯讀子代理用白名單腳本限制 Bash）。PLAN 第一項放「驗收稽核」。
+其他檔案與 autoloop 相同：`docs/progress/PLAN.md`、`STATUS.md`（含起點核對值、`## 等你（不擋 loop）` 與 `## 擱置提案`）、`NEEDS-USER.md`、`log/`、`ACCEPTANCE.json`、`docs/CODEMAP.md`、`docs/adr/`、`.claude/agents/`（explorer＝工作者的模型與強度：讀程式碼用寫程式碼的模型；doc-writer＝主 session 的：機械工作；reviewer＝顧問的：和 writer 不同模型才沒有相關盲點，審 diff 並核對提議的兩行判準；decider＝顧問的；沒有加減一級。模型與強度寫在 frontmatter 的 `model`／`effort`，`check` 的 `agents=` 拿它們和 `env` 比對；唯讀子代理用白名單腳本限制 Bash）。PLAN 第一項放「驗收稽核」。
 
 ### 瘦身指令檔（已有 harness）
 
-只動使用者同意的段落，一次 `docs:` commit：NEEDS-USER 協定裡的 TECH／AUTH 細則與 Supervisor 規則整節 → 換成第 8 章節那一句指向 `advise.md` 的話加本 repo 額外動作；補「不得留下背景程序」；補或改第 13 章節「執行方式」；PLAN 規則補 `前置`／`獨占` 欄位；相容性缺口裡同意的修改；從 autoloop 遷移的段落替換；同意「對齊 agents 檔」時只改 `.claude/agents/*.md` frontmatter 的 `model`／`effort`，改完 `check` 的 `agents=` 要是 `ok`。其餘不動。改完跑 repo 的文件檢查（若有）。
+只動使用者同意的段落，一次 `docs:` commit：NEEDS-USER 協定裡的 TECH／AUTH 細則與 Supervisor 規則整節 → 換成第 8 章節那一句指向 `advise.md` 的話加本 repo 額外動作；補「不得留下背景程序」；補或改第 13 章節「執行方式」；PLAN 規則補 `前置`／`獨占` 欄位；相容性缺口裡同意的修改；從 autoloop 遷移的段落替換；同意「對齊 agents 檔」時只改 `.claude/agents/*.md` frontmatter 的 `model`／`effort`，同意「建立子代理檔」時照「建立 harness」的規格建四個檔，改完以選定的六個值行內帶入跑 `check`，`agents=` 要是 `ok`；結尾審查兩次的指令檔 → 需同意：改成一次（文件草稿寫好後、commit 前），記錄 commit 交文件檢查腳本。其餘不動。改完跑 repo 的文件檢查（若有）。
 
 ### 寫設定
 
@@ -68,7 +68,7 @@ init 先做**開場**（平台、自我檢查、選模型），再分三段：**
 2. `.claude/settings.json`：`permissions.allow` 加 `"Bash(<$A 的文字路徑>/loop.sh *)"`（例如 `Bash(~/.claude/skills/claudeloop/assets/loop.sh *)`）；新 repo 另加 deny `git push`。已有內容就合併。
 3. `.gitignore` 確保有 `STOP`、`.loop.lock`、`.claudeloop/`（沿用檔內寫法）。
 4. `env`：六個模型／強度（沿用就不動），加上同意的 `CLOOP_STALL`、`CLOOP_TOKENS`、`CLOOP_CTX_MAX`、`CLOOP_SWEEP_PATTERN`、`CLOOP_PRODUCT_IDS`、`CLOOP_PROPOSAL_TTL`。
-5. 試跑 `bash <$A 的文字路徑>/loop.sh check`，確認允許規則讓它不必核准；不要試跑 `sweep`。
+5. 試跑 `bash <$A 的文字路徑>/loop.sh check`，確認允許規則讓它不必核准；不要試跑 `sweep`。`agents=` 要用選定的六個值行內帶入再看一次（session 的 `env` 還是舊的）。
 6. commit（`chore: claudeloop <版本>` 或與 harness 一起），只 add 明確路徑。不 push。
 
 ## 收尾

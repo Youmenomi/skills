@@ -186,14 +186,13 @@ check)
         print join " ", map { "$_:$h{$_}" } sort keys %h;
       } }' 2>/dev/null || echo "?")
   # agents=ok|none|<name>:<field>=<actual>≠<expected> …: .claude/agents/*.md frontmatter model/effort
-  # against init's policy (reviewer = implement model, effort one step up, max stays max; decider =
-  # advise; explorer, doc-writer = main). Reported only; the main session reminds, init realigns.
+  # against init's policy: each subagent equals one of the three roles exactly — reviewer, decider =
+  # advisor; explorer = worker; doc-writer = main session. Reported only; run reminds once, init realigns.
   AG=none
   if ls "$ROOT"/.claude/agents/*.md >/dev/null 2>&1; then
     AG=$(perl -CSD -Mutf8 -e '
-      sub up { my @l = qw(low medium high xhigh max); my $e = shift // ""; for my $i (0 .. $#l) { return $l[$i + 1] // $l[$i] if $l[$i] eq $e } $e }
-      my %exp = (reviewer => [$ENV{CLOOP_MODEL_IMPLEMENT}, up($ENV{CLOOP_EFFORT_IMPLEMENT})], decider => [$ENV{CLOOP_MODEL_ADVISE}, $ENV{CLOOP_EFFORT_ADVISE}],
-                 explorer => [$ENV{CLOOP_MODEL_MAIN}, $ENV{CLOOP_EFFORT_MAIN}], "doc-writer" => [$ENV{CLOOP_MODEL_MAIN}, $ENV{CLOOP_EFFORT_MAIN}]);
+      my %exp = (reviewer => [$ENV{CLOOP_MODEL_ADVISE}, $ENV{CLOOP_EFFORT_ADVISE}], decider => [$ENV{CLOOP_MODEL_ADVISE}, $ENV{CLOOP_EFFORT_ADVISE}],
+                 explorer => [$ENV{CLOOP_MODEL_IMPLEMENT}, $ENV{CLOOP_EFFORT_IMPLEMENT}], "doc-writer" => [$ENV{CLOOP_MODEL_MAIN}, $ENV{CLOOP_EFFORT_MAIN}]);
       my @bad;
       for my $f (@ARGV) {
         (my $n = $f) =~ s{.*/}{}; $n =~ s/\.md$//; my $e = $exp{$n} or next; my ($em, $ee) = @$e;
