@@ -33,7 +33,7 @@ description: 自動開發 loop 的桌面 app 版（autoloop 的後繼，試作�
 
 這個 skill 不指定模型。init 開場讀平台官方的模型與強度說明，依下面的工作內容列選項讓使用者選。三個長期角色記在 repo `.claude/settings.json` 的 `env`：`CLOOP_MODEL_IMPLEMENT`／`CLOOP_EFFORT_IMPLEMENT`、`CLOOP_MODEL_ADVISE`／`CLOOP_EFFORT_ADVISE`、`CLOOP_MODEL_MAIN`／`CLOOP_EFFORT_MAIN`。
 
-- **主 session**（run）：掛好幾天。每輪只跑 `loop.sh check`、開一個 session、等、讀一行、改標題、發通知；問使用者時只轉述顧問的簡報。不寫程式、不做取捨。**硬限制**：`start_session` 開出來的 session 模型與強度不能高於主 session（高的會被降到主 session 的），所以主 session 的模型與強度必須**不低於**工作者與顧問；它每輪只花幾千 token，用最強的不貴。
+- **主 session**（run）：掛好幾天。每輪只跑 `loop.sh check`、開一個 session、等、讀一行、改標題、發通知；問使用者時只轉述顧問的簡報。不寫程式、不做取捨。**硬限制**：`start_session` 開出來的 session 模型與強度不能高於主 session（高的會被降到主 session 的），所以主 session 的模型與強度必須**不低於**工作者與顧問；它每輪只花幾千 token，用最強的不貴。這個上限只管 session，不管 session 裡用 Agent 開的子代理（實測：haiku/low 的 session 開得出 opus/high 的子代理），所以 reviewer、decider 用顧問的設定不受工作者的模型影響。
 - **工作者**（implement）：最重的工程工作，無人監督做完一個切片：讀規格、改多檔、跑 gate、除錯到過、請子代理審查、寫記錄、commit。做不到要正確停下並留停止記錄。需要頂尖的程式與除錯能力、嚴守協定。
 - **顧問**（advise）：最難的推理。只在有 OPEN 項目時跑：讀背景與證據，分 TECH（自己決定）或 AUTH（留給使用者），算出擋住哪些項目，寫一份給人看的簡報（發生什麼、為什麼要你決定、各選項後果、建議）。不寫程式。錯判的代價是越權或讓 loop 白停。
 - **init session**：一次性，讀規則與進度文件、改指令檔、寫設定。需要長文閱讀與嚴謹比對。

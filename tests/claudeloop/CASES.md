@@ -17,6 +17,7 @@ claudeloop 的工作者是桌面 app 的 session，沒辦法像 autoloop 那樣�
 | 9 | `get_usage self`：方案額度百分比 + 自己的上下文百分比 | 通過 |
 | 10 | `get_session <工作者 app id>`、`list_sessions {linked:true}`：有 model、effort、permissionMode、parentSessionId，**沒有** CLI id | 通過（所以 join key 是標題） |
 | 11 | app 的每個 session 都有自己的程序群組；Bash 工具的指令又在另一個群組 | 通過（`ps -o pgid`） |
+| 12 | `start_session` 的模型上限管不管 session 裡的 Agent 子代理：haiku/low 的 session 用 Agent 開 opus/high 子代理 | 不管（2026-10-16）：子代理 transcript 的 `message.model` 是 claude-opus-5-5，子代理殼層 `CLAUDE_EFFORT=high`，母 session 是 low。所以 reviewer＝顧問的設定在工作者裡開得出來 |
 
 ## 未驗（下次在真的 repo 跑 `/claudeloop run` 時逐項勾）
 
