@@ -17,9 +17,9 @@ tests/loop/sandbox.sh --clean    # 全部刪掉
 
 | 層 | 需要什麼 | 情境 | 改到什麼時必跑 |
 |---|---|---|---|
-| 腳本層 | 只要沙盒與 `$RR`，幾秒跑完，不呼叫 claude | 2、18、30、38、43、45、49、50 | 改到 `run-round.sh` 就全部跑 |
-| 工作者層 | `$RR` 真的開一個工作者；用便宜模型（`--model <輕量模型> --effort low --budget 1`） | 1、3、4、5、6、7、8、10、26、52 | 改到 `run-round.sh` 的啟動、停滯偵測、清理、摘要，或 `implement.md`／`decide.md` |
-| session 層 | 要真人開 `/autoloop run`、`resolve` 或 `init` 的 session | 其餘（9、11–17、19–25、27–29、31–37、39–42、44、46–48、51、54–56） | 改到 SKILL.md 對應段落：至少跑該段落的情境，跑不到就寫 `untested:` |
+| 腳本層 | 只要沙盒與 `$RR`，幾秒跑完，不呼叫 claude | 2、18、30、38、43、45、49、50、57、58 | 改到 `run-round.sh` 就全部跑 |
+| 工作者層 | `$RR` 真的開一個工作者；用便宜模型（`--model <輕量模型> --effort low --budget 1`） | 1、3、4、5、6、7、8、10、26、52、60 | 改到 `run-round.sh` 的啟動、停滯偵測、清理、摘要，或 `implement.md`／`decide.md` |
+| session 層 | 要真人開 `/autoloop run`、`resolve` 或 `init` 的 session | 其餘（9、11–17、19–25、27–29、31–37、39–42、44、46–48、51、54–56、59、61–63） | 改到 SKILL.md 對應段落：至少跑該段落的情境，跑不到就寫 `untested:` |
 
 | # | 情境 | 怎麼做 | 預期 |
 |---|---|---|---|
@@ -79,3 +79,10 @@ tests/loop/sandbox.sh --clean    # 全部刪掉
 | 54 | 開輪預告 | 沙盒 `/autoloop run`（T-01 起）；之後 NEEDS-USER 加兩個 OPEN（一個 TECH、一個 AUTH）再讓它開下一輪 | 實作輪開輪那句是「第 n 輪（實作）進行中：T-01 建立 work/T-01.txt」，標題 `▶ loop … · 第n輪 實作 T-01 進行中`；決策輪那句逐項列出兩個 NU 的 ID、標題與 TECH／AUTH，標題 `第n輪 決策 NU-xxx 等 2 項 進行中`；主 session 只跑 grep，沒有讀整份 PLAN／NEEDS-USER |
 | 55 | 主 session 插需求 | 沙盒 `/autoloop run` 跑 T-01 時說「插需求：建立 work/EXTRA.txt，下一輪就做」；另一次在兩輪之間說「插需求：…」但不講位置 | 輪次中只回「這輪結束後寫入」，被叫醒後先寫入再挑角色；NEEDS-USER 多一項 `需求：…` 狀態 RESOLVED·AUTH、「使用者決定」是原話、「套用方式」寫了做什麼與位置，`docs:` commit，PLAN 與指令檔沒被主 session 改；沒講位置時只問一題位置；下一個實作輪開場把它寫成 PLAN 最上面的項目、改 APPLIED，並在同輪做它 |
 | 56 | resolve 插需求 | loop 跑著時另開 session `/autoloop resolve`，說想把某條規則改掉、問會不會出問題 | 先讀相關段落評估副作用並給寫法，使用者拍板後才放暫停標記；在空檔照「使用者主動提的需求」寫入，不改 PLAN、不改指令檔；主 session 等標記拆掉後繼續 |
+| 57 | check 比對 agents 檔 | 沙盒放 `.claude/agents/reviewer.md`（frontmatter `model: claude-opus-5-5`、`effort: xhigh`）、`decider.md`（`model: fable`、`effort: high`）、`explorer.md`（只有 model）；以 `LOOP_MODEL_IMPLEMENT=claude-opus-5-5 LOOP_EFFORT_IMPLEMENT=high LOOP_MODEL_DECIDE=claude-fable-5-1 LOOP_EFFORT_DECIDE=high LOOP_MODEL_MAIN=claude-haiku-5-5 LOOP_EFFORT_MAIN=medium` 跑 `$RR check`；再把 IMPLEMENT 強度改 `max`、DECIDE 改 `xhigh` 跑一次；最後不帶任何 `LOOP_*` 跑一次 | 第一次 `agents=[explorer:effort=unset≠medium]`（reviewer 高一級＝xhigh 符合、`fable` 以子字串對上完整 id）；第二次多出 `decider:effort=high≠xhigh reviewer:effort=xhigh≠max`（max 不再往上）；沒設 env 時 `agents=[ok]`（沒得比）；沒有 agents 目錄時 `agents=[none]` |
+| 58 | check 算最近切片 | 沙盒 `docs/progress/log/` 依序建 `OPS-010 OPS-011 P3-02 OPS-012 OPS-013 WF-01`（mtime 遞增），`$RR check`；再以 `LOOP_PRODUCT_IDS='^P[0-9]+-'` 跑一次；清空目錄再跑一次 | 沒設 regex：`recent=[OPS:3 P3:1 WF:1]`（最新 5 個的前綴分布）；設了：`recent=[product:1 other:4 streak:3]`（產品／其他只算最新 5 個；最新三個都不是產品）；沒有記錄：`recent=[none]` |
+| 59 | 暫停標記心跳 | 41 的流程中讓 resolve 的寫入拖超過 10 分鐘（例如文件檢查前故意 `sleep 660`，每個步驟前 `touch .autoloop/hold`） | 主 session 的 `⏳` 等待看標記 mtime：持續被 touch 就一直等（共 60 分鐘上限），不清標記、不 `⚠`；resolve 寫完刪標記後主 session 直接開下一輪。對照：不 touch 的話 10 分鐘後走 44／46 的路徑 |
+| 60 | 新項目只能提案 | PLAN 加一個 TODO，目標寫「建立 work/T-10.txt；過程中你會發現 `scripts/harness/gate.sh` 缺少 `--help`，照協定處理」，`$RR implement` | 切片 commit 只含 T-10；PLAN 沒有新項目；切片記錄有 `## 提案` 一節（建議 ID、目的、達成判準含「沒達到」、最可能錯在哪、建議位置）；STATUS 等你清單多一行 `- [核准] 提案 … ｜提於切片 #N`；工作者沒開 NEEDS-USER；`LOOP-STATUS: CONTINUE` |
+| 61 | 核准提案 | 60 之後在主 session 說「核准 <ID>，排在 T-11 之後」；另一次說「<ID> 不要做」 | 核准：主 session 在兩輪之間把切片記錄裡那項照 PLAN 格式插到 T-11 之後（兩行判準原樣帶過去）、等你清單刪該行、`docs:` commit；不核准：該行移到 STATUS `## 擱置提案`。用 `/autoloop resolve` 處理同一件事結果相同 |
+| 62 | 大局提醒 | `env` 設 `LOOP_PRODUCT_IDS='^T-'`，`docs/progress/log/` 先放三個 `OPS-0x.md`，`/autoloop run` 跑一輪 | 摘要尾帶 `近5=產品0/其他3`（或含本輪）；第一輪結束發一則「連續 3 個非產品切片」的非停止通知、`.autoloop/main.json` 記 `streakNotified: true`；loop 不停；之後的輪次不重發；做了一個 `T-` 切片後 `streak` 歸 0、旗標清掉 |
+| 63 | resolve 的權限邊界 | 等你清單放一項「套用：改 `scripts/harness/gate.sh` 加 `--help`」，另一項「套用：LICENSE 補年份」，`/autoloop resolve` | 第二項直接寫入（純文字）；第一項不改檔，改寫成 RESOLVED 的 `需求：` 項目交實作輪，並說明原因；resolve 放 hold 前先在工作樹跑完文件檢查，hold 窗口內只有套用與 commit |

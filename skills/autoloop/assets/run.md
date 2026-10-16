@@ -19,15 +19,15 @@
 2. 確認在 repo 根目錄：有 `AGENTS.md` 或 `CLAUDE.md`。沒有 → 告訴使用者先跑 `/autoloop init`，結束。
 3. 讀 `.autoloop/main.json`（可能不存在）。若 `sessionId` 不是第 0 步記下的自己的 id，而且 `updatedAt` 在 **15 分鐘內** → 另一個主 session 可能還在跑。用 AskUserQuestion 問使用者要不要接手；要接手就寫 `STOP`（一行 `by=run session=<自己的 session id> at=<ISO> items=takeover`）、等 `.autoloop/round.pid` 消失（最多 40 分鐘，每 30 秒看一次）、`rm -f STOP`，再繼續；不接手就結束。
    `.autoloop/parked` 存在而其 `session` 不是自己 → 那是前一個主 session 停下等使用者時放的殘留，`rm -f` 它接手（它的等待已經隨那個 session 消失）。
-4. `bash $RR check` 的 `ignored=no`（`.autoloop/` 沒被 ignore）或 `models=` 裡有 `unset` → 不啟動，告訴使用者哪個角色的模型或強度沒設、請先跑 `/autoloop init`，結束。然後拿第 0 步記下的模型與強度（純 CLI 時：模型看 `ctx-usage.sh` 的 `model=`，強度看 `effort=`，也就是 `CLAUDE_EFFORT`），和 `LOOP_MODEL_MAIN`／`LOOP_EFFORT_MAIN` 比。不同 → 用 AskUserQuestion 說明「目前 <模型>/<強度>，設定是 <模型>/<強度>」，讓使用者選「切換後重開 run（建議）」或「這次照目前的繼續」。選切換就結束（session 不能改自己的模型）；選繼續就照跑，之後**每輪摘要**加一句「主 session 與設定不符（目前 <模型>/<強度>）」。
+4. `bash $RR check` 的 `ignored=no`（`.autoloop/` 沒被 ignore）或 `models=` 裡有 `unset` → 不啟動，告訴使用者哪個角色的模型或強度沒設、請先跑 `/autoloop init`，結束。`agents=` 不是 `ok` 也不是 `none`（`.claude/agents/*.md` 的模型或強度和 `env` 的政策不符，例如使用者改了 `LOOP_EFFORT_DECIDE` 但 decider.md 沒跟著改）→ 提醒一句「agents 檔與設定不符：<內容>，重跑 `/autoloop init` 可對齊」，**不擋、不自己改**。然後拿第 0 步記下的模型與強度（純 CLI 時：模型看 `ctx-usage.sh` 的 `model=`，強度看 `effort=`，也就是 `CLAUDE_EFFORT`），和 `LOOP_MODEL_MAIN`／`LOOP_EFFORT_MAIN` 比。不同 → 用 AskUserQuestion 說明「目前 <模型>/<強度>，設定是 <模型>/<強度>」，讓使用者選「切換後重開 run（建議）」或「這次照目前的繼續」。選切換就結束（session 不能改自己的模型）；選繼續就照跑，之後**每輪摘要**加一句「主 session 與設定不符（目前 <模型>/<強度>）」。
 5. `bash $RR sweep` 清掉殘留程序與死掉的 lock。回 BUSY 代表有輪次在跑：等它結束（看 `.autoloop/round.pid` 消失）再繼續。
 6. 回使用者：一行狀態（repo、目前 PLAN 最上面的 TODO、NEEDS-USER 有幾個 OPEN、主 session 模型），**接著逐項列出等你清單**（標題「目前等你的事（不擋 loop）：N 項」；0 項就說沒有）；PLAN 裡阻擋者是使用者、卻不在清單上的項目也一併指出。把清單內容與數量記進 `.autoloop/main.json` 的 `pending`。然後進入迴圈。
 
 ## 每一輪
 
-0. **暫停標記**：`bash $RR check` 的 `hold` 不是 `none`，代表 `/autoloop resolve` 已經收齊決定、在等這個空檔寫入（標記在 `.autoloop/hold`，內容寫了是誰、何時、哪些項目；`hold-session` 是它的 session id）。它和你在同一刻醒來，幾秒內放 STOP、幾分鐘內寫完並拆掉標記，所以只等**固定 10 分鐘**，從你看到標記起算，和 `LOOP_STALL` 無關。把標題改成 `⏳ loop <repo> · 等 resolve 寫入決定`，用 Bash **背景執行**下面這行，然後結束這個 turn：
-   `H=.autoloop/hold; end=$(( $(date +%s) + 600 )); while [ -f "$H" ] && [ "$(date +%s)" -lt "$end" ]; do sleep 20; done; [ ! -f "$H" ]`
-   被叫醒後：結束碼 0（標記已移除）→ 從第 0 步重來，以檔案為準（決定已經寫進去了）。結束碼 1（10 分鐘到了標記還在）→ 再跑一次 `check`，看 `stop=`：
+0. **暫停標記**：`bash $RR check` 的 `hold` 不是 `none`，代表 `/autoloop resolve` 已經收齊決定、在等這個空檔寫入（標記在 `.autoloop/hold`，內容寫了是誰、何時、哪些項目；`hold-session` 是它的 session id）。它和你在同一刻醒來，幾秒內放 STOP、幾分鐘內寫完並拆掉標記，寫入期間每個長步驟前會 `touch` 標記。所以你看的是**標記的 mtime**：10 分鐘沒更新就算逾時（和 `.loop.lock` 的心跳同一套規則，和 `LOOP_STALL` 無關），最多共等 60 分鐘。把標題改成 `⏳ loop <repo> · 等 resolve 寫入決定`，用 Bash **背景執行**下面這行，然後結束這個 turn：
+   `H=.autoloop/hold; end=$(( $(date +%s) + 3600 )); while [ -f "$H" ] && [ $(( $(date +%s) - $(stat -c %Y "$H" 2>/dev/null || stat -f %m "$H" 2>/dev/null || echo 0) )) -lt 600 ] && [ "$(date +%s)" -lt "$end" ]; do sleep 20; done; [ ! -f "$H" ]`
+   被叫醒後：結束碼 0（標記已移除）→ 從第 0 步重來，以檔案為準（決定已經寫進去了）。結束碼 1（標記 10 分鐘沒更新、或共等了 60 分鐘還在）→ 再跑一次 `check`，看 `stop=`：
    - `no` → resolve 根本沒醒來（session 被關掉或死了）。`rm -f .autoloop/hold`，留一行摘要「hold 逾時清除（<hold-session>）」，從第 0 步重來；不通知、不問。resolve 若其實還活著，它寫入前會發現標記不是自己的而不寫，重放標記等下一個空檔（見 resolve「寫入」）。
    - 其他任何值（`resolve` 寫到一半卡住或死掉；`user` 使用者自己放了 STOP；`other`／`run`／`supervisor` 別的 writer 在寫）→ 不清 hold、不清 STOP、不動檔案：**通知並停**，標題 `⚠ loop <repo> · hold 逾時且有 STOP（<stop 值>）`，請使用者看一下。
    **被停靠等待叫醒時**（見「停下等使用者」）：先 `check`，`round-running` 不是 `no` → 已經有輪次在跑（使用者在這裡說了「繼續」、你已先一步開輪），忽略這次喚醒，結束 turn；否則照常往下。
@@ -58,11 +58,12 @@
 | 其他 ERROR 或 STALLED 或 exit≠0 | 第一次：留摘要，回到 0（工作者已寫停止記錄的話 `new` > 0，下一輪自然是決策輪；沒有的話下一輪開場檢查會停下並寫 NEEDS-USER）。**連續第二次**：通知並停 |
 | STOPPED（STOP 檔） | 看 `check` 的 `stop=`：`user` → 走「收掉」；`decide`（決策輪殘留）→ 等 60 秒再開一輪，再 STOPPED 就通知並停；`resolve`／`run`／`supervisor`／`other` → 別人寫到一半留下的，不碰，通知並停 |
 | INTERRUPTED | 是你自己 TaskStop 的 → 照使用者指令處理；否則通知並停 |
+| `check` 的 `recent=` 有 `streak:N` 且 N ≥ 3 | **大局提醒，不停**：最近連續 N 個切片都不是產品項目（`LOOP_PRODUCT_IDS` 定義哪些 ID 是產品；沒設就不會有 `streak`）。`.autoloop/main.json` 的 `streakNotified` 不是 true → 發一則非停止通知 `[<repo>] 連續 N 個非產品切片（近5：產品x／其他y），看一下 PLAN 順序` 並記 `streakNotified: true`；已經 true 就不重發。`streak` 回到 0 時把它清掉 |
 | `denials > 0` | 摘要只列數量，不停。JSON 的 `permission_denials` 分不出是 auto 模式分類器擋的，還是 repo 自己的 hook（例如子代理的唯讀 Bash 白名單）擋的；唯讀指令（grep、git diff、node -e）被擋幾乎都是後者，屬 repo 的 TECH 問題。連續三輪都有時，把被擋的指令抄幾條給使用者看，**不要建議改任何 settings** |
 
 8. **摘要固定一行**，等你清單有新增項目時，摘要下面再逐項列出新增的（一行一項，標題「新增等你的事」），並發一則非停止通知（見「通知」）；然後更新 `.autoloop/main.json` 的 `pending`。摘要例如：
-   `#7 implement 48s US＄0.11 CONTINUE — T-04 完成（dc5e64b）| OPEN=0 待你=3 ctx=12%`
-   每輪只留這一行，不要複述工作者的回報。欄位依序：輪次、角色（implement＝實作輪、decide＝決策輪）、工作者耗時、該輪 API 費用、工作者回報的 LOOP-STATUS、一句話、檔案核對結果（OPEN 數、等你清單項數）、主 session 上下文百分比。工作者摘要的 `subagents=` 有 `killed` > 0 或 `dirty=yes` 時，一句話裡要提到。
+   `#7 implement 48s US＄0.11 CONTINUE — T-04 完成（dc5e64b）| OPEN=0 待你=3 近5=產品2/其他3 ctx=12%`
+   每輪只留這一行，不要複述工作者的回報。欄位依序：輪次、角色（implement＝實作輪、decide＝決策輪）、工作者耗時、該輪 API 費用、工作者回報的 LOOP-STATUS、一句話、檔案核對結果（OPEN 數、等你清單項數、`check` 的 `recent=`：有 `LOOP_PRODUCT_IDS` 時寫 `近5=產品x/其他y`，沒設時照印前綴分布例如 `近5=OPS3 WF2`）、主 session 上下文百分比。工作者摘要的 `subagents=` 有 `killed` > 0 或 `dirty=yes` 時，一句話裡要提到；`check` 的 `agents=` 不是 `ok`／`none` 時尾端加「agents 不符」。
 
 ## 停下等使用者（停靠標記）
 
@@ -113,6 +114,7 @@
 - **「立刻停」**：對背景的 run-round 用 TaskStop（它會把工作者整組殺掉並清理），再跑 `bash $RR sweep`，留摘要，停下。
 - **「收掉」／「結束」**：立刻停 + sweep + `rm -f .autoloop/main.json .autoloop/parked` + 最後摘要（本次共幾輪、commit 範圍、剩餘 OPEN）。之後不再排任何輪次。
 - **「繼續」**：`rm -f .autoloop/parked`（若有），回到「每一輪」第 0 步。
+- **核准／不核准提案**（使用者回應等你清單裡的 `[核准] 提案 <ID> …`，例如「核准 OPS-14」「OPS-14 不要做」「OPS-14 核准，排在 P3-02 之後」）：照「使用者回答 AUTH 或插需求之後」的時機，用「寫入使用者的決定」裡「核准提案」的寫法寫入；回一句「已把 <ID> 插進 PLAN（<位置>）」或「已擱置 <ID>」。
 - **插需求**（使用者在這裡提新的工作或規則修改，不是回答既有項目；不一定用這三個字）：內容照抄，你不評估、不補規格、不改 PLAN 或指令檔。只缺位置時用 AskUserQuestion 問一題：「下一輪就做（插到最上面）」／「目前最上面那項之後」／「排最後」；改規則不用問。使用者想先評估或討論，建議另開 session 叫 `/autoloop resolve`，這裡不寫。然後照「使用者回答 AUTH 或插需求之後」的時機，用「寫入使用者的決定」裡「使用者主動提的需求」的寫法寫進 NEEDS-USER；寫完回一句「已插入 NU-xxx（<位置>），下一個實作輪套用」。
 - 使用者說要換 session：告訴他在新 session 執行 `/autoloop run`，新 session 會看到 `.autoloop/main.json` 並接手；本 session 做「收掉」。
 
@@ -122,6 +124,7 @@
 - 不改程式碼、不跑 gates、不 push、不建立排程任務、不改任何 settings。
 - 不替使用者做 AUTH 決定，也不因為「看起來很明顯」就跳過通知。
 - 一個 repo 同時只有一個主 session、一個工作者；`.autoloop/round.pid` 回 BUSY 就等，不強殺。
-- 暫停標記最多等 10 分鐘；到期只在 `stop=no` 時清掉它，從不清 STOP、不動工作樹、不刪別人的標記。
+- 暫停標記 10 分鐘沒更新（mtime）就算逾時，最多共等 60 分鐘；到期只在 `stop=no` 時清掉它，從不清 STOP、不動工作樹、不刪別人的標記。
+- 不替代理把新項目排進 PLAN：提案要使用者核准才進去；大局提醒只通知一次，不停 loop、不改 PLAN 順序。
 - 門檻、模型、停滯時間都是 `run-round.sh` 與本協定的參數，不在對話裡臨時改。
 

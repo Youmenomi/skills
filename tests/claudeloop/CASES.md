@@ -39,3 +39,10 @@ claudeloop 的工作者是桌面 app 的 session，沒辦法像 autoloop 那樣�
 | 34 | 「立刻停」：stop_session + TaskStop 看門狗 + sweep，半成品留給下一輪開場 | |
 | 35 | PushNotification 在使用者不在時真的推到手機 | 關掉 app 視窗等停下 |
 | 36 | 從 autoloop 的 repo 遷移：init 的「從 autoloop 遷移」路徑，`.autoloop/` 與 `.claude/autoloop.json` 不動 | 在 slots-daggers 或 cloudtick 跑 init |
+| 37 | 新項目只能提案：工作者把新發現的工作寫進切片記錄 `## 提案` 與等你清單 `[核准]` 行，PLAN 不變 | PLAN 項目的目標裡埋一個「順便會發現」的缺口（同 autoloop 情境 60） |
+| 38 | 核准提案：主 session 說「核准 <ID>」後在輪間插進 PLAN；「不要做」移到 `## 擱置提案` | 37 之後 |
+| 39 | 大局提醒：`CLOOP_PRODUCT_IDS` 設了、連續 3 個非產品切片 → 一則通知、`state.streakNotified`，不停 | 先放三個 `OPS-0x.md` 切片記錄 |
+| 40 | 顧問 session 不先 archive：簡報貼出後附「想追問：到 <顧問標題> 問」，決定寫入後才 archive（`state.advisor`） | 情境 28 一起驗 |
+| 41 | 顧問可證偽核對：選項缺「達成判準／沒達到」或「最可能錯在哪」時顧問補寫，補不出的標記錄用 | NEEDS-USER 放一個驗收條件永遠成立的 OPEN 項目（例如「CPU 峰值 ≤ 核心數」） |
+
+`loop.sh check` 的 `recent=`、`agents=` 兩個欄位已在沙盒以腳本驗過（和 autoloop 情境 57、58 同一組資料，用 `CLOOP_*` 變數）。

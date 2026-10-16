@@ -209,9 +209,46 @@ if [ "$ROLE" = check ]; then  # init's diagnosis: same rules as a real round, no
           print "new:$n{new} waiting:$n{waiting} halt:$n{halt}" }' "$NU" 2>/dev/null || echo "new:? waiting:? halt:?")
   PN=$(perl -CSD -Mutf8 -ne '$f = 1, next if /^##\s+等你/; $f = 0 if /^##\s/; $n++ if $f && /^- \[/; END { print $n + 0 }' "$ST" 2>/dev/null || echo "?")
   D=no; [ -n "$(git -C "$ROOT" status --porcelain 2>/dev/null)" ] && D=yes
+  # recent=[product:N other:N streak:N]: slice records by mtime (ID = file name without .md).
+  # product/other count the newest 5 (ID matches LOOP_PRODUCT_IDS or not); streak = consecutive
+  # non-product slices from the newest, over the newest 20. Without LOOP_PRODUCT_IDS: the ID-prefix
+  # histogram of the newest 5 ("OPS:3 WF:2"). [none] when there are no slice records.
+  LOGD=$ROOT/${LOOP_LOG_DIR:-docs/progress/log}
+  RC=$(ls -t "$LOGD"/*.md 2>/dev/null | head -20 | perl -ne '
+    chomp; s{.*/}{}; s/\.md$//; push @ids, $_;
+    END { print("none"), exit unless @ids;
+      my @w = @ids[0 .. ($#ids < 4 ? $#ids : 4)]; my $re = $ENV{LOOP_PRODUCT_IDS};
+      if (defined $re && length $re) {
+        my $prod = grep { /$re/ } @w; my ($streak, $seen) = (0, 0);
+        for (@ids) { if (/$re/) { $seen = 1 } else { $streak++ unless $seen } }
+        printf "product:%d other:%d streak:%d", $prod, @w - $prod, $streak;
+      } else {
+        my %h; $h{ (/^([^-]+)/)[0] // "?" }++ for @w;
+        print join " ", map { "$_:$h{$_}" } sort keys %h;
+      } }' 2>/dev/null || echo "?")
+  # agents=ok|none|<name>:<field>=<actual>≠<expected> …: .claude/agents/*.md frontmatter model/effort
+  # against the policy init applies (reviewer = implement model, effort one step up, max stays max;
+  # decider = decide; explorer, doc-writer = main). Reported only; the main session reminds, init realigns.
+  AG=none
+  if ls "$ROOT"/.claude/agents/*.md >/dev/null 2>&1; then
+    AG=$(perl -CSD -Mutf8 -e '
+      sub up { my @l = qw(low medium high xhigh max); my $e = shift // ""; for my $i (0 .. $#l) { return $l[$i + 1] // $l[$i] if $l[$i] eq $e } $e }
+      my %exp = (reviewer => [$ENV{LOOP_MODEL_IMPLEMENT}, up($ENV{LOOP_EFFORT_IMPLEMENT})], decider => [$ENV{LOOP_MODEL_DECIDE}, $ENV{LOOP_EFFORT_DECIDE}],
+                 explorer => [$ENV{LOOP_MODEL_MAIN}, $ENV{LOOP_EFFORT_MAIN}], "doc-writer" => [$ENV{LOOP_MODEL_MAIN}, $ENV{LOOP_EFFORT_MAIN}]);
+      my @bad;
+      for my $f (@ARGV) {
+        (my $n = $f) =~ s{.*/}{}; $n =~ s/\.md$//; my $e = $exp{$n} or next; my ($em, $ee) = @$e;
+        next unless defined $em && length $em;   # role not configured in env: nothing to compare
+        open my $fh, "<", $f or next; local $/; my $t = <$fh>; my ($fm) = $t =~ /\A---\r?\n(.*?)\r?\n---/s; $fm //= "";
+        my ($m) = $fm =~ /^model:[ \t]*"?([^"\r\n]+?)"?[ \t]*$/m; my ($ef) = $fm =~ /^effort:[ \t]*"?([^"\r\n]+?)"?[ \t]*$/m;
+        push @bad, "$n:model=" . ($m // "unset") . "≠$em" unless defined $m && (lc $m eq lc $em || index(lc $em, lc $m) >= 0);
+        push @bad, "$n:effort=" . ($ef // "unset") . "≠" . ($ee // "unset") unless defined $ef && lc $ef eq lc($ee // "");
+      }
+      print @bad ? join(" ", @bad) : "ok"' "$ROOT"/.claude/agents/*.md 2>/dev/null || echo "?")
+  fi
   sweep dry
   MK=missing; [ -f "$MARKER" ] && MK="${MV:-none}/$MB"
-  echo "check: version=$VERSION build=$BUILD marker=$MK root=$ROOT perl=$P claude=$C bgtasks=$BGTASKS round-running=$B loop-lock=$L stop=$S hold=$H hold-session=$HS parked=$K ignored=$IGN models=[$M] open=[$O] pending=$PN dirty=$D would-kill=[${KILLED# }]"
+  echo "check: version=$VERSION build=$BUILD marker=$MK root=$ROOT perl=$P claude=$C bgtasks=$BGTASKS round-running=$B loop-lock=$L stop=$S hold=$H hold-session=$HS parked=$K ignored=$IGN models=[$M] agents=[$AG] open=[$O] pending=$PN recent=[$RC] dirty=$D would-kill=[${KILLED# }]"
   exit 0
 fi
 

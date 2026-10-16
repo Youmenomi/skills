@@ -8,7 +8,7 @@
 
 工作者與顧問是你用 `start_session` 開的獨立 session（fresh、同一個資料夾、不建 worktree），看不到這個對話；溝通只靠 repo 檔案、它們最後回覆的 `LOOP-STATUS` 行、以及 `$A/loop.sh`。
 
-參數都在 repo `.claude/settings.json` 的 `env`：`CLOOP_MODEL_*`／`CLOOP_EFFORT_*`（init 選的）、`CLOOP_STALL`（秒，預設 1800）、`CLOOP_TOKENS`（每輪 token 上限，預設 0＝不限）、`CLOOP_CTX_MAX`（主 session 上下文百分比門檻，預設 30）、`CLOOP_SWEEP_PATTERN`、`CLOOP_NEEDS_USER`／`CLOOP_STATUS_FILE`／`CLOOP_PLAN`（路徑不是 `docs/progress/*.md` 時設）。
+參數都在 repo `.claude/settings.json` 的 `env`：`CLOOP_MODEL_*`／`CLOOP_EFFORT_*`（init 選的）、`CLOOP_STALL`（秒，預設 1800）、`CLOOP_TOKENS`（每輪 token 上限，預設 0＝不限）、`CLOOP_CTX_MAX`（主 session 上下文百分比門檻，預設 30）、`CLOOP_SWEEP_PATTERN`、`CLOOP_PRODUCT_IDS`（哪些切片 ID 是產品，大局提醒用）、`CLOOP_PROPOSAL_TTL`（提案擱置門檻，切片數，預設 10）、`CLOOP_NEEDS_USER`／`CLOOP_STATUS_FILE`／`CLOOP_PLAN`／`CLOOP_LOG_DIR`（路徑不是 `docs/progress/…` 時設）。
 
 ## 開場（每次呼叫都做一次）
 
@@ -17,7 +17,7 @@
 0. **載入工具、記下身分**：`ToolSearch` 查 `select:mcp__ccd_session_mgmt__get_session,mcp__ccd_session_mgmt__set_session_title,mcp__ccd_session_mgmt__get_usage,mcp__ccd_session_mgmt__stop_session,mcp__ccd_session_mgmt__archive_session,mcp__ccd_session_mgmt__list_sessions,mcp__ccd_session_mgmt__detach_session,mcp__ccd_sidebar__set_unread,PushNotification`。查不到 → 不是桌面 app，說明本 skill 只支援桌面 app，結束。`get_session`（`"self"`）記下自己的 **app id**（`sessionId`，`local_…`）、模型與強度；`printenv CLAUDE_CODE_SESSION_ID` 記下自己的 **CLI id**（transcript 檔名）。兩個 id 都要記：app 工具用 app id，`loop.sh` 與 STOP 用 CLI id。`set_session_title` 改成 `▶ loop <repo> · 開場檢查中`。
 1. **版本**：讀 `.claude/claudeloop.json` 的 `version`、`build`、`assets`（沒有 → 請先跑 `/claudeloop init`，結束）。`L="<assets>/loop.sh"`（照檔裡的字串，不展開 `~`，之後所有呼叫都用它）。`version`／`build` 和 `cat <assets 展開>/VERSION`／`BUILD` **任一不同** → 不啟動，告訴使用者「repo 是 x/y，skill 是 s/b，請先跑 `/claudeloop init`」，結束。
 2. **repo 根目錄**：有 `AGENTS.md` 或 `CLAUDE.md`，否則請先 init，結束。
-3. **自我檢查**：`bash $L check` 的 `ignored=no` 或 `models=` 有 `unset` → 請先 init，結束。自己的模型與強度和 `CLOOP_MODEL_MAIN`／`CLOOP_EFFORT_MAIN` 不同，或**低於**工作者或顧問的設定（`start_session` 開不出比自己高的）→ AskUserQuestion：「切換後重開 run（建議）」／「這次照目前的繼續（工作者會被降到我的等級）」。選切換就結束。
+3. **自我檢查**：`bash $L check` 的 `ignored=no` 或 `models=` 有 `unset` → 請先 init，結束。`agents=` 不是 `ok`／`none`（`.claude/agents/*.md` 的模型或強度和 `env` 的政策不符）→ 提醒一句「agents 檔與設定不符：<內容>，重跑 `/claudeloop init` 可對齊」，不擋、不自己改。自己的模型與強度和 `CLOOP_MODEL_MAIN`／`CLOOP_EFFORT_MAIN` 不同，或**低於**工作者或顧問的設定（`start_session` 開不出比自己高的）→ AskUserQuestion：「切換後重開 run（建議）」／「這次照目前的繼續（工作者會被降到我的等級）」。選切換就結束。
 4. **接手判斷**：讀 `.claudeloop/state.json`（可能不存在）。
    - `main.app` 不是自己，而且 `list_sessions` 找得到那個 session 且它 `isRunning` 或 `lastActivityAt` 在 15 分鐘內 → AskUserQuestion「接手（它下次醒來會自己停）」／「不接手」。不接手就結束。
    - `handoff.from` 存在 → 你是上一代交棒的下一代：`detach_session`（`"self"`）脫離上一代，之後照常。
@@ -60,16 +60,19 @@
 | ERROR 或 STALLED 或 10／124／125／3，且 `dirty=yes`，且 `new`=0 | 工作者沒交代就結束、工作樹有沒人記錄的半成品：停下等使用者，一句寫明原因 |
 | 其他 ERROR | 第一次：留摘要，回到 1（有寫停止記錄的話 `new` > 0，下一輪是顧問）。**連續第二次**：通知並停 |
 | 上下文 ≥ `CLOOP_CTX_MAX`（`get_usage self` 的 `context.percentUsed`）| 先把待問的問完、待寫的寫完，再走「交棒」 |
+| `check` 的 `recent=` 有 `streak:N` 且 N ≥ 3 | **大局提醒，不停**：最近連續 N 個切片都不是產品項目（`CLOOP_PRODUCT_IDS` 定義哪些 ID 是產品；沒設就沒有 `streak`）。`state.streakNotified` 不是 true → 發一則非停止通知 `[<repo>] 連續 N 個非產品切片（近5：產品x／其他y），看一下 PLAN 順序`，記 `streakNotified: true`；已 true 不重發。`streak` 回到 0 時清掉 |
 
-6. **摘要固定一行**，等你清單有新增項目時下面逐項列新增的（標題「新增等你的事」），並發一則非停止通知；更新 `state.pending`、`state.round`、`state.worker: null`、`state.history`（只留最近 5 行摘要）。`autoArchive` 為真就 `archive_session` 工作者（app id）；被拒就記進 `state.leftover` 之後「清理」時再收。摘要例如：
-   `#7 實作 T-04 · 48分 · 1.2M tok · CONTINUE — T-04 完成（dc5e64b）| OPEN=0 待你=3 ctx=12%`
+6. **摘要固定一行**，等你清單有新增項目時下面逐項列新增的（標題「新增等你的事」），並發一則非停止通知；更新 `state.pending`、`state.round`、`state.worker: null`、`state.history`（只留最近 5 行摘要）。`autoArchive` 為真就 `archive_session` 工作者（app id）；被拒就記進 `state.leftover` 之後「清理」時再收。**顧問 session 例外**：簡報有題目時不 archive（使用者可能要去那裡追問），把 app id 記在 `state.advisor`，等「問使用者」的決定寫入後再收。摘要例如：
+   `#7 實作 T-04 · 48分 · 1.2M tok · CONTINUE — T-04 完成（dc5e64b）| OPEN=0 待你=3 近5=產品2/其他3 ctx=12%`
+   `近5=` 取 `check` 的 `recent=`：有 `CLOOP_PRODUCT_IDS` 時寫 `產品x/其他y`，沒設時照印前綴分布（例如 `近5=OPS3 WF2`）。`agents=` 不是 `ok`／`none` 時尾端加「agents 不符」。
 
 ## 問使用者
 
-簡報在 `.claudeloop/brief.md`（顧問寫的，40 行內）。**把簡報原文貼給使用者**，不要自己重寫、不要自己去讀 NEEDS-USER 補充。題目取簡報最後 `## 題目` 一節，每行 `NU-xxx | 題目 | 選項 a | 選項 b | …`。
+簡報在 `.claudeloop/brief.md`（顧問寫的，40 行內）。**把簡報原文貼給使用者**，不要自己重寫、不要自己去讀 NEEDS-USER 補充；貼完固定補一行「想追問：到顧問 session「<顧問的標題>」問」（那個 session 在決定寫入前不會被 archive）。題目取簡報最後 `## 題目` 一節，每行 `NU-xxx | 題目 | 選項 a | 選項 b | …`。
 
 - **擋**（全停）：用 AskUserQuestion 問，每題一個 NU（一次最多四題），建議的選項放第一個標「（建議）」；使用者可選「其他」自己寫。問之前先照「停下等使用者」發通知、改標題（使用者可能不在），問完照 SKILL.md「寫入使用者的決定」寫入，然後回到「每一輪」。
 - **不擋**：不要用 AskUserQuestion（它會卡住 turn，loop 要繼續跑）。簡報與題目用文字貼出，說「不擋 loop，有空回答就好」，發一則「新增待你」通知，回到「每一輪」。使用者之後在這裡回答 → 照「使用者指令」的「回答」處理。
+- 兩條路徑的決定都寫入後：`state.advisor` 有值就 `archive_session` 它（`autoArchive` 為真時）並清掉。
 
 ## 停下等使用者
 
@@ -100,7 +103,8 @@
 - **「收掉」／「結束」**：立刻停 + `state.json` 的 `main` 清掉 + 最後摘要（本次幾輪、commit 範圍、剩餘 OPEN、等你清單）+ 標題 `■`。之後不再排任何輪次。
 - **「繼續」**：清 `state.parked`，回到「每一輪」第 1 步。
 - **「狀況」**：`bash $L check` 加 `state.json` 的 `history`，一段話回答，不開輪。
-- **回答**（使用者回答簡報裡的題目，或在這裡講決定）：工作者在跑 → 記下，「這輪結束後寫入」；沒在跑 → 照 SKILL.md「寫入使用者的決定」寫入，然後回到「每一輪」。
+- **回答**（使用者回答簡報裡的題目，或在這裡講決定）：工作者在跑 → 記下，「這輪結束後寫入」；沒在跑 → 照 SKILL.md「寫入使用者的決定」寫入（寫完照「問使用者」末尾收掉顧問），然後回到「每一輪」。
+- **核准／不核准提案**（使用者回應等你清單的 `[核准] 提案 <ID> …`，例如「核准 OPS-14」「OPS-14 不要做」「OPS-14 核准，排在 P3-02 之後」）：照「回答」的時機，用 SKILL.md「核准提案」的寫法寫入；回一句「已把 <ID> 插進 PLAN（<位置>）」或「已擱置 <ID>」。
 - **插需求**（提新工作或改規則，不一定用這三個字）：內容照抄，不評估、不補規格。只缺位置時 AskUserQuestion 一題：「下一輪就做」／「目前最上面那項之後」／「排最後」；改規則不用問。然後照「回答」的時機寫入（SKILL.md 的「插需求」寫法），回一句「已插入 NU-xxx（<位置>），下一輪套用」。使用者想先評估：建議他說「先評估」，你就開一個顧問 session（prompt 用 `advise.md`，開頭加一段「使用者想插的需求：…，評估會碰到哪些既有規則、副作用、建議寫法與位置，寫進簡報，不寫入 repo」），簡報回來貼給他再問。
 - **「交棒」**：走「交棒」。
 - **「清理」**：`archive_session` `state.leftover` 裡的工作者 session，逐一回報。
@@ -113,6 +117,7 @@
 - 一個 repo 同時只有一個工作者；`check` 的 `worker=` 不是 none／gone 就不開新的。
 - 工作者的標題開了就不改；`loop.sh` 靠它找人。
 - 每次醒來先確認 `state.main.app` 還是自己；不是就停，不搶。
+- 不替代理把新項目排進 PLAN：提案要使用者核准才進去；大局提醒只通知一次，不停 loop、不改 PLAN 順序。
 
 ## `.claudeloop/state.json`
 
@@ -123,6 +128,8 @@
   "round": 7,
   "worker": {"title": "⚙ loop x #8 實作 T-05", "role": "implement", "id": "T-05", "app": "local_…", "startedAt": "<ISO>"},
   "autoArchive": true,
+  "advisor": null,
+  "streakNotified": false,
   "pending": 3,
   "parked": null,
   "handoff": null,
