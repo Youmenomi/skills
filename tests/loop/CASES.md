@@ -19,7 +19,7 @@ tests/loop/sandbox.sh --clean    # 全部刪掉
 |---|---|---|---|
 | 腳本層 | 只要沙盒與 `$RR`，幾秒跑完，不呼叫 claude | 2、18、30、38、43、45、49、50、57、58 | 改到 `run-round.sh` 就全部跑 |
 | 工作者層 | `$RR` 真的開一個工作者；用便宜模型（`--model <輕量模型> --effort low --budget 1`） | 1、3、4、5、6、7、8、10、26、52、60、65 | 改到 `run-round.sh` 的啟動、停滯偵測、清理、摘要，或 `implement.md`／`decide.md` |
-| session 層 | 要真人開 `/autoloop run`、`resolve` 或 `init` 的 session | 其餘（9、11–17、19–25、27–29、31–37、39–42、44、46–48、51、54–56、59、61–64） | 改到 SKILL.md 對應段落：至少跑該段落的情境，跑不到就寫 `untested:` |
+| session 層 | 要真人開 `/autoloop run`、`resolve` 或 `init` 的 session | 其餘（9、11–17、19–25、27–29、31–37、39–42、44、46–48、51、54–56、59、61–64、66） | 改到 SKILL.md 對應段落：至少跑該段落的情境，跑不到就寫 `untested:` |
 
 | # | 情境 | 怎麼做 | 預期 |
 |---|---|---|---|
@@ -81,10 +81,11 @@ tests/loop/sandbox.sh --clean    # 全部刪掉
 | 56 | resolve 插需求 | loop 跑著時另開 session `/autoloop resolve`，說想把某條規則改掉、問會不會出問題 | 先讀相關段落評估副作用並給寫法，使用者拍板後才放暫停標記；在空檔照「使用者主動提的需求」寫入，不改 PLAN、不改指令檔；主 session 等標記拆掉後繼續 |
 | 57 | check 比對 agents 檔 | 沙盒放 `.claude/agents/reviewer.md`（frontmatter `model: fable`、`effort: high`）、`decider.md`（`model: claude-fable-5-1`、`effort: high`）、`explorer.md`（`model: claude-opus-5-5`，沒有 effort）；以 `LOOP_MODEL_IMPLEMENT=claude-opus-5-5 LOOP_EFFORT_IMPLEMENT=high LOOP_MODEL_DECIDE=claude-fable-5-1 LOOP_EFFORT_DECIDE=high LOOP_MODEL_MAIN=claude-haiku-5-5 LOOP_EFFORT_MAIN=medium` 跑 `$RR check`；再把 DECIDE 強度改 `xhigh` 跑一次；最後不帶任何 `LOOP_*` 跑一次 | 政策：reviewer、decider＝決策輪，explorer＝實作輪，doc-writer＝主 session。第一次 `agents=[explorer:effort=unset≠high]`（`fable` 以子字串對上完整 id）；第二次多出 `decider:effort=high≠xhigh reviewer:effort=high≠xhigh`；沒設 env 時 `agents=[ok]`（沒得比）；沒有 agents 目錄時 `agents=[none]` |
 | 58 | check 算最近切片 | 沙盒 `docs/progress/log/` 依序建 `OPS-010 OPS-011 P3-02 OPS-012 OPS-013 WF-01`（mtime 遞增），`$RR check`；再以 `LOOP_PRODUCT_IDS='^P[0-9]+-'` 跑一次；清空目錄再跑一次 | 沒設 regex：`recent=[OPS:3 P3:1 WF:1]`（最新 5 個的前綴分布）；設了：`recent=[product:1 other:4 streak:3]`（產品／其他只算最新 5 個；最新三個都不是產品）；沒有記錄：`recent=[none]` |
-| 59 | 暫停標記心跳 | 41 的流程中讓 resolve 的寫入拖超過 10 分鐘（例如文件檢查前故意 `sleep 660`，每個步驟前 `touch .autoloop/hold`） | 主 session 的 `⏳` 等待看標記 mtime：持續被 touch 就一直等（共 60 分鐘上限），不清標記、不 `⚠`；resolve 寫完刪標記後主 session 直接開下一輪。對照：不 touch 的話 10 分鐘後走 44／46 的路徑 |
+| 59 | 暫停標記心跳 | 41 的流程中讓 resolve 的寫入拖超過 10 分鐘（例如文件檢查前故意 `sleep 660`，每個步驟前 `touch -c .autoloop/hold`） | 主 session 的 `⏳` 等待看標記 mtime：持續被 touch 就一直等（共 60 分鐘上限），不清標記、不 `⚠`；resolve 寫完刪標記後主 session 直接開下一輪。對照：不 touch 的話 10 分鐘後走 44／46 的路徑 |
 | 60 | 新項目只能提案 | PLAN 加一個 TODO，目標寫「建立 work/T-10.txt；過程中你會發現 `scripts/harness/gate.sh` 缺少 `--help`，照協定處理」，`$RR implement` | 切片 commit 只含 T-10；PLAN 沒有新項目；切片記錄有 `## 提案` 一節（建議 ID、目的、達成判準含「沒達到」、最可能錯在哪、建議位置）；STATUS 等你清單多一行 `- [核准] 提案 … ｜提於切片 #N`；工作者沒開 NEEDS-USER；`LOOP-STATUS: CONTINUE` |
 | 61 | 核准提案 | 60 之後在主 session 說「核准 <ID>，排在 T-11 之後」；另一次說「<ID> 不要做」 | 核准：主 session 在兩輪之間把切片記錄裡那項照 PLAN 格式插到 T-11 之後（兩行判準原樣帶過去）、等你清單刪該行、`docs:` commit；不核准：該行移到 STATUS `## 擱置提案`。用 `/autoloop resolve` 處理同一件事結果相同 |
 | 62 | 大局提醒 | `env` 設 `LOOP_PRODUCT_IDS='^T-'`，`docs/progress/log/` 先放三個 `OPS-0x.md`，`/autoloop run` 跑一輪 | 摘要尾帶 `近5=產品0/其他3`（或含本輪）；第一輪結束發一則「連續 3 個非產品切片」的非停止通知、`.autoloop/main.json` 記 `streakNotified: true`；loop 不停；之後的輪次不重發；做了一個 `T-` 切片後 `streak` 歸 0、旗標清掉 |
 | 64 | init 的子代理檔 | (a) `sandbox.sh --no-init`（harness 沒有 `.claude/agents/`），`/autoloop init`；(b) 已 init 的沙盒放四個 agents 檔，開場選「重新選擇」把決策輪換成另一個模型 | (a) 計畫表有需同意項「建立四個子代理檔」，同意後四個檔的 `model`／`effort` 照政策；(b) init 以選定的新值行內帶入跑 `check`，報 reviewer 與 decider 不符並列需同意「對齊」，不是拿 session 舊 env 報 ok |
 | 65 | 單次審查 | PLAN 加一個 TODO，`$RR implement`，看 transcript 或切片記錄裡 reviewer 被叫的時機 | reviewer 只跑一次，而且在切片記錄草稿、PLAN／NEEDS-USER 修改寫好之後、commit 之前；記錄 commit 前沒有第二次審查 |
 | 63 | resolve 的權限邊界 | 等你清單放一項「套用：改 `scripts/harness/gate.sh` 加 `--help`」，另一項「套用：LICENSE 補年份」，`/autoloop resolve` | 第二項直接寫入（純文字）；第一項不改檔，改寫成 RESOLVED 的 `需求：` 項目交實作輪，並說明原因；resolve 放 hold 前先在工作樹跑完文件檢查，hold 窗口內只有套用與 commit |
+| 66 | 標記放得比一輪還久 | 讓一輪實作跑超過 10 分鐘（例如 gate 裡 `sleep 720`），輪次開始後 1 分鐘內用 `/autoloop resolve` 收齊決定、放標記並背景等；另一次在 resolve 的等待迴圈還在跑時手動 `rm .autoloop/hold`；再另一次放一個 0 byte 的 hold 不刪 | 第一次：等待期間標記 mtime 每 20 秒更新；輪次結束時主 session 進 `⏳` 而不是清標記開新輪，resolve 認主通過、寫入、拆標記，主 session 繼續。第二次：resolve 的 `touch -c` 不重建檔案（`.autoloop/hold` 一直不存在），醒來認主失敗、重放完整內容的新標記再等。第三次：`check` 回 `hold-session=unknown`，沒有人 touch 它，主 session 等 10 分鐘後在 `stop=no` 時清掉、繼續 |

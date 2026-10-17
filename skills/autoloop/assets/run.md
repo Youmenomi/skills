@@ -25,9 +25,9 @@
 
 ## 每一輪
 
-0. **暫停標記**：`bash $RR check` 的 `hold` 不是 `none`，代表 `/autoloop resolve` 已經收齊決定、在等這個空檔寫入（標記在 `.autoloop/hold`，內容寫了是誰、何時、哪些項目；`hold-session` 是它的 session id）。它和你在同一刻醒來，幾秒內放 STOP、幾分鐘內寫完並拆掉標記，寫入期間每個長步驟前會 `touch` 標記。所以你看的是**標記的 mtime**：10 分鐘沒更新就算逾時（和 `.loop.lock` 的心跳同一套規則，和 `LOOP_STALL` 無關），最多共等 60 分鐘。把標題改成 `⏳ loop <repo> · 等 resolve 寫入決定`，用 Bash **背景執行**下面這行，然後結束這個 turn：
-   `H=.autoloop/hold; end=$(( $(date +%s) + 3600 )); while [ -f "$H" ] && [ $(( $(date +%s) - $(stat -c %Y "$H" 2>/dev/null || stat -f %m "$H" 2>/dev/null || echo 0) )) -lt 600 ] && [ "$(date +%s)" -lt "$end" ]; do sleep 20; done; [ ! -f "$H" ]`
-   被叫醒後：結束碼 0（標記已移除）→ 從第 0 步重來，以檔案為準（決定已經寫進去了）。結束碼 1（標記 10 分鐘沒更新、或共等了 60 分鐘還在）→ 再跑一次 `check`，看 `stop=`：
+0. **暫停標記**：`bash $RR check` 的 `hold` 不是 `none`，代表 `/autoloop resolve` 已經收齊決定、在等這個空檔寫入（標記在 `.autoloop/hold`，內容寫了是誰、何時、哪些項目；`hold-session` 是它的 session id）。它和你在同一刻醒來，幾秒內放 STOP、幾分鐘內寫完並拆掉標記；從放下標記起它全程會 `touch` 標記（等輪次結束時每 20 秒、寫入時每個長步驟前）。所以你看的是**標記的 mtime**，但從**你開始等的那一刻**起算：`max(標記 mtime, 開始等的時間)` 距今 10 分鐘沒更新才算逾時（和 `.loop.lock` 的心跳同一套規則，和 `LOOP_STALL` 無關），最多共等 60 分鐘。不能只看標記多舊：標記可能在這輪開始後不久就放了、合法地放了很久，輪次剛結束那一刻就判逾時，會清掉一個 resolve 還在用的標記。把標題改成 `⏳ loop <repo> · 等 resolve 寫入決定`，用 Bash **背景執行**下面這行，然後結束這個 turn：
+   `H=.autoloop/hold; t0=$(date +%s); end=$(( t0 + 3600 )); while [ -f "$H" ] && m=$(stat -c %Y "$H" 2>/dev/null || stat -f %m "$H" 2>/dev/null || echo 0) && [ $(( $(date +%s) - (m > t0 ? m : t0) )) -lt 600 ] && [ "$(date +%s)" -lt "$end" ]; do sleep 20; done; [ ! -f "$H" ]`
+   被叫醒後：結束碼 0（標記已移除）→ 從第 0 步重來，以檔案為準（決定已經寫進去了）。結束碼 1（開始等之後 10 分鐘內標記沒被更新過、或共等了 60 分鐘還在）→ 再跑一次 `check`，看 `stop=`：
    - `no` → resolve 根本沒醒來（session 被關掉或死了）。`rm -f .autoloop/hold`，留一行摘要「hold 逾時清除（<hold-session>）」，從第 0 步重來；不通知、不問。resolve 若其實還活著，它寫入前會發現標記不是自己的而不寫，重放標記等下一個空檔（見 resolve「寫入」）。
    - 其他任何值（`resolve` 寫到一半卡住或死掉；`user` 使用者自己放了 STOP；`other`／`run`／`supervisor` 別的 writer 在寫）→ 不清 hold、不清 STOP、不動檔案：**通知並停**，標題 `⚠ loop <repo> · hold 逾時且有 STOP（<stop 值>）`，請使用者看一下。
    **被停靠等待叫醒時**（見「停下等使用者」）：先 `check`，`round-running` 不是 `no` → 已經有輪次在跑（使用者在這裡說了「繼續」、你已先一步開輪），忽略這次喚醒，結束 turn；否則照常往下。
@@ -124,7 +124,7 @@
 - 不改程式碼、不跑 gates、不 push、不建立排程任務、不改任何 settings。
 - 不替使用者做 AUTH 決定，也不因為「看起來很明顯」就跳過通知。
 - 一個 repo 同時只有一個主 session、一個工作者；`.autoloop/round.pid` 回 BUSY 就等，不強殺。
-- 暫停標記 10 分鐘沒更新（mtime）就算逾時，最多共等 60 分鐘；到期只在 `stop=no` 時清掉它，從不清 STOP、不動工作樹、不刪別人的標記。
+- 暫停標記從開始等起 10 分鐘沒更新（`max(mtime, 開始等的時間)`）才算逾時，最多共等 60 分鐘；到期只在 `stop=no` 時清掉它，從不清 STOP、不動工作樹、不刪別人的標記。
 - 不替代理把新項目排進 PLAN：提案要使用者核准才進去；大局提醒只通知一次，不停 loop、不改 PLAN 順序。
 - 門檻、模型、停滯時間都是 `run-round.sh` 與本協定的參數，不在對話裡臨時改。
 
