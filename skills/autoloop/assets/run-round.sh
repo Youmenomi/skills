@@ -5,6 +5,11 @@
 #
 #   run-round.sh <implement|decide|sweep|check> [--model ID] [--effort L] [--stall SEC]
 #                                   [--budget USD] [--prompt FILE]
+#   run-round.sh state <key>=<value>...   merge keys into .autoloop/main.json (the run main session's)
+#
+# The repo's allow rule is `Bash(bash <assets>/run-round.sh *)`: Claude Code matches Bash rules as a
+# prefix of the whole command string, so it must start with `bash ` exactly like every call does.
+# `state` exists so the main session's other per-round write goes through the same rule.
 #
 # Exit codes: 0 round process finished (read the summary for its outcome)
 #             75 another round is already running in this repo
@@ -50,7 +55,8 @@ case "$ROLE" in
   decide)    MODEL=${LOOP_MODEL_DECIDE:-}; EFFORT=${LOOP_EFFORT_DECIDE:-}; PROMPT="$LOOP_HOME/decide.md" ;;
   sweep) ;;  # cleanup only: kill leftovers under this repo, remove dead locks, start nothing
   check) ;;  # read-only: report prerequisites, round state and what sweep would kill; changes nothing
-  *) echo "usage: run-round.sh <implement|decide|sweep|check> [--model ID] [--effort L] [--stall SEC] [--budget USD] [--prompt FILE]" >&2; exit 2 ;;
+  state) STATE_ARGS=("$@"); set -- ;;  # write .autoloop/main.json only; key=value pairs, not options
+  *) echo "usage: run-round.sh <implement|decide|sweep|check> [--model ID] [--effort L] [--stall SEC] [--budget USD] [--prompt FILE] | run-round.sh state <key>=<value>..." >&2; exit 2 ;;
 esac
 # No wall-clock timeout: a round that keeps working may take hours (cloudtick: 3–4 h with five full
 # gate runs), and killing it throws that work away. A worker is killed only when it STALLS: for
@@ -82,8 +88,8 @@ while [ $# -gt 0 ]; do
   esac
 done
 CLAUDE=${CLAUDE_BIN:-$HOME/.local/bin/claude}
-[ "$ROLE" = check ] || [ -x "$CLAUDE" ] || { echo "claude CLI not found at $CLAUDE" >&2; exit 2; }
-case "$ROLE" in sweep|check) ;; *)
+case "$ROLE" in check|state) ;; *) [ -x "$CLAUDE" ] || { echo "claude CLI not found at $CLAUDE" >&2; exit 2; } ;; esac
+case "$ROLE" in sweep|check|state) ;; *)
   [ -f "$PROMPT" ] || { echo "prompt file not found: $PROMPT" >&2; exit 2; }
   R=$(echo "$ROLE" | tr a-z A-Z)
   [ -n "$MODEL" ] && [ -n "$EFFORT" ] || { echo "LOOP_MODEL_$R / LOOP_EFFORT_$R not set (and no --model/--effort): run /autoloop init to choose them" >&2; exit 2; } ;;
@@ -105,6 +111,29 @@ PARKED=$STATE/parked
 IGN=yes; git -C "$ROOT" check-ignore -q .autoloop/ 2>/dev/null || IGN=no
 if [ "$IGN" = no ] && [ "$ROLE" != check ]; then
   echo ".autoloop/ is not gitignored in $ROOT: run /autoloop init" >&2; exit 2
+fi
+# state: the main session's own record (.autoloop/main.json). Each key=value is merged in: digits
+# become numbers, true/false booleans, `key=` deletes the key, anything else is a string; updatedAt is
+# set to now (UTC). Written to a temp file and renamed, so a reader never sees half a file. Prints
+# the result. Needs no marker match, no hold check and no claude CLI: it starts nothing.
+if [ "$ROLE" = state ]; then
+  [ ${#STATE_ARGS[@]} -gt 0 ] || { echo "usage: run-round.sh state <key>=<value>..." >&2; exit 2; }
+  mkdir -p "$STATE" || exit 2
+  perl -MJSON::PP -e '
+    my $f = shift; my $j = {};
+    if (open my $in, "<", $f) { local $/; my $t = <$in>; $j = eval { decode_json($t) } // {}; $j = {} unless ref $j eq "HASH" }
+    for (@ARGV) {
+      my ($k, $v) = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/s or do { print STDERR "state: not key=value: $_\n"; exit 2 };
+      if ($v eq "") { delete $j->{$k} }
+      elsif ($v =~ /^-?(0|[1-9][0-9]*)$/) { $j->{$k} = $v + 0 }
+      elsif ($v eq "true" || $v eq "false") { $j->{$k} = $v eq "true" ? JSON::PP::true : JSON::PP::false }
+      else { $j->{$k} = $v }
+    }
+    my @t = gmtime; $j->{updatedAt} = sprintf "%04d-%02d-%02dT%02d:%02d:%02dZ", $t[5] + 1900, $t[4] + 1, @t[3, 2, 1, 0];
+    my $out = JSON::PP->new->canonical->encode($j);
+    open my $o, ">", "$f.tmp" or exit 2; print $o "$out\n"; close $o or exit 2;
+    rename "$f.tmp", $f or exit 2; print "state: $out\n";' "$STATE/main.json" "${STATE_ARGS[@]}"
+  exit $?
 fi
 if [ "$ROLE" != check ] && [ "$ROLE" != sweep ]; then
   [ -f "$MARKER" ] || { echo "no $MARKER: run /autoloop init" >&2; exit 2; }

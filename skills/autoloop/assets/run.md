@@ -15,7 +15,7 @@
 照編號做，不要合併或跳過；每一步都是實際的工具呼叫。
 
 0. **載入桌面 app 工具並取得自己的資訊**：先 `ToolSearch` 查 `select:mcp__ccd_session_mgmt__get_session,mcp__ccd_session_mgmt__set_session_title,mcp__ccd_sidebar__set_unread,PushNotification`（這些是延後載入的工具，不先載入就不能呼叫）。再呼叫 `get_session`（session_id `"self"`）記下自己的模型與強度，並用 `printenv CLAUDE_CODE_SESSION_ID` 記下自己的 **session id**（桌面 app 與純 CLI 都有）；`.autoloop/main.json` 一律寫這個實際的 id，不是字串 `self`。查不到這些工具 → 純 CLI 環境，見「沒有桌面 app 工具時」。接著呼叫 `set_session_title` 把標題改成 `▶ loop <repo> · 開場檢查中`，讓使用者馬上看出 loop 已啟動。
-1. 版本核對：讀 `.claude/autoloop.json` 的 `version` 與 `assets`（沒有這個檔 → 請先跑 `/autoloop init`，結束）。`RR="<assets>/run-round.sh"`；有 `runner` 就用它（照檔裡的字串，不展開 `~`，之後所有呼叫都用這個字串，允許規則才會匹配）。`S=$(cat <assets 展開後>/VERSION)`、`B=$(cat <assets 展開後>/BUILD)`（沒有就 `none`）。`version`／`build` 和 `S`／`B` **任一不完全相同**（patch 不同、只有 build 不同都算）→ **不啟動**，只告訴使用者「repo 是 version/build，skill 是 S/B，請先跑 `/autoloop init`」並結束。不要自己改標記檔、不要降級處理。
+1. 版本核對：讀 `.claude/autoloop.json` 的 `version` 與 `assets`（沒有這個檔 → 請先跑 `/autoloop init`，結束）。`RR="<assets>/run-round.sh"`；有 `runner` 就用它（照檔裡的字串，不展開 `~`，之後所有呼叫都用這個字串，允許規則才會匹配）。之後每次呼叫都照字面寫成 `bash $RR <子命令> …`，`$RR` 換成上面的文字路徑（不展開 `~`），前面不加 `cd`、環境變數或其他指令：允許規則 `Bash(bash <assets>/run-round.sh *)` 是對整條指令做前綴比對，開頭差一個字就對不上，每一輪就都得交給分類器臨場判斷。`S=$(cat <assets 展開後>/VERSION)`、`B=$(cat <assets 展開後>/BUILD)`（沒有就 `none`）。`version`／`build` 和 `S`／`B` **任一不完全相同**（patch 不同、只有 build 不同都算）→ **不啟動**，只告訴使用者「repo 是 version/build，skill 是 S/B，請先跑 `/autoloop init`」並結束。不要自己改標記檔、不要降級處理。
 2. 確認在 repo 根目錄：有 `AGENTS.md` 或 `CLAUDE.md`。沒有 → 告訴使用者先跑 `/autoloop init`，結束。
 3. 讀 `.autoloop/main.json`（可能不存在）。若 `sessionId` 不是第 0 步記下的自己的 id，而且 `updatedAt` 在 **15 分鐘內** → 另一個主 session 可能還在跑。用 AskUserQuestion 問使用者要不要接手；要接手就寫 `STOP`（一行 `by=run session=<自己的 session id> at=<ISO> items=takeover`）、等 `.autoloop/round.pid` 消失（最多 40 分鐘，每 30 秒看一次）、`rm -f STOP`，再繼續；不接手就結束。
    `.autoloop/parked` 存在而其 `session` 不是自己 → 那是前一個主 session 停下等使用者時放的殘留，`rm -f` 它接手（它的等待已經隨那個 session 消失）。
@@ -31,7 +31,7 @@
    - `no` → resolve 根本沒醒來（session 被關掉或死了）。`rm -f .autoloop/hold`，留一行摘要「hold 逾時清除（<hold-session>）」，從第 0 步重來；不通知、不問。resolve 若其實還活著，它寫入前會發現標記不是自己的而不寫，重放標記等下一個空檔（見 resolve「寫入」）。
    - 其他任何值（`resolve` 寫到一半卡住或死掉；`user` 使用者自己放了 STOP；`other`／`run`／`supervisor` 別的 writer 在寫）→ 不清 hold、不清 STOP、不動檔案：**通知並停**，標題 `⚠ loop <repo> · hold 逾時且有 STOP（<stop 值>）`，請使用者看一下。
    **被停靠等待叫醒時**（見「停下等使用者」）：先 `check`，`round-running` 不是 `no` → 已經有輪次在跑（使用者在這裡說了「繼續」、你已先一步開輪），忽略這次喚醒，結束 turn；否則照常往下。
-1. 寫 `.autoloop/main.json`：`{"sessionId":"<開場第 0 步記下的 CLAUDE_CODE_SESSION_ID>","updatedAt":"<ISO>","round":<n>}`。
+1. 寫 `.autoloop/main.json`：`bash $RR state sessionId=<開場第 0 步記下的 CLAUDE_CODE_SESSION_ID> round=<n>`（合併進檔案，`updatedAt` 由它補上）。這個檔只用 `bash $RR state` 寫，不用 python、heredoc 或 `printf >`：它和開輪走同一條允許規則，不必經過分類器。
 2. 挑角色（照數字，不做判斷）：`bash $RR check` 的 `open=[new:N waiting:N halt:N]`（它解析 NEEDS-USER：`new`＝還沒分流的 OPEN，`waiting`／`halt`＝決策輪分流過、標了 `- 等使用者：擋住 …`／`全停 …` 的 OPEN）。`new` > 0 → `decide`；`new` = 0 且 `halt` > 0 → **不開輪**，走「停下等使用者」（使用者只決定了一部分、全停的項目還在；開輪只會跑完 gate 再停一次）；否則 → `implement`（能不能開，先看第 7 步的表）。開場第一次先用 `grep -n 'OPEN' <NEEDS-USER>` 看一眼，確認 `check` 的數字對得上該 repo 的寫法；路徑不是 `docs/progress/NEEDS-USER.md`／`STATUS.md` 就在 `env` 設 `LOOP_NEEDS_USER`／`LOOP_STATUS_FILE`。
 3. **開輪**。先用 grep 看出這輪預計做什麼，不讀整份文件、不讀項目內文：
    - 實作輪：PLAN 最上面一個 TODO（BLOCKED 跳過）的 ID 與標題，例如 `grep -nE '^#{2,4} .*TODO' <PLAN> | head -1`（依該 repo 的寫法）。NEEDS-USER 有 RESOLVED 項目時，前面加「先套用 NU-xxx，」。沒有 TODO 就寫「PLAN 沒有可做的 TODO」，照常開輪（工作者會回報，第 7 步處理）。
@@ -58,10 +58,10 @@
 | 其他 ERROR 或 STALLED 或 exit≠0 | 第一次：留摘要，回到 0（工作者已寫停止記錄的話 `new` > 0，下一輪自然是決策輪；沒有的話下一輪開場檢查會停下並寫 NEEDS-USER）。**連續第二次**：通知並停 |
 | STOPPED（STOP 檔） | 看 `check` 的 `stop=`：`user` → 走「收掉」；`decide`（決策輪殘留）→ 等 60 秒再開一輪，再 STOPPED 就通知並停；`resolve`／`run`／`supervisor`／`other` → 別人寫到一半留下的，不碰，通知並停 |
 | INTERRUPTED | 是你自己 TaskStop 的 → 照使用者指令處理；否則通知並停 |
-| `check` 的 `recent=` 有 `streak:N` 且 N ≥ 3 | **大局提醒，不停**：最近連續 N 個切片都不是產品項目（`LOOP_PRODUCT_IDS` 定義哪些 ID 是產品；沒設就不會有 `streak`）。`.autoloop/main.json` 的 `streakNotified` 不是 true → 發一則非停止通知 `[<repo>] 連續 N 個非產品切片（近5：產品x／其他y），看一下 PLAN 順序` 並記 `streakNotified: true`；已經 true 就不重發。`streak` 回到 0 時把它清掉 |
+| `check` 的 `recent=` 有 `streak:N` 且 N ≥ 3 | **大局提醒，不停**：最近連續 N 個切片都不是產品項目（`LOOP_PRODUCT_IDS` 定義哪些 ID 是產品；沒設就不會有 `streak`）。`.autoloop/main.json` 的 `streakNotified` 不是 true → 發一則非停止通知 `[<repo>] 連續 N 個非產品切片（近5：產品x／其他y），看一下 PLAN 順序` 並 `bash $RR state streakNotified=true`；已經 true 就不重發。`streak` 回到 0 時 `bash $RR state streakNotified=` 清掉 |
 | `denials > 0` | 摘要只列數量，不停。JSON 的 `permission_denials` 分不出是 auto 模式分類器擋的，還是 repo 自己的 hook（例如子代理的唯讀 Bash 白名單）擋的；唯讀指令（grep、git diff、node -e）被擋幾乎都是後者，屬 repo 的 TECH 問題。連續三輪都有時，把被擋的指令抄幾條給使用者看，**不要建議改任何 settings** |
 
-8. **摘要固定一行**，等你清單有新增項目時，摘要下面再逐項列出新增的（一行一項，標題「新增等你的事」），並發一則非停止通知（見「通知」）；然後更新 `.autoloop/main.json` 的 `pending`。摘要例如：
+8. **摘要固定一行**，等你清單有新增項目時，摘要下面再逐項列出新增的（一行一項，標題「新增等你的事」），並發一則非停止通知（見「通知」）；然後 `bash $RR state pending=<等你清單項數>` 更新 `.autoloop/main.json`。摘要例如：
    `#7 implement 48s US＄0.11 CONTINUE — T-04 完成（dc5e64b）| OPEN=0 待你=3 近5=產品2/其他3 ctx=12%`
    每輪只留這一行，不要複述工作者的回報。欄位依序：輪次、角色（implement＝實作輪、decide＝決策輪）、工作者耗時、該輪 API 費用、工作者回報的 LOOP-STATUS、一句話、檔案核對結果（OPEN 數、等你清單項數、`check` 的 `recent=`：有 `LOOP_PRODUCT_IDS` 時寫 `近5=產品x/其他y`，沒設時照印前綴分布例如 `近5=OPS3 WF2`）、主 session 上下文百分比。工作者摘要的 `subagents=` 有 `killed` > 0 或 `dirty=yes` 時，一句話裡要提到。
 
