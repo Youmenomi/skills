@@ -59,7 +59,7 @@ description: 自動開發 loop，一個 skill 三個子指令。`/autoloop init`
 
 # 寫入使用者的決定（run 與 resolve 共用）
 
-誰可以寫：**resolve**（靠 `.autoloop/hold` 佔住兩輪之間的空檔；標記從放下到拆掉全程要有心跳，等輪次結束的期間也要，一律 `touch -c`，和 `.loop.lock` 同一套規則，見 resolve「寫入」）與 **run 主 session**（它自己就是開輪的人，沒有輪次在跑時直接寫，不需要 hold）。**init 不走這段**：它不在 loop 跑著的時候寫。所有 writer 共同的規矩：**不刪別人的標記**：`.autoloop/hold` 只有 `hold-session` 是自己時才刪，`STOP` 只有 `stop=` 是自己的角色時才刪；看到別人的就停下來講清楚，不接手。**只寫純文件**：NEEDS-USER、PLAN、STATUS、ADR 狀態、使用者核准的指令檔措辭、LICENSE／NOTICE 這類純文字；程式碼、測試、腳本、`.claude/` 設定與 agents 檔一律不碰，寫成 RESOLVED 的 `需求：` 項目交實作輪，實作輪也碰不到的（`.claude/agents/`、指令檔的規則）列給使用者自己改。
+誰可以寫：**resolve**（靠 `.autoloop/hold` 佔住兩輪之間的空檔；標記從放下到拆掉全程要有心跳，等輪次結束的期間也要，一律 `touch -c`，和 `.loop.lock` 同一套規則，見 resolve「寫入」）與 **run 主 session**（它自己就是開輪的人，沒有輪次在跑時直接寫，不需要 hold）。**init 不走這段**：它不在 loop 跑著的時候寫。所有 writer 共同的規矩：**不刪別人的標記**：`.autoloop/hold` 只有 `hold-session` 是自己時才刪，`STOP` 只有 `stop=` 是自己的角色時才刪；看到別人的就停下來講清楚，不接手。**改狀態的步驟一步一個命令**：commit、`rm STOP`、刪 hold、刪 parked 各自單獨執行並看結束碼，前一步確認成功才做下一步；不串在同一段腳本或 `&&`／`;` 鏈裡，不靠 `set -e`。**只寫純文件**：NEEDS-USER、PLAN、STATUS、ADR 狀態、使用者核准的指令檔措辭、LICENSE／NOTICE 這類純文字；程式碼、測試、腳本、`.claude/` 設定與 agents 檔一律不碰，寫成 RESOLVED 的 `需求：` 項目交實作輪，實作輪也碰不到的（`.claude/agents/`、指令檔的規則）列給使用者自己改。
 
 1. 確認沒有輪次在跑：`bash $RR check` 的 `round-running=no`，`.loop.lock` 不存在或依指令檔的心跳規則已過期。否則不寫。
 2. 寫 `STOP`，內容一行 `by=<resolve|run> session=<CLAUDE_CODE_SESSION_ID> at=<ISO> items=<要寫的項目>`（repo 的 harness 只看檔案存不存在，內容讓 `check` 的 `stop=` 分辨是誰放的），再確認一次 `round-running=no`；resolve 另外確認 `hold-session` 仍是自己（見 resolve「寫入」第 5 步）。
@@ -70,5 +70,6 @@ description: 自動開發 loop，一個 skill 三個子指令。`/autoloop init`
    - **使用者主動提的需求**（插需求，不是回答既有項目）：在 NEEDS-USER 新增一項，用下一個號碼，標題 `需求：<一句>`（用 repo 文件的語言），狀態直接 `RESOLVED`、類別 `AUTH`（使用者明講的需求本身就是授權）。「使用者決定」欄照抄使用者原話與日期；「套用方式」寫三件事：做什麼（新增 PLAN 項目／改既有 PLAN 項目／改指令檔的規則）、放哪裡（插到最上面＝下一輪就做／排在 <ID> 之後／排最後；改規則不用）、使用者講到的驗收或限制。其餘欄位照 repo 格式填（例如擋住：無）。寫入者**不自己改 PLAN 或指令檔、不替需求補規格**：下一個實作輪開場把它寫成 repo 格式的 PLAN 項目或改規則，再改 APPLIED。**例外**：使用者拍板的內容已經是完整的 PLAN 項目（ID、目標、驗收條件含「達成判準／沒達到」與「最可能錯在哪」、gate、位置），而且不改任何既有項目 → 直接插進 PLAN 指定位置（狀態 TODO），不開 NEEDS-USER 項目。
    - **核准提案**（使用者回應等你清單的 `- [核准] 提案 <ID> …` 行）：核准 → 讀切片記錄 `## 提案` 的那一項，照 repo 的 PLAN 格式插到它建議的位置（使用者另指定位置就照使用者的），狀態 TODO，兩行判準與疑點原樣帶過去；PLAN 在停止清單裡（有未提交修改）就改走 `需求：` 項目的寫法交實作輪。不核准 → 把那一行移到 STATUS 的 `## 擱置提案` 節（沒有就建立，保留記錄路徑）。兩種都從等你清單刪掉該行。
    - 使用者處理掉的等你清單項目（包括這一項的 `[決定]` 行）：從 STATUS 的等你清單刪掉；目視驗收的結論寫進 STATUS 對應的里程碑或項目。
-4. 跑 repo 的文件檢查（若有）。只 `git add` 明確路徑，不含停止清單裡的檔案；`docs:` commit；不 push。
-5. `rm -f STOP`（只刪自己放的：`check` 的 `stop=` 是自己的角色）。回報 commit hash 與寫了什麼。
+4. 跑 repo 的文件檢查（若有）。記下 `git rev-parse HEAD`。只 `git add` 明確路徑，不含停止清單裡的檔案；`docs:` commit（訊息照 repo 的 commit 規則，例如標題長度）；不 push。
+5. **確認寫入成功**，三項都成立才算：commit 的結束碼是 0；`git rev-parse HEAD` 和第 4 步記下的不同；`git diff --cached --quiet -- <你 add 的路徑>` 結束碼 0（只看自己 add 的路徑，停止清單裡本來就 staged 的不算）。commit 被 hook 以訊息本身退回（標題長度、前綴、格式）→ 在 STOP 保護下改訊息重試（resolve 重試前先 `touch -c .autoloop/hold`），不碰任何標記；因為別的原因被擋（文件檢查、內容），或重試後仍不成立 → 寫入失敗。
+6. 寫入成功 → `rm -f STOP`（只刪自己放的：`check` 的 `stop=` 是自己的角色），回報 commit hash 與寫了什麼。寫入失敗 → **STOP 留著**：工作者開場看到 STOP 就不開工，主 session 看到 `stop=<你的角色>` 就通知並停，loop 不會在只 staged、沒 commit 的文件上做事；`.autoloop/parked` 不刪、不叫主 session 繼續；暫存區原樣留著，照實回報被退回的訊息、還在暫存區的路徑、STOP 是誰放的。修好後由同一個 writer 從第 4 步再做，成功了才走這一步的成功分支。

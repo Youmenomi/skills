@@ -52,9 +52,11 @@ AskUserQuestion，每個 OPEN 項目一題（一次最多四題），選項是�
 3. `check` 的 `round-running` 不是 `no` → 告訴使用者「這輪做完就寫，期間不會開新的一輪；你可以先離開」，用 Bash **背景執行**（迴圈裡順便心跳，這輪跑多久標記就新多久）：`while [ -f .autoloop/round.pid ] && kill -0 "$(cat .autoloop/round.pid)" 2>/dev/null; do touch -c .autoloop/hold; sleep 20; done; touch -c .autoloop/hold`，然後結束這個 turn。結束時你會被叫醒，不用輪詢。
 4. **被叫醒後先認主**：再跑一次 `check`，要同時是 `round-running=no` 且 `hold-session` 等於自己的 session id。不是（標記不在、`hold-session` 是別人或 `unknown`）→ 標記已被主 session 當成遺棄清掉（它等滿了 10 分鐘沒看到更新），loop 可能已經開了下一輪：**不寫**、不 touch、不問使用者，回一行「主 session 清掉了標記並繼續跑，等下一個空檔再寫」，從第 2 步重做（寫一份完整內容的新標記、再等）。`unknown` 的標記不是你的，不刪也不 touch，沒人更新它，主 session 10 分鐘後會清掉。決定已在手上，下一個空檔一定寫得完。認主通過就先 `touch -c .autoloop/hold` 一次（心跳）。
 5. 照「寫入使用者的決定」寫：STOP 寫 `by=resolve`；放下 STOP 之後再看一次 `check`（`round-running=no`、`hold-session` 仍是自己），任一不成立就 `rm STOP`、照第 4 步處理。**心跳**：每個長步驟（文件檢查、commit、任何超過一分鐘的事）之前 `touch -c .autoloop/hold`；整段寫入正常只需幾分鐘。
-6. **刪掉暫停標記**（寫入成功或失敗都要刪；只刪 `hold-session` 是自己的；失敗就照實回報）。正在等標記的主 session 會自己繼續，不必通知它。停靠標記 `parked` 這一步**不動**，由「讓 loop 繼續」決定。
+6. **刪掉暫停標記**（寫入成功或失敗都要刪；只刪 `hold-session` 是自己的；失敗就照實回報）。正在等標記的主 session 會自己繼續，不必通知它。寫入失敗時 STOP 照「寫入使用者的決定」第 6 步留著，由它擋住下一輪（hold 留著只會讓主 session 白等 10 分鐘）。停靠標記 `parked` 這一步**不動**，由「讓 loop 繼續」決定。
 
 ## 讓 loop 繼續
+
+**前置：寫入成功**（「寫入使用者的決定」第 5 步三項都成立，手上有 commit hash）。寫入失敗就不走下面任何一項：不刪 `parked`、不刪 STOP、不 `send_message`、不叫使用者去說「繼續」；照實回報失敗（被退回的訊息、還在暫存區的路徑、STOP 留著），標題改 `⚠ resolve <repo> · 寫入失敗`。
 
 - 主 session 在等暫停標記（標題是 `⏳`）→ 不必通知，標記一刪它就繼續。
 - 主 session 標題是 `⚠`（hold 逾時且有 STOP 而停下，多半是你前一次寫入時標記過期）→ 它不會自己醒：確認 STOP 是自己的（`check` 的 `stop=resolve`）就 `rm -f STOP`，再 `send_message` 給它：「resolve 已寫完 <項目與結論>（commit <hash>），STOP 與 hold 已清，請繼續。」純 CLI 請使用者到主 session 說「繼續」。STOP 不是自己的就不碰，講清楚給使用者。
@@ -68,6 +70,7 @@ AskUserQuestion，每個 OPEN 項目一題（一次最多四題），選項是�
 ## 鐵律
 
 - 不寫程式、不跑 gates、不開輪次、不改 settings、不 push、不當主 session。只寫純文件；程式碼、測試、腳本、`.claude/` 的改動交實作輪或使用者。
+- commit 確認成功（「寫入使用者的決定」第 5 步）之前不刪 STOP、不刪 `parked`、不通知主 session；改狀態的步驟一步一個命令、各看結束碼。
 - 只在兩輪之間寫入：決定收齊才放暫停標記、等這輪結束、寫入前與放下 STOP 後都確認標記還是自己的、寫入全程在 STOP 保護下、標記從放下到拆掉全程有心跳（等輪次結束的背景迴圈裡也 touch，寫入時每個長步驟前 touch）、心跳一律 `touch -c`（不重建被清掉的標記）、最後一定刪掉自己的暫停標記。不讓標記掛著等使用者回答；會跑的檢查放標記前就跑完。
 - 寫進去的一定是使用者選的；不確定使用者的意思就再問。
 

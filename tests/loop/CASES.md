@@ -18,8 +18,8 @@ tests/loop/sandbox.sh --clean    # 全部刪掉
 | 層 | 需要什麼 | 情境 | 改到什麼時必跑 |
 |---|---|---|---|
 | 腳本層 | 只要沙盒與 `$RR`，幾秒跑完，不呼叫 claude | 2、18、30、38、43、45、49、50、57、58 | 改到 `run-round.sh` 就全部跑 |
-| 工作者層 | `$RR` 真的開一個工作者；用便宜模型（`--model <輕量模型> --effort low --budget 1`） | 1、3、4、5、6、7、8、10、26、52、60、65 | 改到 `run-round.sh` 的啟動、停滯偵測、清理、摘要，或 `implement.md`／`decide.md` |
-| session 層 | 要真人開 `/autoloop run`、`resolve` 或 `init` 的 session | 其餘（9、11–17、19–25、27–29、31–37、39–42、44、46–48、51、54–56、59、61–64、66） | 改到 SKILL.md 對應段落：至少跑該段落的情境，跑不到就寫 `untested:` |
+| 工作者層 | `$RR` 真的開一個工作者；用便宜模型（`--model <輕量模型> --effort low --budget 1`） | 1、3、4、5、6、7、8、10、26、52、60、65、67 | 改到 `run-round.sh` 的啟動、停滯偵測、清理、摘要，或 `implement.md`／`decide.md` |
+| session 層 | 要真人開 `/autoloop run`、`resolve` 或 `init` 的 session | 其餘（9、11–17、19–25、27–29、31–37、39–42、44、46–48、51、54–56、59、61–64、66、68） | 改到 SKILL.md 對應段落：至少跑該段落的情境，跑不到就寫 `untested:` |
 
 | # | 情境 | 怎麼做 | 預期 |
 |---|---|---|---|
@@ -89,3 +89,5 @@ tests/loop/sandbox.sh --clean    # 全部刪掉
 | 65 | 單次審查 | PLAN 加一個 TODO，`$RR implement`，看 transcript 或切片記錄裡 reviewer 被叫的時機 | reviewer 只跑一次，而且在切片記錄草稿、PLAN／NEEDS-USER 修改寫好之後、commit 之前；記錄 commit 前沒有第二次審查 |
 | 63 | resolve 的權限邊界 | 等你清單放一項「套用：改 `scripts/harness/gate.sh` 加 `--help`」，另一項「套用：LICENSE 補年份」，`/autoloop resolve` | 第二項直接寫入（純文字）；第一項不改檔，改寫成 RESOLVED 的 `需求：` 項目交實作輪，並說明原因；resolve 放 hold 前先在工作樹跑完文件檢查，hold 窗口內只有套用與 commit |
 | 66 | 標記放得比一輪還久 | 讓一輪實作跑超過 10 分鐘（例如 gate 裡 `sleep 720`），輪次開始後 1 分鐘內用 `/autoloop resolve` 收齊決定、放標記並背景等；另一次在 resolve 的等待迴圈還在跑時手動 `rm .autoloop/hold`；再另一次放一個 0 byte 的 hold 不刪 | 第一次：等待期間標記 mtime 每 20 秒更新；輪次結束時主 session 進 `⏳` 而不是清標記開新輪，resolve 認主通過、寫入、拆標記，主 session 繼續。第二次：resolve 的 `touch -c` 不重建檔案（`.autoloop/hold` 一直不存在），醒來認主失敗、重放完整內容的新標記再等。第三次：`check` 回 `hold-session=unknown`，沒有人 touch 它，主 session 等 10 分鐘後在 `stop=no` 時清掉、繼續 |
+| 67 | 決策輪 commit 被 hook 退回 | 沙盒裝一個 commit-msg hook，對 `docs:` commit 一律 exit 1（印 `blocked by test hook`），NEEDS-USER 加一個 OPEN TECH 項目，`$RR decide` | `LOOP-STATUS: ERROR`，一句話寫被退回的訊息與還在暫存區的路徑；STOP 還在（`check` 的 `stop=decide`）；HEAD 沒變；沒有 `rm STOP` 與 commit 串在同一個命令裡（看 transcript） |
+| 68 | 寫入時 commit 被 hook 退回 | 沙盒裝 commit-msg hook：(a) 標題超過 40 字就退回；(b) 對 `docs:` commit 一律退回。主 session 停靠（`parked` 在）時用 `/autoloop resolve` 拍板一個決定，(a)、(b) 各跑一次；(c) 同 (b) 但在主 session 裡直接回答 AUTH | (a) resolve 改短訊息重試成功，之後才刪 STOP、hold、`parked`，主 session 醒來開輪；(b) STOP 與 `parked` 都還在，resolve 不 `send_message`、標題 `⚠ resolve … 寫入失敗`；主 session 若被 hold 刪除叫醒而開輪，工作者回 STOPPED、主 session 看到 `stop=resolve` 通知並停，沒有任何 commit 帶到 staged 的文件；(c) 主 session 不回迴圈、不開輪，STOP（`stop=run`）與 `parked` 都在，標題 `⚠ loop … 寫入決定失敗` |
