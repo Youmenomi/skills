@@ -91,6 +91,7 @@ esac
 
 STATE=$ROOT/.autoloop
 RUNLOCK=$STATE/round.pid
+LEDGER=$STATE/cpu.$$   # this round's CPU ledger for the stall check (see progress())
 # Hold: /autoloop resolve sets it (one line with its session id) once it has every decision in
 # hand, so no new round starts while it waits for the current one to end. Only its owner removes
 # it after writing; the main session removes an abandoned one (hold still there minutes after a
@@ -279,7 +280,7 @@ echo "round started: role=$ROLE model=$MODEL effort=$EFFORT pid=$PID stall=${STA
 on_signal() {
   trap - TERM INT HUP
   kill -TERM -- "-$PID" 2>/dev/null
-  rm -f "$ROOT/.loop.lock" "$RUNLOCK"
+  rm -f "$ROOT/.loop.lock" "$RUNLOCK" "$LEDGER" "$LEDGER.tmp"
   echo "$TS $ROLE $MODEL exit=130 $(( $(date +%s) - START ))s interrupted | LOOP-STATUS: INTERRUPTED — run-round was stopped by a signal; worker group $PID killed" | tee "$SUM"
   kill -KILL -- "-$PID" 2>/dev/null
   sweep
@@ -287,29 +288,48 @@ on_signal() {
 }
 trap on_signal TERM INT HUP
 
-# progress: "<newest transcript mtime> <CPU seconds used by the worker's descendants>". The worker's
-# own CPU is left out on purpose: an idle or wedged claude process still ticks; its children (Bash,
-# gates, builds) only use CPU when real work runs. Transcript writes cover the model's own turns and
-# its subagents (they run in-process and write under <session>/subagents/).
+# progress: "<newest transcript mtime> <CPU seconds used by the worker's descendants so far>". The
+# worker's own CPU is left out on purpose: an idle or wedged claude process still ticks; its children
+# (Bash, gates, builds) only use CPU when real work runs. Transcript writes cover the model's own
+# turns and its subagents (they run in-process and write under <session>/subagents/).
+# The CPU figure is a ledger, not a snapshot: a process's CPU vanishes from `ps` when it exits, and a
+# gate that runs every test in its own short-lived process (nextest) under idle parents (cargo,
+# python) never shows 1 s of growth between two snapshots however hard it works (cloudtick: ten
+# 170 s test runs killed as stalled). So every 2 s the loop samples the descendants and adds what each
+# pid gained since it was last seen (all of it for a new pid); CPU already counted is never lost.
+# A child is counted up to the last sample it was alive in, so one that lives well under 2 s is only
+# partly counted (a gate of 1 s CPU-bound children still shows ~6 s per 30 s, well over the 1 s bar).
+# Children reparented away from the worker (orphans) are not followed.
 CFG=${CLAUDE_CONFIG_DIR:-$HOME/.claude}
-progress() {
+progress() {  # `progress sample` only updates the ledger; plain `progress` also prints the line
   ps -axo pid=,ppid=,time= 2>/dev/null | perl -MFile::Glob=:bsd_glob -e '
-    my ($root, $cfg, $sid) = @ARGV; my (%kids, %cpu);
+    my ($root, $cfg, $sid, $ledger, $mode) = @ARGV; my (%kids, %cpu, %prev);
     while (<STDIN>) {
       my ($p, $pp, $t) = split " "; next unless defined $t;
       my $d = $t =~ s/^(\d+)-// ? $1 : 0; my @f = split /:/, $t; my $s = 0; $s = $s * 60 + $_ for @f;
       push @{ $kids{$pp} }, $p; $cpu{$p} = $d * 86400 + $s;
     }
-    my ($sum, @q) = (0, @{ $kids{$root} // [] });
-    while (@q) { my $p = shift @q; $sum += $cpu{$p} // 0; push @q, @{ $kids{$p} // [] } }
+    my $total = 0;
+    if (open my $in, "<", $ledger) { $total = <$in> + 0; while (<$in>) { my ($p, $c) = split " "; $prev{$p} = $c } }
+    my %now; my @q = @{ $kids{$root} // [] };
+    while (@q) { my $p = shift @q; $now{$p} = $cpu{$p} // 0; push @q, @{ $kids{$p} // [] } }
+    for my $p (keys %now) {   # less than last time = the pid was reused by a new process
+      my $gain = $now{$p} - ($prev{$p} // 0); $total += $gain >= 0 ? $gain : $now{$p};
+    }
+    if (open my $out, ">", "$ledger.tmp") {
+      printf $out "%.2f\n", $total; printf $out "%s %.2f\n", $_, $now{$_} for keys %now;
+      close $out; rename "$ledger.tmp", $ledger;
+    }
+    exit if $mode eq "sample";
     my $m = 0;
     if ($sid ne "") {
       my @todo = (glob("$cfg/projects/*/$sid.jsonl"), glob("$cfg/projects/*/$sid"));
       while (@todo) { my $f = shift @todo; my $t = (stat $f)[9] // 0; $m = $t if $t > $m;
         if (-d $f && opendir my $dh, $f) { push @todo, map { "$f/$_" } grep { !/^\.\.?$/ } readdir $dh } }
     }
-    printf "%d %.2f\n", $m, $sum;' "$PID" "$CFG" "${SID:-}"
+    printf "%d %.2f\n", $m, $total;' "$PID" "$CFG" "${SID:-}" "$LEDGER" "${1:-}"
 }
+rm -f "$LEDGER"
 STALLED=0; LAST_MOVE=$START; LAST_M=0; LAST_CPU=0; N=0
 while kill -0 "$PID" 2>/dev/null; do
   N=$(( N + 1 ))
@@ -325,6 +345,8 @@ while kill -0 "$PID" 2>/dev/null; do
       kill -TERM -- "-$PID" 2>/dev/null; sleep 5; kill -KILL -- "-$PID" 2>/dev/null
       STALLED=1; break
     fi
+  else
+    progress sample
   fi
   sleep 2
 done
@@ -336,7 +358,7 @@ ELAPSED=$(( $(date +%s) - START ))
 sweep
 LOCK_NOTE=""
 if [ -f "$ROOT/.loop.lock" ]; then LOCK_NOTE=" lock=removed($(head -c 120 "$ROOT/.loop.lock" | tr '\n' ' '))"; rm -f "$ROOT/.loop.lock"; fi
-rm -f "$RUNLOCK"
+rm -f "$RUNLOCK" "$LEDGER" "$LEDGER.tmp"
 
 # --- summary --------------------------------------------------------------------
 if [ "$STALLED" = 1 ]; then

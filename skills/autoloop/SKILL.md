@@ -55,6 +55,8 @@ description: 自動開發 loop，一個 skill 三個子指令。`/autoloop init`
 
 本 skill 目錄就是載入時系統訊息寫的「Base directory for this skill」（repo 層 `.claude/skills/autoloop`，或使用者層 `~/.claude/skills/autoloop`）。「寫入使用者的決定」是 run 與 resolve 共用的流程，留在本檔最後。
 
+**`run-round.sh` 認的是呼叫當下目錄的 git 根目錄**（`check` 印成 `root=`）。三個子指令一律在 repo 根目錄呼叫它，同一個命令裡 `cd` 到別處（例如 scratchpad 的 clone）之後就不要再呼叫；篩 `check` 的欄位時一定連 `root=` 一起留著看，`root=` 不是這個 repo 就整筆作廢、回到 repo 根目錄重跑，不拿它判斷有沒有輪次在跑。
+
 ---
 
 # 寫入使用者的決定（run 與 resolve 共用）

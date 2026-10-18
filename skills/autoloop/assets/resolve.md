@@ -20,7 +20,7 @@
 
 ## 看狀態（唯讀）
 
-- 輪次與待決：`bash $RR check`（`round-running`、`loop-lock`、`stop`、`hold`、`models`、`open=[new waiting halt]`、`pending`、`dirty`）。
+- 輪次與待決：`bash $RR check`（`root`（必須是這個 repo，見 SKILL.md）、`round-running`、`loop-lock`、`stop`、`hold`、`models`、`open=[new waiting halt]`、`pending`、`dirty`）。
 - 主 session：`.autoloop/parked`（停著等決定時一定有，`session` 是它的 id）與 `.autoloop/main.json`（`sessionId` 是 `CLAUDE_CODE_SESSION_ID`、`updatedAt`、`round`）；桌面 app 用 `list_sessions` 找 cwd 是這個 repo、標題以 `▶`／`⏸`／`⚠`／`■` `loop` 開頭、最近活動的那個，記下它的 session id 與標題。
 - 最近三輪的 `.autoloop/logs/*.summary`；需要時讀停下那輪 `.json` 的 `.result` 前段（不讀整個 JSON）。
 - NEEDS-USER 的 OPEN 項目（`grep -nE '^#{2,4} +NU-[0-9]+.*\bOPEN\b'`），逐項讀全文；STATUS 的停止記錄與等你清單；項目提到的切片記錄、證據檔，必要時看截圖。
