@@ -4,11 +4,22 @@
 
 init 先做**開場**（平台、自我檢查、選模型），再分三段：**診斷**（唯讀）→ **計畫**（給使用者看一次）→ **執行**（只做能做的）。repo 不乾淨、harness 不相容都不是拒絕的理由；只有標「擋」的情況不寫入，做不了的列成「run 之前你要做的事」。init 一定在桌面 app 裡跑（有 AskUserQuestion），不處理 headless。
 
+## 角色與模型需求
+
+這個 skill 不指定模型。下面描述每個角色做什麼、需要什麼能力；選模型時拿它對照平台官方的模型說明與推理強度選項。
+
+- **主 session**（run）：掛好幾天。每輪只跑 `loop.sh check`、洗一個 session、送一則訊息、等、讀一行、改標題、發通知；問使用者時只轉述顧問的簡報。不寫程式、不做取捨。**模型的一個未定事項**：`start_session` 的工具說明寫它開出的 session 模型與強度不會高於主 session，但這**沒有實測**（要測得在一個弱模型的 session 裡由使用者親口叫它開強的）。所以 init 建議主 session 用三者中最強的組合當保險，run 開場開完工作者後用 `get_session` 核對實際模型，不同就報告給使用者。已實測的是：這個上限（若存在）不管 session 裡用 Agent 開的子代理（haiku/low 的 session 開得出 opus/high 的子代理），所以 reviewer、decider 用顧問的設定不受工作者的模型影響。
+- **工作者**（implement）：最重的工程工作，無人監督做完一個切片：讀規格、改多檔、跑 gate、除錯到過、請子代理審查、寫記錄、commit。做不到要正確停下並留停止記錄。需要頂尖的程式與除錯能力、嚴守協定。
+- **顧問**（advise）：最難的推理。只在有 OPEN 項目時跑：讀背景與證據，分 TECH（自己決定）或 AUTH（留給使用者），算出擋住哪些項目，寫一份給人看的簡報（發生什麼、為什麼要你決定、各選項後果、建議）。不寫程式。錯判的代價是越權或讓 loop 白停。
+- **init session**：一次性，讀規則與進度文件、改指令檔、寫設定。需要長文閱讀與嚴謹比對。
+
+對照方法：列選項前實際讀平台官方的模型總覽與 effort 說明，依工作內容選，不因費用降級；強度從官方建議的預設起步，有理由才加一級。沒查到就標「推測」。
+
 ## 0. 開場
 
 1. **平台**：`ToolSearch` 查 `select:mcp__ccd_session_mgmt__get_session`。查不到 → 不是桌面 app：說明 claudeloop 只支援桌面 app（工作者與顧問是 `start_session` 開的長命 session，每輪 `clear_session` 加 `SendMessage` 派工），結束。有 → `get_session self` 記下自己的模型與強度。
-2. **自我檢查**：對照 SKILL.md「init session」的需求。不符 → AskUserQuestion「切換後重跑（建議）」／「照目前的繼續」；選切換就停。
-3. **選模型**：讀 repo `.claude/settings.json`（及 `settings.local.json`）的 `env`。六個 `CLOOP_MODEL_IMPLEMENT`／`CLOOP_EFFORT_IMPLEMENT`／`CLOOP_MODEL_ADVISE`／`CLOOP_EFFORT_ADVISE`／`CLOOP_MODEL_MAIN`／`CLOOP_EFFORT_MAIN` 都有值 → 只問一題「沿用目前的模型與強度？」（列出三個角色的值），選沿用就不查官方說明、六個鍵原樣保留。否則依 SKILL.md「對照方法」查官方說明，一次 AskUserQuestion 問三題（工作者、顧問、主 session），每題 2–4 個「模型 / 強度」組合，最符合的放第一個標「（建議）」，說明寫官方定位與為什麼適合。**主 session 題的建議固定是三者中最強的組合**，題目裡講明理由：`start_session` 的工具說明寫它開出的 session 模型與強度不會高於自己，這沒有實測，先當保險；主 session 每輪只花幾千 token，用最強的不貴；run 開場會用 `get_session` 核對工作者實際拿到的模型，不同會報告。寫進設定的一定是使用者選的。
+2. **自我檢查**：對照本檔「角色與模型需求」的「init session」。不符 → AskUserQuestion「切換後重跑（建議）」／「照目前的繼續」；選切換就停。
+3. **選模型**：讀 repo `.claude/settings.json`（及 `settings.local.json`）的 `env`。六個 `CLOOP_MODEL_IMPLEMENT`／`CLOOP_EFFORT_IMPLEMENT`／`CLOOP_MODEL_ADVISE`／`CLOOP_EFFORT_ADVISE`／`CLOOP_MODEL_MAIN`／`CLOOP_EFFORT_MAIN` 都有值 → 只問一題「沿用目前的模型與強度？」（列出三個角色的值），選沿用就不查官方說明、六個鍵原樣保留。否則依「角色與模型需求」的對照方法查官方說明，一次 AskUserQuestion 問三題（工作者、顧問、主 session），每題 2–4 個「模型 / 強度」組合，最符合的放第一個標「（建議）」，說明寫官方定位與為什麼適合。**主 session 題的建議固定是三者中最強的組合**，題目裡講明理由：`start_session` 的工具說明寫它開出的 session 模型與強度不會高於自己，這沒有實測，先當保險；主 session 每輪只花幾千 token，用最強的不貴；run 開場會用 `get_session` 核對工作者實際拿到的模型，不同會報告。寫進設定的一定是使用者選的。
 
 ## 1. 診斷（唯讀）
 

@@ -7,13 +7,15 @@
 ```
 <runner> <implement|decide|sweep|check> [--model ID] [--effort L] [--stall SEC] [--budget USD] [--prompt FILE]
 <runner> state <key>=<value>...
+<runner> wait-hold [--idle SEC] [--max SEC] [--poll SEC]
+<runner> wait-parked [--max SEC] [--poll SEC]
 ```
 
 - repo 根目錄 = 目前目錄所在的 git 根目錄（可用 `LOOP_ROOT` 覆寫）。
 - `implement` 用 skill 的 `implement.md` 當 prompt，`decide` 用 `decide.md`；`--prompt` 可換。
 - 模型與強度：`--model`／`--effort` 優先，否則 `LOOP_MODEL_IMPLEMENT`／`LOOP_EFFORT_IMPLEMENT`（或 `_DECIDE`）。**沒有後備預設**：兩者都沒有就印出缺哪個、請使用者跑 `/autoloop init`，結束碼 2。
 - `LOOP_STALL`（秒，預設 1800：多久沒進展算停滯，見「隔離與終止」）、`LOOP_BUDGET`（美元，預設 20，平台不支援費用上限就忽略並在 `check` 註明；這是忙著卻做不完的工作者的唯一上限，一定要帶）、`LOOP_BASH_MAX`（秒，預設 7200：單次前景指令上限）、`LOOP_SWEEP_PATTERN`（殘留程序名單，正規式）、`LOOP_BACKGROUND_TASKS`（設 `1` 才讓工作者有背景子代理與背景指令，預設關）。
-- 結束碼：`0` 工作者已結束（結果看摘要）；`75` 另一輪在跑；`76` 暫停中（見下）；`77` 版本或 build 和 repo 標記不符（見下）；`124` 停滯被終止；`130` 被中斷；`2` 參數錯誤或缺檔。
+- 結束碼：`0` 工作者已結束（結果看摘要）；`75` 另一輪在跑；`76` 暫停中（見下）；`77` 版本或 build 和 repo 標記不符（見下）；`124` 停滯被終止；`130` 被中斷；`2` 參數錯誤或缺檔；`1` 只有 `wait-hold`／`wait-parked` 用：等到逾時標記還在。
 
 ## 2. 必須保證的行為
 
@@ -61,7 +63,9 @@
 
 **`state` 角色**：只寫 `.autoloop/main.json`（run 主 session 的記錄），不開輪、不看標記與 hold、不需要代理 CLI。每個 `key=value` 合併進檔案：全是數字的存成數字、`true`／`false` 存成布林、`key=`（空值）刪掉該鍵、其他存成字串；`updatedAt` 一律補成現在的 UTC ISO 時間。先寫暫存檔再改名，讀的人不會看到半個檔。印 `state: <合併後的 JSON>`，結束碼 0；沒有參數或參數不是 `key=value` 就結束碼 2。主 session 寫這個檔只用它，好讓每輪的固定動作都落在同一條允許規則內。
 
-**`check` 角色**：唯讀，不殺程序、不建目錄、不動任何 lock。印一行：`check: version=<skill 版本> build=<BUILD 內容>|none marker=<標記的 version>/<標記的 build>|missing root=<repo> … bgtasks=off|on <依賴>=ok|missing <代理 CLI>=<路徑>|missing round-running=no|pid <n> loop-lock=none|<分鐘>min-old stop=no|user|resolve|run|decide|supervisor|other hold=none|<分鐘>min-old hold-session=none|<id>|unknown parked=none|<分鐘>min-old ignored=yes|no models=[implement:<模型>/<強度> decide:<模型>/<強度> main:<模型>/<強度>]（沒設的寫 unset） open=[new:N waiting:N halt:N] pending=N dirty=yes|no would-kill=[…]`。`open` 解析 NEEDS-USER（預設 `docs/progress/NEEDS-USER.md`，可用 `LOOP_NEEDS_USER` 改）：標題行有 `OPEN` 的項目中，沒有 `- 等使用者：` 行的算 `new`，有且含「全停」的算 `halt`，其餘算 `waiting`；項目範圍到下一個標題為止。`pending` 是 STATUS（預設 `docs/progress/STATUS.md`，可用 `LOOP_STATUS_FILE` 改）`## 等你` 一節底下以 `- [` 開頭的行數。`dirty` 是 `git status --porcelain` 有沒有輸出。`stop` 取 `STOP` 內容的 `by=` 欄位：沒有 `by=`（例如 `touch STOP`）是 `user`，有但不是上列值是 `other`（某個 writer 寫到一半）；`hold-session` 取 `.autoloop/hold` 的 `"session"`，沒有就是 `unknown`。init 診斷、run 主 session 挑角色與決定停不停、resolve 都用它。
+**`wait-hold`／`wait-parked` 角色**：主 session 的兩個背景等待，唯讀、不開輪、不看標記與 marker、不需要代理 CLI，存在的理由同 `state`：讓等待也落在同一條允許規則內。`wait-hold` 等 `.autoloop/hold` 消失（結束碼 0）；`max(標記 mtime, 開始等的時間)` 距今 600 秒沒更新、或共等 3600 秒標記還在，結束碼 1（從開始等起算，一個在長輪次裡早就放下的標記才不會在輪次剛結束時被判遺棄；它只回報、不刪標記，刪不刪由主 session 看 `stop=` 決定）。`wait-parked` 等 `.autoloop/parked` 消失（結束碼 0），86400 秒還在就結束碼 1。每 20／30 秒看一次。`--idle`／`--max`／`--poll` 只給測試用，協定不改這些值。
+
+**`check` 角色**：唯讀，不殺程序、不建目錄、不動任何 lock。印一行：`check: version=<skill 版本> build=<BUILD 內容>|none marker=<標記的 version>/<標記的 build>|missing root=<repo> … bgtasks=off|on <依賴>=ok|missing <代理 CLI>=<路徑>|missing round-running=no|pid <n> loop-lock=none|<分鐘>min-old stop=no|user|resolve|run|decide|supervisor|other hold=none|<分鐘>min-old hold-session=none|<id>|unknown parked=none|<分鐘>min-old ignored=yes|no models=[implement:<模型>/<強度> decide:<模型>/<強度> main:<模型>/<強度>]（沒設的寫 unset） open=[new:N waiting:N halt:N] new-ids=[<new 的 ID 們>] resolved=N next=<PLAN ID>|none pending=N dirty=yes|no ctx=<0–100>|? would-kill=[…]`。`open` 解析 NEEDS-USER（預設 `docs/progress/NEEDS-USER.md`，可用 `LOOP_NEEDS_USER` 改）：標題行有 `OPEN` 的項目中，沒有 `- 等使用者：` 行的算 `new`，有且含「全停」的算 `halt`，其餘算 `waiting`；項目範圍到下一個標題為止；`new-ids` 列出 `new` 那些項目的 ID（決策輪預告用），`resolved` 是標題行含 `RESOLVED` 的項目數（實作輪開場會先套用）。`next` 是 PLAN（預設 `docs/progress/PLAN.md`，可用 `LOOP_PLAN_FILE` 改）最上面一個標題行狀態是 `TODO` 的項目 ID（標題第一個字串；`BLOCKED`、`DONE` 跳過），沒有就 `none`（實作輪預告用）。`ctx` 是呼叫者這個 session 的上下文百分比（Claude Code 上由 `ctx-usage.sh` 讀 `CLAUDE_CODE_SESSION_ID` 的 transcript；拿不到就 `?`），主 session 用它判斷上下文門檻，不必另外呼叫腳本。`pending` 是 STATUS（預設 `docs/progress/STATUS.md`，可用 `LOOP_STATUS_FILE` 改）`## 等你` 一節底下以 `- [` 開頭的行數。`dirty` 是 `git status --porcelain` 有沒有輸出。`stop` 取 `STOP` 內容的 `by=` 欄位：沒有 `by=`（例如 `touch STOP`）是 `user`，有但不是上列值是 `other`（某個 writer 寫到一半）；`hold-session` 取 `.autoloop/hold` 的 `"session"`，沒有就是 `unknown`。init 診斷、run 主 session 挑角色與決定停不停、resolve 都用它。
 
 ## 3. 主迴圈需要的平台能力
 
@@ -83,7 +87,7 @@
 
 用 `tests/loop/sandbox.sh` 建沙盒（`.sandbox/<name>/`，未追蹤），把 `RR` 換成新的執行器，至少逐項通過 `tests/loop/CASES.md` 的：
 
-- 1 正常一輪、2 殘留程序、3 停滯、6 STOP 檔、7 並行（BUSY）、10 中斷、18 check 唯讀、49 check 分辨 STOP 與 hold 的主人、50 標記不符拒開輪、52 工作者把子代理丟到背景就結束、70 state 寫 main.json。
+- 1 正常一輪、2 殘留程序、3 停滯、6 STOP 檔、7 並行（BUSY）、10 中斷、18 check 唯讀、49 check 分辨 STOP 與 hold 的主人、50 標記不符拒開輪、52 工作者把子代理丟到背景就結束、70 state 寫 main.json、71 wait-hold、72 wait-parked、73 check 的 next／new-ids／resolved／ctx。
 - 另外兩項只靠假的代理就能驗：用一支假的代理 CLI（照平台的無頭輸出格式印一段固定結果）確認摘要解析：有多行 `LOOP-STATUS` 時取最後一行、沒有狀態行記 `UNKNOWN`、輸出不是預期格式記 `ERROR`。
 - 平台在強制結束時跑不了清理程式碼的話，額外驗：強制結束執行器後，工作者與它的子程序都已消失。
 

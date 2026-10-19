@@ -1,6 +1,6 @@
 ---
 name: claudeloop
-description: 自動開發 loop 的桌面 app 版（autoloop 的後繼，試作中）。`/claudeloop init`：把 repo 準備好（harness、模型、允許規則、ignore、版本標記）。`/claudeloop run`：本 session 是你的窗口兼總調度：開場開好一個工作者 session 與一個顧問 session，之後每輪先洗掉工作者的對話再用訊息派工（做 PLAN 最上面可做的一項），用看門狗盯它、收摘要、再派下一輪；要人決定的事先派顧問讀證據寫簡報，再由主 session 問你、寫入決定；只擋相依的項目，不擋整個 loop；上下文到門檻就請你開新 session 接手。要插需求、要問狀況、要停，都直接在主 session 說。repo 裡不放任何腳本。
+description: 自動開發 loop 的桌面 app 版（autoloop 後繼，試作中）。`/claudeloop init` 準備 repo 並選模型；`/claudeloop run` 讓本 session 當你的窗口兼總調度，用長命的工作者與顧問 session 每輪派工、收摘要、問你決定；插需求、問狀況、要停都在這裡說。
 ---
 
 # 用法
@@ -32,14 +32,9 @@ description: 自動開發 loop 的桌面 app 版（autoloop 的後繼，試作�
 
 # 角色與模型需求
 
-這個 skill 不指定模型。init 開場讀平台官方的模型與強度說明，依下面的工作內容列選項讓使用者選。三個長期角色記在 repo `.claude/settings.json` 的 `env`：`CLOOP_MODEL_IMPLEMENT`／`CLOOP_EFFORT_IMPLEMENT`、`CLOOP_MODEL_ADVISE`／`CLOOP_EFFORT_ADVISE`、`CLOOP_MODEL_MAIN`／`CLOOP_EFFORT_MAIN`。
+這個 skill 不指定模型。四個角色（主 session、工作者、顧問、init session）各做什麼、需要什麼能力，以及怎麼對照平台官方說明選模型，寫在 `$A/init.md` 的「角色與模型需求」，只有 init 選模型時要讀。
 
-- **主 session**（run）：掛好幾天。每輪只跑 `loop.sh check`、洗一個 session、送一則訊息、等、讀一行、改標題、發通知；問使用者時只轉述顧問的簡報。不寫程式、不做取捨。**模型的一個未定事項**：`start_session` 的工具說明寫它開出的 session 模型與強度不會高於主 session，但這**沒有實測**（要測得在一個弱模型的 session 裡由使用者親口叫它開強的）。所以 init 建議主 session 用三者中最強的組合當保險，run 開場開完工作者後用 `get_session` 核對實際模型，不同就報告給使用者。已實測的是：這個上限（若存在）不管 session 裡用 Agent 開的子代理（haiku/low 的 session 開得出 opus/high 的子代理），所以 reviewer、decider 用顧問的設定不受工作者的模型影響。
-- **工作者**（implement）：最重的工程工作，無人監督做完一個切片：讀規格、改多檔、跑 gate、除錯到過、請子代理審查、寫記錄、commit。做不到要正確停下並留停止記錄。需要頂尖的程式與除錯能力、嚴守協定。
-- **顧問**（advise）：最難的推理。只在有 OPEN 項目時跑：讀背景與證據，分 TECH（自己決定）或 AUTH（留給使用者），算出擋住哪些項目，寫一份給人看的簡報（發生什麼、為什麼要你決定、各選項後果、建議）。不寫程式。錯判的代價是越權或讓 loop 白停。
-- **init session**：一次性，讀規則與進度文件、改指令檔、寫設定。需要長文閱讀與嚴謹比對。
-
-對照方法：列選項前實際讀平台官方的模型總覽與 effort 說明，依工作內容選，不因費用降級；強度從官方建議的預設起步，有理由才加一級。沒查到就標「推測」。
+三個長期角色記在 repo `.claude/settings.json` 的 `env`：`CLOOP_MODEL_IMPLEMENT`／`CLOOP_EFFORT_IMPLEMENT`、`CLOOP_MODEL_ADVISE`／`CLOOP_EFFORT_ADVISE`、`CLOOP_MODEL_MAIN`／`CLOOP_EFFORT_MAIN`。
 
 # 子指令
 

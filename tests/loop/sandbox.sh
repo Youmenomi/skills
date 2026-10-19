@@ -48,7 +48,7 @@ if [ "$MODE" = init ]; then
     if [ -n "${!v:-}" ]; then ENV="$ENV${ENV:+,}\n    \"$v\": \"${!v}\""; else MISSING="$MISSING $v"; fi
   done
   ENVJSON=""; [ -n "$ENV" ] && ENVJSON=",\n  \"env\": {$ENV\n  }"
-  printf '{\n  "permissions": {\n    "allow": [\n      "Bash(%s/run-round.sh *)"\n    ]\n  }%b\n}\n' "$A" "$ENVJSON" > "$DIR/.claude/settings.json"
+  printf '{\n  "permissions": {\n    "allow": [\n      "Bash(bash %s/run-round.sh *)"\n    ]\n  }%b\n}\n' "$A" "$ENVJSON" > "$DIR/.claude/settings.json"
 else
   rm -f "$DIR/.claude/settings.json"
 fi

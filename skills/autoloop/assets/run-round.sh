@@ -6,10 +6,13 @@
 #   run-round.sh <implement|decide|sweep|check> [--model ID] [--effort L] [--stall SEC]
 #                                   [--budget USD] [--prompt FILE]
 #   run-round.sh state <key>=<value>...   merge keys into .autoloop/main.json (the run main session's)
+#   run-round.sh wait-hold [--idle SEC] [--max SEC] [--poll SEC]     block until .autoloop/hold is gone
+#   run-round.sh wait-parked [--max SEC] [--poll SEC]                block until .autoloop/parked is gone
 #
 # The repo's allow rule is `Bash(bash <assets>/run-round.sh *)`: Claude Code matches Bash rules as a
 # prefix of the whole command string, so it must start with `bash ` exactly like every call does.
-# `state` exists so the main session's other per-round write goes through the same rule.
+# `state`, `wait-hold` and `wait-parked` exist so every per-round command of the main session (and
+# the two long background waits) goes through the same rule instead of the auto-mode classifier.
 #
 # Exit codes: 0 round process finished (read the summary for its outcome)
 #             75 another round is already running in this repo
@@ -56,8 +59,14 @@ case "$ROLE" in
   sweep) ;;  # cleanup only: kill leftovers under this repo, remove dead locks, start nothing
   check) ;;  # read-only: report prerequisites, round state and what sweep would kill; changes nothing
   state) STATE_ARGS=("$@"); set -- ;;  # write .autoloop/main.json only; key=value pairs, not options
-  *) echo "usage: run-round.sh <implement|decide|sweep|check> [--model ID] [--effort L] [--stall SEC] [--budget USD] [--prompt FILE] | run-round.sh state <key>=<value>..." >&2; exit 2 ;;
+  wait-hold|wait-parked) ;;  # block until the marker is gone (exit 0) or the wait times out (exit 1); read-only
+  *) echo "usage: run-round.sh <implement|decide|sweep|check> [--model ID] [--effort L] [--stall SEC] [--budget USD] [--prompt FILE] | run-round.sh state <key>=<value>... | run-round.sh wait-hold|wait-parked [--idle SEC] [--max SEC] [--poll SEC]" >&2; exit 2 ;;
 esac
+# wait-hold / wait-parked knobs. The protocol fixes them (run.md): a hold counts as abandoned when
+# max(marker mtime, start of the wait) is HOLD_IDLE seconds ago, and the wait gives up after
+# HOLD_MAX seconds in all; a parked wait gives up after PARKED_MAX seconds. The options only exist so
+# the sandbox cases can run them in seconds.
+HOLD_IDLE=600; HOLD_MAX=3600; PARKED_MAX=86400; POLL=
 # No wall-clock timeout: a round that keeps working may take hours (cloudtick: 3–4 h with five full
 # gate runs), and killing it throws that work away. A worker is killed only when it STALLS: for
 # LOOP_STALL seconds neither its transcript (main or subagents) was written nor its descendants
@@ -84,12 +93,15 @@ while [ $# -gt 0 ]; do
     --stall) STALL=$2; shift 2 ;;
     --budget) BUDGET=$2; shift 2 ;;
     --prompt) PROMPT=$2; shift 2 ;;
+    --idle) HOLD_IDLE=$2; shift 2 ;;
+    --max) HOLD_MAX=$2; PARKED_MAX=$2; shift 2 ;;
+    --poll) POLL=$2; shift 2 ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
 done
 CLAUDE=${CLAUDE_BIN:-$HOME/.local/bin/claude}
-case "$ROLE" in check|state) ;; *) [ -x "$CLAUDE" ] || { echo "claude CLI not found at $CLAUDE" >&2; exit 2; } ;; esac
-case "$ROLE" in sweep|check|state) ;; *)
+case "$ROLE" in check|state|wait-*) ;; *) [ -x "$CLAUDE" ] || { echo "claude CLI not found at $CLAUDE" >&2; exit 2; } ;; esac
+case "$ROLE" in sweep|check|state|wait-*) ;; *)
   [ -f "$PROMPT" ] || { echo "prompt file not found: $PROMPT" >&2; exit 2; }
   R=$(echo "$ROLE" | tr a-z A-Z)
   [ -n "$MODEL" ] && [ -n "$EFFORT" ] || { echo "LOOP_MODEL_$R / LOOP_EFFORT_$R not set (and no --model/--effort): run /autoloop init to choose them" >&2; exit 2; } ;;
@@ -109,8 +121,34 @@ HOLD=$STATE/hold
 PARKED=$STATE/parked
 # .autoloop/ must be gitignored, or it would make the tree look dirty to every check.
 IGN=yes; git -C "$ROOT" check-ignore -q .autoloop/ 2>/dev/null || IGN=no
-if [ "$IGN" = no ] && [ "$ROLE" != check ]; then
-  echo ".autoloop/ is not gitignored in $ROOT: run /autoloop init" >&2; exit 2
+case "$ROLE" in check|wait-*) ;; *)
+  [ "$IGN" = yes ] || { echo ".autoloop/ is not gitignored in $ROOT: run /autoloop init" >&2; exit 2; } ;;
+esac
+mtime() { stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null || echo 0; }
+# wait-hold: the main session's wait for /autoloop resolve to finish writing (run.md "每一輪" step 0).
+# Exit 0 as soon as .autoloop/hold is gone. Exit 1 when the marker stopped being touched: resolve
+# heartbeats it with `touch -c` the whole time it holds it, so a marker whose mtime (or the start of
+# this wait, whichever is later) is HOLD_IDLE seconds old is abandoned; also after HOLD_MAX seconds in
+# all. Counting from the start of the wait matters: a marker legitimately placed early in a long round
+# is old the moment the round ends, and must not be treated as abandoned then.
+if [ "$ROLE" = wait-hold ]; then
+  T0=$(date +%s); P=${POLL:-20}
+  while [ -f "$HOLD" ]; do
+    NOW=$(date +%s); M=$(mtime "$HOLD"); [ "$M" -gt "$T0" ] && B=$M || B=$T0
+    if [ $(( NOW - B )) -ge "$HOLD_IDLE" ]; then echo "wait-hold: timeout — hold not touched for ${HOLD_IDLE}s (since $(date -u -r "$B" +%FT%TZ 2>/dev/null || date -u -d "@$B" +%FT%TZ 2>/dev/null))"; exit 1; fi
+    if [ $(( NOW - T0 )) -ge "$HOLD_MAX" ]; then echo "wait-hold: timeout — hold still present after ${HOLD_MAX}s"; exit 1; fi
+    sleep "$P"
+  done
+  echo "wait-hold: hold gone after $(( $(date +%s) - T0 ))s"; exit 0
+fi
+# wait-parked: the main session's wait while parked for the user (run.md "停下等使用者" step 3).
+# Exit 0 when .autoloop/parked is gone (resolve or the main session wrote the decision), 1 after
+# PARKED_MAX seconds with the marker still there (the main session just waits again).
+if [ "$ROLE" = wait-parked ]; then
+  T0=$(date +%s); P=${POLL:-30}
+  while [ -f "$PARKED" ] && [ $(( $(date +%s) - T0 )) -lt "$PARKED_MAX" ]; do sleep "$P"; done
+  if [ -f "$PARKED" ]; then echo "wait-parked: timeout — parked still present after ${PARKED_MAX}s"; exit 1; fi
+  echo "wait-parked: parked gone after $(( $(date +%s) - T0 ))s"; exit 0
 fi
 # state: the main session's own record (.autoloop/main.json). Each key=value is merged in: digits
 # become numbers, true/false booleans, `key=` deletes the key, anything else is a string; updatedAt is
@@ -228,17 +266,28 @@ if [ "$ROLE" = check ]; then  # init's diagnosis: same rules as a real round, no
   # What the main loop decides on, parsed here so it never hand-rolls grep/awk:
   #   open=[new:N waiting:N halt:N]  OPEN items in NEEDS-USER: not yet triaged by a decision round /
   #                                  waiting for the user with "- 等使用者：擋住 …" / "- 等使用者：全停 …"
+  #   new-ids=[NU-010 NU-011]        the IDs behind open's new: (what a decision round is about to triage)
+  #   resolved=N  RESOLVED items in NEEDS-USER (an implement round applies them first)
+  #   next=<ID>|none  the topmost TODO heading in PLAN (BLOCKED skipped): what an implement round will do
   #   pending=N   lines "- [" under "## 等你" in STATUS;   dirty=yes|no   git status --porcelain
+  #   ctx=<pct>|?  context use of the calling session (ctx-usage.sh; needs CLAUDE_CODE_SESSION_ID)
   NU=$ROOT/${LOOP_NEEDS_USER:-docs/progress/NEEDS-USER.md}; ST=$ROOT/${LOOP_STATUS_FILE:-docs/progress/STATUS.md}
+  PL=$ROOT/${LOOP_PLAN_FILE:-docs/progress/PLAN.md}
   O=$(perl -CSD -Mutf8 -ne '
-    if (/^#{2,4}\s+NU-\d+/) { push @i, {open => (/\bOPEN\b/ ? 1 : 0), w => ""}; next }
-    if (@i && /^#{1,4}\s/) { push @i, {open => 0, w => ""}; next }
+    if (my ($id) = /^#{2,4}\s+(NU-\d+)/) { push @i, {id => $id, open => (/\bOPEN\b/ ? 1 : 0), res => (/\bRESOLVED\b/ ? 1 : 0), w => ""}; next }
+    if (@i && /^#{1,4}\s/) { push @i, {id => "", open => 0, res => 0, w => ""}; next }
     $i[-1]{w} = /全停/ ? "halt" : "wait" if @i && /^-\s*等使用者[：:]/;
-    END { my %n = (new => 0, waiting => 0, halt => 0);
-          for (grep { $_->{open} } @i) { $n{ $_->{w} eq "halt" ? "halt" : $_->{w} eq "wait" ? "waiting" : "new" }++ }
-          print "new:$n{new} waiting:$n{waiting} halt:$n{halt}" }' "$NU" 2>/dev/null || echo "new:? waiting:? halt:?")
+    END { my %n = (new => 0, waiting => 0, halt => 0); my @new;
+          for (grep { $_->{open} } @i) { my $k = $_->{w} eq "halt" ? "halt" : $_->{w} eq "wait" ? "waiting" : "new"; $n{$k}++; push @new, $_->{id} if $k eq "new" }
+          my $r = grep { $_->{res} } @i;
+          print "new:$n{new} waiting:$n{waiting} halt:$n{halt}|@new|$r" }' "$NU" 2>/dev/null || echo 'new:? waiting:? halt:?||?')
+  IFS='|' read -r O NI RS <<< "$O"
+  NX=$(perl -CSD -Mutf8 -ne '
+    next unless /^#{2,4}\s+/; my @st = /\b(TODO|DONE|BLOCKED)\b/g; next unless @st && $st[-1] eq "TODO";
+    my ($id) = /^#{2,4}\s+(\S+)/; print $id; exit' "$PL" 2>/dev/null); [ -n "$NX" ] || NX=none
   PN=$(perl -CSD -Mutf8 -ne '$f = 1, next if /^##\s+等你/; $f = 0 if /^##\s/; $n++ if $f && /^- \[/; END { print $n + 0 }' "$ST" 2>/dev/null || echo "?")
   D=no; [ -n "$(git -C "$ROOT" status --porcelain 2>/dev/null)" ] && D=yes
+  CX='?'; [ -n "${CLAUDE_CODE_SESSION_ID:-}" ] && CX=$(bash "$LOOP_HOME/ctx-usage.sh" 2>/dev/null | sed -nE 's/.*pct=([0-9]+|\?).*/\1/p'); [ -n "$CX" ] || CX='?'
   # recent=[product:N other:N streak:N]: slice records by mtime (ID = file name without .md).
   # product/other count the newest 5 (ID matches LOOP_PRODUCT_IDS or not); streak = consecutive
   # non-product slices from the newest, over the newest 20. Without LOOP_PRODUCT_IDS: the ID-prefix
@@ -278,7 +327,7 @@ if [ "$ROLE" = check ]; then  # init's diagnosis: same rules as a real round, no
   fi
   sweep dry
   MK=missing; [ -f "$MARKER" ] && MK="${MV:-none}/$MB"
-  echo "check: version=$VERSION build=$BUILD marker=$MK root=$ROOT perl=$P claude=$C bgtasks=$BGTASKS round-running=$B loop-lock=$L stop=$S hold=$H hold-session=$HS parked=$K ignored=$IGN models=[$M] agents=[$AG] open=[$O] pending=$PN recent=[$RC] dirty=$D would-kill=[${KILLED# }]"
+  echo "check: version=$VERSION build=$BUILD marker=$MK root=$ROOT perl=$P claude=$C bgtasks=$BGTASKS round-running=$B loop-lock=$L stop=$S hold=$H hold-session=$HS parked=$K ignored=$IGN models=[$M] agents=[$AG] open=[$O] new-ids=[$NI] resolved=$RS next=$NX pending=$PN recent=[$RC] dirty=$D ctx=$CX would-kill=[${KILLED# }]"
   exit 0
 fi
 
