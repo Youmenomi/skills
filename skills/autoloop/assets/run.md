@@ -63,7 +63,7 @@
 
 8. **摘要固定一行**，等你清單有新增項目時，摘要下面再逐項列出新增的（一行一項，標題「新增等你的事」），並發一則非停止通知（見「通知」）；然後 `bash $RR state pending=<等你清單項數>` 更新 `.autoloop/main.json`。摘要例如：
    `#7 implement 48s US＄0.11 CONTINUE — T-04 完成（dc5e64b）| OPEN=0 待你=3 近5=產品2/其他3 ctx=12%`
-   每輪只留這一行，不要複述工作者的回報。欄位依序：輪次、角色（implement＝實作輪、decide＝決策輪）、工作者耗時、該輪 API 費用、工作者回報的 LOOP-STATUS、一句話、檔案核對結果（OPEN 數、等你清單項數、`check` 的 `recent=`：有 `LOOP_PRODUCT_IDS` 時寫 `近5=產品x/其他y`，沒設時照印前綴分布例如 `近5=OPS3 WF2`）、主 session 上下文百分比。工作者摘要的 `subagents=` 有 `killed` > 0 或 `dirty=yes` 時，一句話裡要提到。
+   每輪只留這一行，不要複述工作者的回報。欄位依序：輪次、角色（implement＝實作輪、decide＝決策輪）、工作者耗時、該輪 API 費用、工作者回報的 LOOP-STATUS、一句話、檔案核對結果（OPEN 數、等你清單項數、`check` 的 `recent=`：有 `LOOP_PRODUCT_IDS` 時寫 `近5=產品x/其他y`，沒設時照印前綴分布例如 `近5=OPS3 WF2`）、主 session 上下文百分比。工作者摘要的 `subagents=` 有 `killed` > 0 或 `dirty=yes` 時，一句話裡要提到；`queued=` 不是 `0s`（這輪先等了同機別的 repo 的實作輪，整機槽位見 RUNNER.md）就在耗時後面加 `（排隊 <n>m）`，不算停、不通知。
 
 ## 停下等使用者（停靠標記）
 

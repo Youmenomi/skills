@@ -4,7 +4,7 @@
 # /autoloop run calls it directly from the repo root. Version: VERSION next to this file.
 #
 #   run-round.sh <implement|decide|sweep|check> [--model ID] [--effort L] [--stall SEC]
-#                                   [--budget USD] [--prompt FILE]
+#                                   [--budget USD] [--prompt FILE] [--mode exclusive|shared|off]
 #   run-round.sh state <key>=<value>...   merge keys into .autoloop/main.json (the run main session's)
 #   run-round.sh wait-hold [--idle SEC] [--max SEC] [--poll SEC]     block until .autoloop/hold is gone
 #   run-round.sh wait-parked [--max SEC] [--poll SEC]                block until .autoloop/parked is gone
@@ -24,6 +24,8 @@
 #             2 bad usage / missing files / .autoloop/ not gitignored
 #
 # What it guarantees, whoever the worker is:
+#   - an implement round holds the machine slot (one flock shared by every repo on this machine)
+#     for the worker's whole life: an exclusive round runs alone, shared rounds run side by side
 #   - the worker runs in its own process group; there is no wall-clock limit: only a worker that
 #     makes no progress for LOOP_STALL seconds is killed (whole group), however long the round runs
 #   - after the worker exits, leftover processes whose cwd is inside this repo are killed
@@ -93,6 +95,7 @@ while [ $# -gt 0 ]; do
     --stall) STALL=$2; shift 2 ;;
     --budget) BUDGET=$2; shift 2 ;;
     --prompt) PROMPT=$2; shift 2 ;;
+    --mode) QMODE_OPT=$2; shift 2 ;;
     --idle) HOLD_IDLE=$2; shift 2 ;;
     --max) HOLD_MAX=$2; PARKED_MAX=$2; shift 2 ;;
     --poll) POLL=$2; shift 2 ;;
@@ -119,6 +122,57 @@ HOLD=$STATE/hold
 # decision (resolve, or the main session itself) removes it and the main session wakes up.
 # Only reported by check; it never blocks a round (the main session decides whether to start one).
 PARKED=$STATE/parked
+# Machine slot: rounds of different repos on one machine fight for CPU, and a load-sensitive gate
+# (a frame-time measurement) fails under another repo's build. So an implement round takes a
+# machine-wide slot before its worker starts: an `exclusive` round holds it alone; `shared` rounds
+# hold it together and only wait while an exclusive round runs. The slot is a flock on $MDIR/slot,
+# held by this process (fd 9) for the worker's whole life: the kernel drops it when this process
+# dies, however it dies, so nothing is ever stale and nobody heartbeats anything. Order is strict
+# first come, first served: every round writes a ticket ($MDIR/waiting/<pid>, with a microsecond
+# `since=`) before its first try, and only the oldest live ticket may try the slot (every 5 s); a
+# ticket whose pid is dead, or no longer a run-round.sh, is removed by whoever looks. So a shared
+# round that arrives after a waiting exclusive round waits behind it, and nobody is starved.
+# Decision rounds and sweep take nothing: they do not build. Every repo whose runner uses the same
+# LOOP_MACHINE_DIR queues together; the directory must be on a local disk (flock is unreliable on
+# network or synced volumes).
+# The mode of this repo's next implement round: --mode, else a [獨占]/[共用] ([exclusive]/[shared])
+# tag in the heading of the PLAN item about to run, else LOOP_QUEUE_MODE (repo env), else exclusive.
+# `off` skips the slot (a machine with one loop, or a dir that cannot be used).
+MDIR=${LOOP_MACHINE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/autoloop}
+PL=$ROOT/${LOOP_PLAN_FILE:-docs/progress/PLAN.md}
+plan_next() {  # "<ID>|<mode>" of the topmost TODO heading in PLAN (BLOCKED/DONE skipped); mode "" without a tag
+  perl -CSD -Mutf8 -ne '
+    next unless /^#{2,4}\s+/; my @st = /\b(TODO|DONE|BLOCKED)\b/g; next unless @st && $st[-1] eq "TODO";
+    my ($id) = /^#{2,4}\s+(\S+)/; my $m = /\[(獨占|exclusive)\]/i ? "exclusive" : /\[(共用|shared)\]/i ? "shared" : "";
+    print "$id|$m"; exit' "$PL" 2>/dev/null
+}
+queue_mode() {  # resolved mode (may be an invalid value: the caller reports it)
+  local m=${QMODE_OPT:-}; [ -n "$m" ] || m=$(plan_next | cut -d'|' -f2); [ -n "$m" ] || m=${LOOP_QUEUE_MODE:-exclusive}; echo "$m"
+}
+live_runner() { kill -0 "$1" 2>/dev/null && ps -o command= -p "$1" 2>/dev/null | grep -q 'run-round\.sh'; }   # pid is a live runner (not a reused pid)
+machine_state() {  # "held:<repo>/<mode>/<N>min … waiting:<n>" from the holder/ticket records of live runners; never deletes
+  local h="" w=0 f p
+  for f in "$MDIR"/holders/*; do
+    [ -f "$f" ] || continue; p=${f##*/}; live_runner "$p" || continue
+    h="$h $(basename "$(sed -n 's/^repo=//p' "$f")")/$(sed -n 's/^mode=//p' "$f")/$(( ( $(date +%s) - $(sed -n 's/^since=//p' "$f" | cut -d. -f1) ) / 60 ))min"
+  done
+  for f in "$MDIR"/waiting/*; do [ -f "$f" ] && live_runner "${f##*/}" && w=$(( w + 1 )); done
+  echo "held:${h:-none} waiting:$w" | sed 's/held: /held:/'
+}
+oldest_ticket() {  # pid of the oldest live ticket in $MDIR/waiting (by since, then pid); tickets of dead or reused pids are removed
+  perl -e '
+    my $d = shift; my @t; opendir(my $dh, $d) or exit; my @files = map { "$d/$_" } grep { /^\d+$/ } readdir $dh; closedir $dh;
+    for my $f (@files) {   # (opendir, not glob: glob would split a directory name containing a space)
+      my ($pid) = $f =~ m{/(\d+)$} or next; my $since = 0;
+      if (open my $in, "<", $f) { while (<$in>) { $since = $1 if /^since=([\d.]+)/ } close $in }
+      my $cmd = kill(0, $pid) ? `ps -o command= -p $pid 2>/dev/null` : "";
+      if ($cmd !~ /run-round\.sh/) { unlink $f; next }
+      push @t, [$since, $pid];
+    }
+    @t = sort { $a->[0] <=> $b->[0] || $a->[1] <=> $b->[1] } @t;
+    print $t[0][1] if @t' "$MDIR/waiting"
+}
+drop_dead_records() { local f; for f in "$MDIR"/holders/* "$MDIR"/waiting/*; do [ -f "$f" ] && ! live_runner "${f##*/}" && rm -f "$f"; done; }
 # .autoloop/ must be gitignored, or it would make the tree look dirty to every check.
 IGN=yes; git -C "$ROOT" check-ignore -q .autoloop/ 2>/dev/null || IGN=no
 case "$ROLE" in check|wait-*) ;; *)
@@ -272,7 +326,6 @@ if [ "$ROLE" = check ]; then  # init's diagnosis: same rules as a real round, no
   #   pending=N   lines "- [" under "## 等你" in STATUS;   dirty=yes|no   git status --porcelain
   #   ctx=<pct>|?  context use of the calling session (ctx-usage.sh; needs CLAUDE_CODE_SESSION_ID)
   NU=$ROOT/${LOOP_NEEDS_USER:-docs/progress/NEEDS-USER.md}; ST=$ROOT/${LOOP_STATUS_FILE:-docs/progress/STATUS.md}
-  PL=$ROOT/${LOOP_PLAN_FILE:-docs/progress/PLAN.md}
   O=$(perl -CSD -Mutf8 -ne '
     if (my ($id) = /^#{2,4}\s+(NU-\d+)/) { push @i, {id => $id, open => (/\bOPEN\b/ ? 1 : 0), res => (/\bRESOLVED\b/ ? 1 : 0), w => ""}; next }
     if (@i && /^#{1,4}\s/) { push @i, {id => "", open => 0, res => 0, w => ""}; next }
@@ -282,9 +335,11 @@ if [ "$ROLE" = check ]; then  # init's diagnosis: same rules as a real round, no
           my $r = grep { $_->{res} } @i;
           print "new:$n{new} waiting:$n{waiting} halt:$n{halt}|@new|$r" }' "$NU" 2>/dev/null || echo 'new:? waiting:? halt:?||?')
   IFS='|' read -r O NI RS <<< "$O"
-  NX=$(perl -CSD -Mutf8 -ne '
-    next unless /^#{2,4}\s+/; my @st = /\b(TODO|DONE|BLOCKED)\b/g; next unless @st && $st[-1] eq "TODO";
-    my ($id) = /^#{2,4}\s+(\S+)/; print $id; exit' "$PL" 2>/dev/null); [ -n "$NX" ] || NX=none
+  NX=$(plan_next | cut -d'|' -f1); [ -n "$NX" ] || NX=none
+  # machine=[mode:<exclusive|shared|off> held:<repo>/<mode>/<age> … waiting:<n>]: the mode this repo's
+  # next implement round would take, and who holds / waits for the machine slot right now.
+  QM=$(queue_mode); case "$QM" in exclusive|shared|off) ;; *) QM="invalid($QM)" ;; esac
+  MS=$(machine_state)
   PN=$(perl -CSD -Mutf8 -ne '$f = 1, next if /^##\s+等你/; $f = 0 if /^##\s/; $n++ if $f && /^- \[/; END { print $n + 0 }' "$ST" 2>/dev/null || echo "?")
   D=no; [ -n "$(git -C "$ROOT" status --porcelain 2>/dev/null)" ] && D=yes
   CX='?'; [ -n "${CLAUDE_CODE_SESSION_ID:-}" ] && CX=$(bash "$LOOP_HOME/ctx-usage.sh" 2>/dev/null | sed -nE 's/.*pct=([0-9]+|\?).*/\1/p'); [ -n "$CX" ] || CX='?'
@@ -327,15 +382,78 @@ if [ "$ROLE" = check ]; then  # init's diagnosis: same rules as a real round, no
   fi
   sweep dry
   MK=missing; [ -f "$MARKER" ] && MK="${MV:-none}/$MB"
-  echo "check: version=$VERSION build=$BUILD marker=$MK root=$ROOT perl=$P claude=$C bgtasks=$BGTASKS round-running=$B loop-lock=$L stop=$S hold=$H hold-session=$HS parked=$K ignored=$IGN models=[$M] agents=[$AG] open=[$O] new-ids=[$NI] resolved=$RS next=$NX pending=$PN recent=[$RC] dirty=$D ctx=$CX would-kill=[${KILLED# }]"
+  echo "check: version=$VERSION build=$BUILD marker=$MK root=$ROOT perl=$P claude=$C bgtasks=$BGTASKS round-running=$B loop-lock=$L stop=$S hold=$H hold-session=$HS parked=$K ignored=$IGN models=[$M] agents=[$AG] open=[$O] new-ids=[$NI] resolved=$RS next=$NX pending=$PN recent=[$RC] dirty=$D ctx=$CX machine=[mode:$QM $MS] would-kill=[${KILLED# }]"
   exit 0
 fi
 
 if [ "$ROLE" = sweep ]; then
   sweep; NOTE=""
+  drop_dead_records
   if [ -f "$ROOT/.loop.lock" ]; then NOTE=" lock=removed($(head -c 120 "$ROOT/.loop.lock" | tr '\n' ' '))"; rm -f "$ROOT/.loop.lock"; fi
   rm -f "$RUNLOCK"
   echo "sweep: killed=[${KILLED# }]$NOTE"; exit 0
+fi
+
+# --- machine slot (implement only; see MDIR above) -------------------------------
+QMODE=none; QUEUED=0; HOLDER=""
+if [ "$ROLE" = implement ]; then
+  QMODE=$(queue_mode)
+  case "$QMODE" in exclusive|shared|off) ;; *) echo "bad queue mode '$QMODE' (--mode, PLAN tag or LOOP_QUEUE_MODE): exclusive, shared or off" >&2; rm -f "$RUNLOCK"; exit 2 ;; esac
+fi
+if [ "$ROLE" = implement ] && [ "$QMODE" != off ]; then
+  # (checked with touch first: a failed redirection on exec would end a non-interactive shell outright)
+  if ! mkdir -p "$MDIR/holders" "$MDIR/waiting" 2>/dev/null || ! touch "$MDIR/slot" 2>/dev/null; then
+    echo "machine slot dir not usable: $MDIR (set LOOP_MACHINE_DIR, or LOOP_QUEUE_MODE=off)" >&2; rm -f "$RUNLOCK"; exit 2
+  fi
+  exec 9>>"$MDIR/slot"
+  T0=$(date +%s); TICKET=$MDIR/waiting/$$
+  # The ticket goes down before the first try, so a round that arrives while others wait never
+  # overtakes them, whatever the slot would allow right now. since= is microseconds (Time::HiRes).
+  SINCE=$(perl -MTime::HiRes=time -e 'printf "%.6f", time')
+  write_ticket() { printf 'repo=%s\nmode=%s\npid=%s\nsince=%s\n' "$ROOT" "$QMODE" "$$" "$SINCE" > "$TICKET"; }
+  write_ticket
+  on_wait_signal() {   # TaskStop / kill while waiting: nothing was started, leave nothing behind
+    trap - TERM INT HUP; kill "${SP:-}" 2>/dev/null; wait "${SP:-}" 2>/dev/null; rm -f "$RUNLOCK" "$TICKET"
+    echo "$TS $ROLE $MODEL exit=130 0s queued=$(( $(date +%s) - T0 ))s interrupted | LOOP-STATUS: INTERRUPTED — run-round was stopped while waiting for the machine slot; no worker started" | tee "$SUM"
+    exit 130
+  }
+  SP=; trap on_wait_signal TERM INT HUP
+  # try_slot: non-blocking LOCK_SH (shared) or LOCK_EX (exclusive) on fd 9. A lock taken here stays
+  # with this process after perl exits (it belongs to the open file, which fd 9 keeps). Only the
+  # oldest live ticket tries, every 5 s; polling instead of a blocking flock lets the wait notice STOP
+  # and hold, and leaves no blocked child behind when this process is killed outright.
+  try_slot() {
+    perl -MFcntl=:flock -e 'open(my $s, ">&=", 9) or die; flock($s, ($ARGV[0] eq "shared" ? LOCK_SH : LOCK_EX) | LOCK_NB) or exit 1' "$QMODE"
+  }
+  ABORT=""; SAID=""
+  while ! { [ "$(oldest_ticket)" = "$$" ] && try_slot; }; do
+    [ -n "$SAID" ] || { echo "QUEUED: waiting for the machine slot (mode=$QMODE; $(machine_state))"; SAID=1; }
+    # STOP appeared (the user, or a new main session taking over): the worker would only report
+    # STOPPED, so report it here and start nothing. A hold: resolve wants the gap, exit 76 like a
+    # round that never started (the main session waits for the hold, then starts over).
+    [ -e "$ROOT/STOP" ] && { ABORT=stop; break; }
+    [ -f "$HOLD" ] && { ABORT=hold; break; }
+    sleep 5 & SP=$!; wait "$SP"; SP=
+    [ -f "$TICKET" ] || write_ticket   # removed by mistake (a transient ps failure elsewhere)? same place in line
+  done
+  trap - TERM INT HUP; rm -f "$TICKET"
+  QUEUED=$(( $(date +%s) - T0 ))
+  if [ "$ABORT" = hold ]; then
+    echo "HOLD: $(head -c 200 "$HOLD" | tr '\n' ' ') — not starting a round (waited ${QUEUED}s for the machine slot)" >&2
+    rm -f "$RUNLOCK"; exit 76
+  elif [ "$ABORT" = stop ]; then
+    BY=$(sed -nE 's/.*(^|[[:space:]])by=([A-Za-z]+).*/\2/p' "$ROOT/STOP" 2>/dev/null | head -1); [ -n "$BY" ] || BY=user
+    D=no; [ -n "$(git -C "$ROOT" status --porcelain 2>/dev/null)" ] && D=yes
+    echo "$TS $ROLE $MODEL exit=0 0s queued=${QUEUED}s turns=0 cost=\$0 is_error=false denials=0 subagents=[none] dirty=$D killed=[] | LOOP-STATUS: STOPPED — STOP (by=$BY) appeared while waiting for the machine slot; worker not started" | tee "$SUM"
+    rm -f "$RUNLOCK"; exit 0
+  fi
+  HOLDER=$MDIR/holders/$$; printf 'repo=%s\nmode=%s\npid=%s\nsince=%s\n' "$ROOT" "$QMODE" "$$" "$(date +%s)" > "$HOLDER"
+  drop_dead_records   # records of runners that died without cleaning up (kill -9)
+  # The slot may have been won between the last hold check and now: honour a hold placed meanwhile.
+  if [ -f "$HOLD" ]; then
+    echo "HOLD: $(head -c 200 "$HOLD" | tr '\n' ' ') — not starting a round (waited ${QUEUED}s for the machine slot)" >&2
+    rm -f "$RUNLOCK" "$HOLDER"; exit 76
+  fi
 fi
 
 # --- launch the worker in its own process group --------------------------------
@@ -345,21 +463,23 @@ export BASH_MAX_TIMEOUT_MS=${BASH_MAX_TIMEOUT_MS:-$(( BASH_MAX * 1000 ))} BASH_D
 # A known session id tells us where the worker's transcript is (progress signal for the stall check).
 SID=$(uuidgen 2>/dev/null || cat /proc/sys/kernel/random/uuid 2>/dev/null); SID=$(echo "$SID" | tr A-Z a-z)
 SID_ARGS=(); [ -n "$SID" ] && SID_ARGS=(--session-id "$SID")
-perl -e 'setpgrp(0,0); exec @ARGV or die "exec: $!"' -- \
+# fd 9 (the slot) is closed for the worker: a leftover child must not carry the lock after this
+# process is gone. LOOP_MACHINE_SLOT tells the repo's harness what the slot guarantees this round.
+LOOP_MACHINE_SLOT=$QMODE perl -e 'setpgrp(0,0); exec @ARGV or die "exec: $!"' -- \
   "$CLAUDE" -p "$(cat "$PROMPT")" ${SID_ARGS[@]+"${SID_ARGS[@]}"} \
   --permission-mode auto --permission-prompts none \
   --model "$MODEL" --effort "$EFFORT" --max-budget-usd "$BUDGET" \
-  --output-format json > "$OUT" 2> "$ERR" < /dev/null &
+  --output-format json > "$OUT" 2> "$ERR" < /dev/null 9>&- &
 PID=$!
-echo "round started: role=$ROLE model=$MODEL effort=$EFFORT pid=$PID stall=${STALL}s budget=\$$BUDGET bgtasks=$BGTASKS bash-max=$(( BASH_MAX_TIMEOUT_MS / 1000 ))s session=${SID:-unknown} log=$OUT"
+echo "round started: role=$ROLE model=$MODEL effort=$EFFORT pid=$PID stall=${STALL}s budget=\$$BUDGET bgtasks=$BGTASKS bash-max=$(( BASH_MAX_TIMEOUT_MS / 1000 ))s slot=$QMODE queued=${QUEUED}s session=${SID:-unknown} log=$OUT"
 # If this script is stopped (TaskStop, Ctrl-C, kill), take the worker group down with it.
 # The stopper (TaskStop) may SIGKILL this script moments after the TERM, so do the
 # cheap, important things first: free the locks and write the summary; sweep last.
 on_signal() {
   trap - TERM INT HUP
   kill -TERM -- "-$PID" 2>/dev/null
-  rm -f "$ROOT/.loop.lock" "$RUNLOCK" "$LEDGER" "$LEDGER.tmp"
-  echo "$TS $ROLE $MODEL exit=130 $(( $(date +%s) - START ))s interrupted | LOOP-STATUS: INTERRUPTED — run-round was stopped by a signal; worker group $PID killed" | tee "$SUM"
+  rm -f "$ROOT/.loop.lock" "$RUNLOCK" "$LEDGER" "$LEDGER.tmp" ${HOLDER:+"$HOLDER"}
+  echo "$TS $ROLE $MODEL exit=130 $(( $(date +%s) - START ))s queued=${QUEUED}s interrupted | LOOP-STATUS: INTERRUPTED — run-round was stopped by a signal; worker group $PID killed" | tee "$SUM"
   kill -KILL -- "-$PID" 2>/dev/null
   sweep
   exit 130
@@ -436,7 +556,7 @@ ELAPSED=$(( $(date +%s) - START ))
 sweep
 LOCK_NOTE=""
 if [ -f "$ROOT/.loop.lock" ]; then LOCK_NOTE=" lock=removed($(head -c 120 "$ROOT/.loop.lock" | tr '\n' ' '))"; rm -f "$ROOT/.loop.lock"; fi
-rm -f "$RUNLOCK" "$LEDGER" "$LEDGER.tmp"
+rm -f "$RUNLOCK" "$LEDGER" "$LEDGER.tmp" ${HOLDER:+"$HOLDER"}
 
 # --- summary --------------------------------------------------------------------
 if [ "$STALLED" = 1 ]; then
@@ -467,7 +587,7 @@ fi
 # dirty=yes|no: the worker left uncommitted changes (a half-done slice nobody recorded, or the
 # protocol's own stop record alongside its leftovers; the main loop tells them apart via check's open=).
 DIRTY=no; [ -n "$(git -C "$ROOT" status --porcelain 2>/dev/null)" ] && DIRTY=yes
-SUMMARY="$TS $ROLE $MODEL exit=$EXIT ${ELAPSED}s turns=$TURNS cost=\$$COST is_error=$IS_ERR denials=$DENIALS subagents=[$SUBAGENTS] dirty=$DIRTY killed=[${KILLED# }]$LOCK_NOTE | $STATUS"
+SUMMARY="$TS $ROLE $MODEL exit=$EXIT ${ELAPSED}s queued=${QUEUED}s turns=$TURNS cost=\$$COST is_error=$IS_ERR denials=$DENIALS subagents=[$SUBAGENTS] dirty=$DIRTY killed=[${KILLED# }]$LOCK_NOTE | $STATUS"
 echo "$SUMMARY" | tee "$SUM"
 [ "$STALLED" = 1 ] && exit 124
 exit 0

@@ -37,20 +37,15 @@
 - 之後：先把腳本層情境（CASES.md 分層表：2、18、30、38、43、45、49）寫成 `tests/loop/run-script-cases.sh`，讓 `release.sh` 直接呼叫；再用假 `claude`（`CLAUDE_BIN`）把工作者層的機制情境寫成自動測試，接進 CI。
 - 發布前必跑沙盒的規則在 `changes/README.md` 與 `release.sh` 的 `tested:` 門檻，在別的資料夾改本 repo 時也一樣（只跑 `check.sh` 不夠）。
 
-## 跨 repo 的輪次排隊（避免效能量測互相干擾）
+## 跨 repo 的輪次排隊（已做：整機槽位，2026-10-27）
 
-問題（2026-10-14）：多個 repo 同時跑 loop 時，一邊的建置／測試會干擾另一邊對負載敏感的量測（threejs-character 的髮片成本、整幀、首次載入；NU-015 記錄的波動到 ±50%），造成誤判 FAIL。目前先手動錯開。
+做法在 `skills/autoloop/assets/RUNNER.md`「整機槽位」：`run-round.sh implement` 用 `~/.cache/autoloop/slot` 的 flock（共用 `LOCK_SH`、獨占 `LOCK_EX`，執行器程序持有到工作者結束；`waiting/<pid>` 票決定嚴格先來先跑）；模式來自 PLAN 標記 `[獨占]`／`[共用]`、`LOOP_QUEUE_MODE`、預設獨占；決策輪不排。測試 `tests/loop/slot-cases.sh`（情境 74–78）。
 
-結論：做**全機共用的排隊表**，單位是整輪（不是 gate 裡的步驟），所以 AI 臨時跑的指令也涵蓋在內。
-
-- 排隊表在全機共用位置（例如 `~/.cache/autoloop/queue/`），每輪登記：序號、共用／獨占、repo、pid。每筆由該輪程序持有檔案鎖（perl flock），程序結束就自動釋放，看到沒鎖的登記直接清掉。
-- 規則：共用＝前面沒有獨占在排或在跑就開始，可與其他共用並行；獨占＝排第一且沒有任何輪次在跑才開始，跑的期間全部等；獨占排隊時後來的共用不能插隊（不會餓死）。
-- 協定寫進 RUNNER.md，任何平台的執行器照同一目錄讀寫就能一起排隊。
-- 摘要加排隊時間（例如 `queued=12m`）；逾時從開始跑才算。
-- 管不到使用者手動指令、其他 session、Codex 等：量效能時照樣記錄系統負載。
-- 待決定：(1) 模式怎麼宣告——建議 repo 預設（env `LOOP_QUEUE_MODE`）加 PLAN 項目標記 `[獨占]`／`[共用]` 覆蓋，決策輪一律共用；threejs-character 預設獨占、slots-daggers 預設共用。(2) 排隊上限——建議不設上限，等超過約 2 小時就通知使用者。
-- 討論過但不採用：只在 gate 的量測步驟獨占（B 方案）——AI 除錯時直接跑的 `npm test`、`npx` 等不經 gate 腳本，會漏；量測時 SIGSTOP 暫停其他工作者——`claude -p` 的 API 連線與測試計時會出問題。
-- 相關：效能政策也可另外調整（每切片成本只記錄、成本翻倍才擋；三角形數、draw call、貼圖記憶體、首次載入大小維持硬性預算；整幀效能集中到 P4-03），這屬於各 repo 的驗收條件，由使用者在該 repo 決定。
+還沒做、看需要再做：
+- 排隊上限或等太久的通知（原建議：不設上限，等超過約 2 小時通知使用者）。目前主 session 看摘要的 `queued=` 才知道。
+- 側欄標題看不出「排隊中」：等待發生在執行器裡，主 session 只看到這輪比較久。要顯示得加結束碼或讓主 session 讀 `check` 的 `machine=`。
+- 決策輪與 `claude -p` 啟動本身的尖峰沒排；各 repo「負載高就停」的開場門檻要自己改成看 `LOOP_MACHINE_SLOT` 並等待重試（init 會建議）。
+- 效能政策（每切片成本只記錄、成本翻倍才擋…）屬各 repo 的驗收條件，由使用者在該 repo 決定。
 
 ## 其他平台
 
