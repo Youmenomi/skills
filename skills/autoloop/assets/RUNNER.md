@@ -14,7 +14,7 @@
 - repo 根目錄 = 目前目錄所在的 git 根目錄（可用 `LOOP_ROOT` 覆寫）。
 - `implement` 用 skill 的 `implement.md` 當 prompt，`decide` 用 `decide.md`；`--prompt` 可換。
 - 模型與強度：`--model`／`--effort` 優先，否則 `LOOP_MODEL_IMPLEMENT`／`LOOP_EFFORT_IMPLEMENT`（或 `_DECIDE`）。**沒有後備預設**：兩者都沒有就印出缺哪個、請使用者跑 `/autoloop init`，結束碼 2。
-- `LOOP_STALL`（秒，預設 1800：多久沒進展算停滯，見「隔離與終止」）、`LOOP_BUDGET`（美元，預設 20，平台不支援費用上限就忽略並在 `check` 註明；這是忙著卻做不完的工作者的唯一上限，一定要帶）、`LOOP_BASH_MAX`（秒，預設 7200：單次前景指令上限）、`LOOP_SWEEP_PATTERN`（殘留程序名單，正規式）、`LOOP_BACKGROUND_TASKS`（設 `1` 才讓工作者有背景子代理與背景指令，預設關）、`LOOP_QUEUE_MODE`（整機槽位的模式，`exclusive`｜`shared`｜`off`，預設 `exclusive`；見「整機槽位」）、`LOOP_MACHINE_DIR`（槽位目錄，預設 `$XDG_CACHE_HOME/autoloop` 即 `~/.cache/autoloop`，必須在本機磁碟）。
+- `LOOP_STALL`（秒，預設 1800：多久沒進展算停滯，見「隔離與終止」）、`LOOP_BUDGET`（美元，預設 20，平台不支援費用上限就忽略並在 `check` 註明；這是忙著卻做不完的工作者的唯一上限，一定要帶）、`LOOP_BASH_MAX`（秒，預設 7200：單次前景指令上限）、`LOOP_SWEEP_PATTERN`（殘留程序名單，正規式）、`LOOP_BACKGROUND_TASKS`（設 `1` 才讓工作者有背景子代理與背景指令，預設關）、`LOOP_QUEUE_MODE`（整機槽位的模式，`exclusive`｜`shared`｜`off`，預設 `shared`，一般不必設；見「整機槽位」）、`LOOP_MACHINE_DIR`（槽位目錄，預設 `$XDG_CACHE_HOME/autoloop` 即 `~/.cache/autoloop`，必須在本機磁碟）。
 - 結束碼：`0` 工作者已結束（結果看摘要）；`75` 另一輪在跑；`76` 暫停中（見下）；`77` 版本或 build 和 repo 標記不符（見下）；`124` 停滯被終止；`130` 被中斷；`2` 參數錯誤或缺檔；`1` 只有 `wait-hold`／`wait-parked` 用：等到逾時標記還在。
 
 ## 2. 必須保證的行為
@@ -33,10 +33,10 @@
 - 這個標記由 `/autoloop resolve` 在收齊使用者的決定後放、寫完後刪（內容一行 JSON，`session` 是它的 session id）：它保證 resolve 寫入時沒有輪次在跑，也不會有新的一輪開始。主 session 在輪次空檔看到標記只等 10 分鐘，到期而 STOP 不是 resolve 放的就清掉它繼續；resolve 寫入前以 `check` 的 `hold-session` 確認標記還是自己的，不是就不寫、重放再等。
 
 **整機槽位：同一台機器上的實作輪互相排隊**
-- 同一台機器上多個 repo 的實作輪會搶 CPU，對負載敏感的 gate（效能量測）會因別的 repo 在建置而誤判。所以 `implement` 在啟動工作者之前先取得**整機**槽位，放在 `LOOP_MACHINE_DIR`（所有 repo 共用；目錄不同就各排各的）。兩種模式：`exclusive`（獨占：整機只有它一個實作輪，等所有共用輪結束才開始，跑的期間誰都不開）、`shared`（共用：可與其他共用輪並行，只在獨占輪在跑或在等時等待）。`decide`、`sweep`、`check` 不拿槽位（不建置）。
-- 模式的來源，優先順序：`--mode`（測試用）；PLAN 即將做的那一項（`check` 的 `next=`）標題裡的 `[獨占]`／`[共用]`（也接受 `[exclusive]`／`[shared]`）；repo `env` 的 `LOOP_QUEUE_MODE`；都沒有就 `exclusive`。`off` 完全不拿（單一 loop 的機器，或目錄不能用）。其他值：結束碼 2。
+- 同一台機器上多個 repo 的實作輪會搶 CPU，對負載敏感的 gate（效能量測）會因別的 repo 在建置而誤判。所以 `implement` 在啟動工作者之前先取得**整機**槽位，放在 `LOOP_MACHINE_DIR`（所有 repo 共用；目錄不同就各排各的）。兩種模式：`exclusive`（獨占：整機只有它一個實作輪，等所有共用輪結束才開始，跑的期間誰都不開）、`shared`（共用：可與其他共用輪並行，只在獨占輪在跑或在等時等待）。**預設共用**：只有 PLAN 標題標了 `[獨占]` 的項目（驗收含效能量測之類對負載敏感的檢查）那一輪獨占，其餘全部共用，不需要任何設定。`decide`、`sweep`、`check` 不拿槽位（不建置）。
+- 模式的來源，優先順序：`--mode`（測試用）；PLAN 即將做的那一項（`check` 的 `next=`）標題裡的 `[獨占]`／`[共用]`（也接受 `[exclusive]`／`[shared]`）；repo `env` 的 `LOOP_QUEUE_MODE`（可選：`off` 讓這個 repo 不排、`exclusive` 讓每一輪都獨占）；都沒有就 `shared`。`off` 完全不拿（單一 loop 的機器，或目錄不能用）。其他值：結束碼 2。
 - 實作方式（參考實作）：`$LOOP_MACHINE_DIR/slot` 一個檔，用 flock：共用拿 `LOCK_SH`、獨占拿 `LOCK_EX`，由執行器程序本身持有到工作者結束（程序死了核心自動放，不需要心跳、沒有殘留判定）。順序用票：每一輪在第一次試槽位**之前**先寫 `waiting/<pid>`（`since=` 微秒時間戳），只有**最舊的活票**可以試槽位（每 5 秒一次），其他人只看自己是不是最舊的；票的 pid 死了、或已經不是 `run-round.sh`（pid 被回收）就由看到的人刪掉。所以嚴格先來先跑：後到的共用輪排在等待中的獨占輪後面，沒有人餓死，也不需要另外的 gate 鎖。工作者程序**不得繼承**持鎖的描述子（殘留子程序不能把鎖帶走）。等待不是阻塞式 flock，而是每 5 秒非阻塞試一次，所以等待中看得到兩件事：`STOP` 出現（使用者放的，或新主 session 接手）→ 不啟動工作者，寫一行 `LOOP-STATUS: STOPPED — STOP (by=<誰>) appeared while waiting …` 的摘要、結束碼 0（主 session 照 STOPPED 處理，省一次工作者啟動，接手也不會卡在排隊上）；`.autoloop/hold` 出現 → 結束碼 76（resolve 要的空檔立刻給它）。等待期間被停止（TaskStop、訊號）：不啟動工作者、寫 `INTERRUPTED` 摘要、結束碼 130，不留任何記錄。拿到槽位後再看一次 hold（最後一次輪詢到拿到之間可能放了）；順手刪掉 pid 已死或被回收的 `holders/`、`waiting/` 記錄（`kill -9` 留下的），`sweep` 也會刪。
-- 已知限制：模式看的是 `check` 的 `next=` 那一項，但工作者開場若先套用 RESOLVED 項目或插入「需求：」項目，實際做的可能是新插到最上面的那一項；它沒有標記就該用 repo 預設，這時拿到的可能是前一個最上面項目的標記。要讓某個項目一定獨占，就在它插入時就帶標記。
+- 已知限制：模式看的是 `check` 的 `next=` 那一項，但工作者開場若先套用 RESOLVED 項目或插入「需求：」項目，實際做的可能是新插到最上面的那一項；它沒有標記就該是共用，這時拿到的可能是前一個最上面項目的 `[獨占]`（多等了一下，無害）；反過來新插的項目標了 `[獨占]` 而前一項沒有，這一輪會以共用跑它。要讓某個項目一定獨占，就在它插入時就帶標記。
 - 顯示：拿不到就先印一行 `QUEUED: waiting for the machine slot (mode=<m>; held:<repo>/<mode>/<分鐘>min … waiting:<n>)`（`waiting` 含自己的票），然後每 5 秒再試；啟動行印 `slot=<exclusive|shared|off|none> queued=<秒>s`（`none`＝決策輪），摘要也印 `queued=`。`check` 印 `machine=[mode:<這個 repo 下一輪會用的模式> held:<持有者們>|none waiting:<n>]`，持有者與等待者的記錄放 `holders/<pid>`、`waiting/<pid>`（內容 `repo=`、`mode=`、`pid=`、`since=` 各一行；`waiting/` 的 `since=` 是微秒，也是票的順序），pid 已死或不是執行器的一律略過。
 - 工作者環境帶 `LOOP_MACHINE_SLOT=<exclusive|shared|off>`（決策輪 `none`），repo 的開場檢查可以據此分辨高負載是同機別的 loop（`exclusive` 時不可能）還是其他來源。停滯時間從拿到槽位才開始算，排隊不算進工作者的時間。
 

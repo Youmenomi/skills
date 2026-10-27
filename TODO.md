@@ -39,7 +39,7 @@
 
 ## 跨 repo 的輪次排隊（已做：整機槽位，2026-10-27）
 
-做法在 `skills/autoloop/assets/RUNNER.md`「整機槽位」：`run-round.sh implement` 用 `~/.cache/autoloop/slot` 的 flock（共用 `LOCK_SH`、獨占 `LOCK_EX`，執行器程序持有到工作者結束；`waiting/<pid>` 票決定嚴格先來先跑）；模式來自 PLAN 標記 `[獨占]`／`[共用]`、`LOOP_QUEUE_MODE`、預設獨占；決策輪不排。測試 `tests/loop/slot-cases.sh`（情境 74–78）。
+做法在 `skills/autoloop/assets/RUNNER.md`「整機槽位」：`run-round.sh implement` 用 `~/.cache/autoloop/slot` 的 flock（共用 `LOCK_SH`、獨占 `LOCK_EX`，執行器程序持有到工作者結束；`waiting/<pid>` 票決定嚴格先來先跑）；預設共用，只有 PLAN 標題標 `[獨占]` 的項目那一輪獨占（`[共用]`、`LOOP_QUEUE_MODE` 可覆寫，`off` 不排）；決策輪不排。測試 `tests/loop/slot-cases.sh`（情境 74–78）。
 
 還沒做、看需要再做：
 - 排隊上限或等太久的通知（原建議：不設上限，等超過約 2 小時通知使用者）。目前主 session 看摘要的 `queued=` 才知道。

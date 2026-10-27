@@ -25,7 +25,8 @@
 #
 # What it guarantees, whoever the worker is:
 #   - an implement round holds the machine slot (one flock shared by every repo on this machine)
-#     for the worker's whole life: an exclusive round runs alone, shared rounds run side by side
+#     for the worker's whole life: a round whose PLAN item is tagged [獨占] runs alone, every
+#     other round shares the machine with the other repos' shared rounds
 #   - the worker runs in its own process group; there is no wall-clock limit: only a worker that
 #     makes no progress for LOOP_STALL seconds is killed (whole group), however long the round runs
 #   - after the worker exits, leftover processes whose cwd is inside this repo are killed
@@ -136,7 +137,9 @@ PARKED=$STATE/parked
 # LOOP_MACHINE_DIR queues together; the directory must be on a local disk (flock is unreliable on
 # network or synced volumes).
 # The mode of this repo's next implement round: --mode, else a [獨占]/[共用] ([exclusive]/[shared])
-# tag in the heading of the PLAN item about to run, else LOOP_QUEUE_MODE (repo env), else exclusive.
+# tag in the heading of the PLAN item about to run, else LOOP_QUEUE_MODE (optional repo env), else
+# shared. So only a PLAN item tagged [獨占] (its acceptance measures performance) runs alone; every
+# other round shares the machine, and nothing needs to be configured.
 # `off` skips the slot (a machine with one loop, or a dir that cannot be used).
 MDIR=${LOOP_MACHINE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/autoloop}
 PL=$ROOT/${LOOP_PLAN_FILE:-docs/progress/PLAN.md}
@@ -147,7 +150,7 @@ plan_next() {  # "<ID>|<mode>" of the topmost TODO heading in PLAN (BLOCKED/DONE
     print "$id|$m"; exit' "$PL" 2>/dev/null
 }
 queue_mode() {  # resolved mode (may be an invalid value: the caller reports it)
-  local m=${QMODE_OPT:-}; [ -n "$m" ] || m=$(plan_next | cut -d'|' -f2); [ -n "$m" ] || m=${LOOP_QUEUE_MODE:-exclusive}; echo "$m"
+  local m=${QMODE_OPT:-}; [ -n "$m" ] || m=$(plan_next | cut -d'|' -f2); [ -n "$m" ] || m=${LOOP_QUEUE_MODE:-shared}; echo "$m"
 }
 live_runner() { kill -0 "$1" 2>/dev/null && ps -o command= -p "$1" 2>/dev/null | grep -q 'run-round\.sh'; }   # pid is a live runner (not a reused pid)
 machine_state() {  # "held:<repo>/<mode>/<N>min … waiting:<n>" from the holder/ticket records of live runners; never deletes

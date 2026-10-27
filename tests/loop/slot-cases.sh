@@ -1,5 +1,5 @@
 #!/bin/bash
-# slot-cases.sh — script-layer cases 74–77 of tests/loop/CASES.md (the machine slot), automated.
+# slot-cases.sh — script-layer cases 74–78 of tests/loop/CASES.md (the machine slot), automated.
 # Builds its own sandboxes (.sandbox/slot-<ts>-{a,b,c,d}) and a private LOOP_MACHINE_DIR, runs
 # rounds with the fake worker (tests/loop/fake-claude.sh, so nothing calls claude and nothing costs),
 # and checks the summaries, `check` output and the holder/waiter records. Exit 0 = all passed.
@@ -52,8 +52,12 @@ sum_ok() { summary "$1" | grep -q "LOOP-STATUS: CONTINUE"; }
 machine_of() { chk "$1" | sed -nE 's/.*machine=\[([^]]*)\].*/\1/p'; }
 alive_holders() { local f c=0; for f in "$LOOP_MACHINE_DIR"/holders/*; do [ -f "$f" ] && kill -0 "${f##*/}" 2>/dev/null && c=$(( c + 1 )); done; echo $c; }
 pkill_fake() { pkill -9 -f "fake-claude.sh" 2>/dev/null; }   # stray fake workers (an orphan from a kill -9 case)
+# no_wait <label>: the round took the slot at once — no QUEUED line, and queued= at most 1 s (the perl spawns between T0 and the
+# acquisition can straddle a second boundary on a loaded machine, so 0s is not guaranteed without any waiting)
+no_wait() { local q; q=$(field "$1" queued); q=${q%s}; ! grep -q " QUEUED:" "$OUT/$1.out" && [ "${q:-99}" -le 1 ]; }
 
-echo "74 exclusive rounds queue"
+echo "74 exclusive rounds queue (mode from the [獨占] tag on the PLAN item)"
+for n in a b; do perl -pi -e 's/^### T-01 (.*) — TODO$/### T-01 $1 [獨占] — TODO/' "$(sb $n)/docs/progress/PLAN.md"; done
 round a 8; PA=$PID; sleep 1.5
 round b 2; PB=$PID; sleep 1.5
 M=$(machine_of b)
@@ -61,7 +65,7 @@ want "check shows the holder and one waiter" "[[ '$M' == 'mode:exclusive held:sl
 want "waiter's own round.pid is set while it waits" "[ -f '$(sb b)/.autoloop/round.pid' ]"
 wait $PA; RA=$?; wait $PB; RB=$?; fin a b
 want "both rounds exit 0" "[ $RA = 0 ] && [ $RB = 0 ]"
-want "a ran at once (queued=0s)" "[ '$(field a queued)' = 0s ]"
+want "a ran at once (no QUEUED line, queued≤1s)" "no_wait a"
 want "b printed QUEUED with the holder (waiting counts its own ticket)" "grep -q 'QUEUED: waiting for the machine slot (mode=exclusive; held:slot-$TS-a/exclusive/0min waiting:1)' '$OUT/b.out'"
 QB=$(field b queued); QB=${QB%s}
 want "b waited for a (queued≈6–16s incl. a's sweep and the 5 s poll: $QB)" "[ '${QB:-0}' -ge 4 ] && [ '${QB:-0}' -le 18 ]"
@@ -70,6 +74,7 @@ want "started line carries slot= and queued=" "grep -q 'slot=exclusive queued=' 
 want "summaries say CONTINUE" "sum_ok a && sum_ok b"
 want "no holder or waiter left" "[ -z \"\$(leftover)\" ]"
 want "check afterwards: held:none waiting:0" "[[ '$(machine_of a)' == 'mode:exclusive held:none waiting:0' ]]"
+for n in a b; do git -C "$(sb $n)" checkout -q -- docs/progress/PLAN.md; done
 
 echo "75 shared rounds run together; a waiting exclusive round is not starved"
 round a 10 --mode shared; PA=$PID; sleep 1
@@ -81,23 +86,23 @@ want "exclusive waits (waiting:1)" "[[ '$(machine_of c)' == *'waiting:1'* ]]"
 round d 2 --mode shared; PD=$PID; sleep 1.5
 want "a later shared round queues behind it (waiting:2)" "[[ '$(machine_of d)' == *'waiting:2'* ]]"
 wait $PA $PB $PC $PD; fin a b c d
-want "b did not wait for a (queued=0s)" "[ '$(field b queued)' = 0s ]"
+want "b did not wait for a (no QUEUED line, queued≤1s)" "no_wait b"
 want "c started after a and b ended" "[ $(started_at c) -ge $(ended_at a) ] && [ $(started_at c) -ge $(ended_at b) ]"
 want "d started only after c ended (ticket order, no overtaking)" "[ $(started_at d) -ge $(ended_at c) ]"
 want "all four CONTINUE" "sum_ok a && sum_ok b && sum_ok c && sum_ok d"
 want "nothing left behind" "[ -z \"\$(leftover)\" ]"
 
 echo "76 a dead holder frees the slot; a killed waiter leaves nothing"
-round a 30; PA=$PID; sleep 1.5
+round a 30 --mode exclusive; PA=$PID; sleep 1.5
 round b 2; PB=$PID; sleep 1.5
 kill -9 $PA; wait $PA 2>/dev/null
 wait $PB; RB=$?; fin b
 QB=$(field b queued); QB=${QB%s}
 want "b took over within one poll of the kill (queued=$QB)" "[ $RB = 0 ] && [ '${QB:-99}' -le 9 ]"
-want "a's stale holder record was removed by b, nothing left" "[ -z \"\$(leftover)\" ] && [[ '$(machine_of a)' == 'mode:exclusive held:none waiting:0' ]]"
+want "a's stale holder record was removed by b, nothing left" "[ -z \"\$(leftover)\" ] && [[ '$(machine_of a)' == 'mode:shared held:none waiting:0' ]]"
 want "a's orphaned fake worker did not keep the slot" "pgrep -f fake-claude.sh >/dev/null"
 pkill_fake; rm -f "$(sb a)/.autoloop/round.pid"
-round a 8; PA=$PID; sleep 1.5
+round a 8 --mode exclusive; PA=$PID; sleep 1.5
 round b 2; PB=$PID; sleep 1.5
 kill -TERM $PB; wait $PB; RB=$?; fin b
 want "killed waiter exits 130 with an INTERRUPTED summary, no worker" "[ $RB = 130 ] && grep -q 'INTERRUPTED — run-round was stopped while waiting for the machine slot' '$OUT/b.out' && ! grep -q 'round started' '$OUT/b.out'"
@@ -106,29 +111,29 @@ want "no Terminated notice from the killed wait" "! grep -q 'Terminated' '$OUT/b
 want "its summary file was written" "ls '$(sb b)'/.autoloop/logs/*-implement.summary >/dev/null 2>&1 && grep -q 'queued=' \"\$(ls -t '$(sb b)'/.autoloop/logs/*-implement.summary | head -1)\""
 wait $PA; fin a
 want "a unaffected" "sum_ok a"
-round a 12; PA=$PID; sleep 1.5
+round a 12 --mode exclusive; PA=$PID; sleep 1.5
 LABEL=b-stop round b 2; PB=$PID; sleep 1.5
 touch "$(sb b)/STOP"; wait $PB; RB=$?; fin b-stop
 want "STOP during the wait: exit 0, STOPPED summary, no worker, while a still runs" "[ $RB = 0 ] && grep -q 'LOOP-STATUS: STOPPED — STOP (by=user) appeared while waiting for the machine slot; worker not started' '$OUT/b-stop.out' && ! grep -q 'round started' '$OUT/b-stop.out' && [ -f '$(sb a)/.autoloop/round.pid' ]"
 want "it left no waiter record or round.pid; STOP untouched" "[ -z \"\$(ls -A '$LOOP_MACHINE_DIR/waiting')\" ] && [ ! -f '$(sb b)/.autoloop/round.pid' ] && [ -f '$(sb b)/STOP' ]"
 rm -f "$(sb b)/STOP"; wait $PA; fin a
 
-echo "77 mode resolution, off, invalid, unusable dir, hold after the wait"
-want "default mode exclusive" "[[ '$(machine_of a)' == mode:exclusive* ]]"
-want "LOOP_QUEUE_MODE=shared" "[[ '$(LOOP_QUEUE_MODE=shared machine_of a)' == mode:shared* ]]"
+echo "77 mode resolution (default shared), off, invalid, unusable dir, hold after the wait"
+want "default mode shared (nothing configured)" "[[ '$(machine_of a)' == mode:shared* ]]"
+want "LOOP_QUEUE_MODE=exclusive" "[[ '$(LOOP_QUEUE_MODE=exclusive machine_of a)' == mode:exclusive* ]]"
 perl -pi -e 's/^### T-01 (.*) — TODO$/### T-01 $1 [共用] — TODO/' "$(sb a)/docs/progress/PLAN.md"
 want "PLAN tag [共用] overrides env exclusive" "[[ '$(LOOP_QUEUE_MODE=exclusive machine_of a)' == mode:shared* ]]"
 perl -pi -e 's/ \[共用\] — TODO$/ [exclusive] — TODO/' "$(sb a)/docs/progress/PLAN.md"
 want "PLAN tag [exclusive] overrides env shared" "[[ '$(LOOP_QUEUE_MODE=shared machine_of a)' == mode:exclusive* ]]"
 perl -pi -e 's/^### T-01 (.*) — TODO$/### T-01 $1 — BLOCKED/' "$(sb a)/docs/progress/PLAN.md"
-want "tag is read from the item that will run (T-01 BLOCKED → T-02 untagged → env)" "[[ '$(LOOP_QUEUE_MODE=shared machine_of a)' == mode:shared* ]] && chk a | grep -q 'next=T-02'"
+want "tag is read from the item that will run (T-01 BLOCKED → T-02 untagged → env)" "[[ '$(LOOP_QUEUE_MODE=exclusive machine_of a)' == mode:exclusive* ]] && chk a | grep -q 'next=T-02'"
 git -C "$(sb a)" checkout -q -- docs/progress/PLAN.md
 want "invalid value in check" "[[ '$(LOOP_QUEUE_MODE=bogus machine_of a)' == 'mode:invalid(bogus)'* ]]"
 LOOP_ROOT=$(sb a) LOOP_QUEUE_MODE=bogus bash "$RR" implement --model fake --effort low > "$OUT/bogus.out" 2>&1; RC=$?
 want "invalid value: implement exits 2, round.pid removed" "[ $RC = 2 ] && grep -q 'bad queue mode' '$OUT/bogus.out' && [ ! -f '$(sb a)/.autoloop/round.pid' ]"
 LOOP_ROOT=$(sb a) LOOP_MACHINE_DIR=/dev/null/x bash "$RR" implement --model fake --effort low > "$OUT/nodir.out" 2>&1; RC=$?
 want "unusable dir: exits 2 with a hint, round.pid removed" "[ $RC = 2 ] && grep -q 'machine slot dir not usable' '$OUT/nodir.out' && [ ! -f '$(sb a)/.autoloop/round.pid' ]"
-round a 12; PA=$PID; sleep 1.5
+round a 12 --mode exclusive; PA=$PID; sleep 1.5
 LABEL=b-off round b 2 --mode off; PB=$PID; sleep 1.5
 want "off: runs beside an exclusive holder, takes no record" "grep -q 'slot=off queued=0s' '$OUT/b-off.out' && [ $(alive_holders) = 1 ] && [[ '$(LOOP_QUEUE_MODE=off machine_of b)' == 'mode:off held:slot-$TS-a/exclusive/0min waiting:0' ]]"
 wait $PB; fin b-off
@@ -139,18 +144,18 @@ want "hold placed during the wait: exits 76 within one poll, while a still runs,
 wait $PA; fin a
 want "and left no holder, waiter or round.pid" "[ -z \"\$(leftover)\" ] && [ ! -f '$(sb c)/.autoloop/round.pid' ]"
 rm -f "$(sb c)/.autoloop/hold"
-round a 6; PA=$PID; sleep 1.5
+round a 6 --mode exclusive; PA=$PID; sleep 1.5
 FAKE_CLAUDE_SLEEP=2 LOOP_ROOT=$(sb b) bash "$RR" decide --model fake --effort low > "$OUT/decide.out" 2>&1 &
-PB=$!; sleep 1.5
+PB=$!; for i in $(seq 50); do grep -q "round started" "$OUT/decide.out" 2>/dev/null && break; sleep 0.1; done   # the decide start line is written directly (no stamping writer); allow a slow start
 want "decide takes no slot: starts beside the exclusive holder, slot=none" "grep -q 'slot=none queued=0s' '$OUT/decide.out' && [ $(alive_holders) = 1 ]"
 wait $PA $PB; fin a; sleep 0.5
 want "decide summary has queued=0s and CONTINUE" "grep -q 'queued=0s' '$OUT/decide.out' && grep -q 'LOOP-STATUS: CONTINUE' '$OUT/decide.out'"
 
 echo "78 strict first come, first served; tickets of dead or reused pids are dropped"
-round a 14; PA=$PID; sleep 1.5
-round b 2; PB=$PID; sleep 1.5      # b, c, d register 1.5 s apart: their 5 s polls are out of phase,
-round c 2; PC=$PID; sleep 1.5      # so without tickets c or d could win the slot when a ends
-round d 2; PD=$PID; sleep 1.5
+round a 14 --mode exclusive; PA=$PID; sleep 1.5
+round b 2 --mode exclusive; PB=$PID; sleep 1.5      # b, c, d register 1.5 s apart: their 5 s polls are out of phase,
+round c 2 --mode exclusive; PC=$PID; sleep 1.5      # so without tickets c or d could win the slot when a ends
+round d 2 --mode exclusive; PD=$PID; sleep 1.5
 want "three live tickets" "[[ '$(machine_of a)' == *'waiting:3'* ]]"
 wait $PA $PB $PC $PD; fin a b c d
 want "b, c, d started in registration order, each after the previous ended" "[ $(started_at b) -ge $(ended_at a) ] && [ $(started_at c) -ge $(ended_at b) ] && [ $(started_at d) -ge $(ended_at c) ]"
@@ -158,9 +163,9 @@ want "all CONTINUE, nothing left" "sum_ok a && sum_ok b && sum_ok c && sum_ok d 
 sleep 1000 & SL=$!   # a live pid that is not a runner (reused-pid stand-in)
 printf 'repo=x\nmode=exclusive\npid=%s\nsince=1\n' "$SL" > "$LOOP_MACHINE_DIR/waiting/$SL"
 printf 'repo=x\nmode=exclusive\npid=999999\nsince=1\n' > "$LOOP_MACHINE_DIR/waiting/999999"
-want "check counts neither as waiting" "[[ '$(machine_of a)' == 'mode:exclusive held:none waiting:0' ]]"
+want "check counts neither as waiting" "[[ '$(machine_of a)' == 'mode:shared held:none waiting:0' ]]"
 LABEL=a-stale round a 2; PA=$PID; wait $PA; RA=$?; fin a-stale
-want "a round is not blocked by them and drops both (queued=0s)" "[ $RA = 0 ] && grep -q 'slot=exclusive queued=0s' '$OUT/a-stale.out' && [ ! -f '$LOOP_MACHINE_DIR/waiting/$SL' ] && [ ! -f '$LOOP_MACHINE_DIR/waiting/999999' ]"
+want "a (shared, default) round is not blocked by them and drops both" "[ $RA = 0 ] && grep -q 'slot=shared queued=' '$OUT/a-stale.out' && no_wait a-stale && [ ! -f '$LOOP_MACHINE_DIR/waiting/$SL' ] && [ ! -f '$LOOP_MACHINE_DIR/waiting/999999' ]"
 kill $SL 2>/dev/null; wait $SL 2>/dev/null
 
 echo
