@@ -32,7 +32,7 @@
    - 其他任何值（`resolve` 寫到一半卡住或死掉；`user` 使用者自己放了 STOP；`other`／`run`／`supervisor` 別的 writer 在寫）→ 不清 hold、不清 STOP、不動檔案：**通知並停**，標題 `⚠ loop <repo> · hold 逾時且有 STOP（<stop 值>）`，請使用者看一下。
    **被停靠等待叫醒時**（見「停下等使用者」）：先 `check`，`round-running` 不是 `no` → 已經有輪次在跑（使用者在這裡說了「繼續」、你已先一步開輪），忽略這次喚醒，結束 turn；否則照常往下。
 1. 寫 `.autoloop/main.json`：`bash $RR state sessionId=<開場第 0 步記下的 CLAUDE_CODE_SESSION_ID> round=<n>`（合併進檔案，`updatedAt` 由它補上）。這個檔只用 `bash $RR state` 寫，不用 python、heredoc 或 `printf >`：它和開輪走同一條允許規則，不必經過分類器。
-2. 挑角色（照數字，不做判斷）：第 0 步 `check` 的 `open=[new:N waiting:N halt:N]`（它解析 NEEDS-USER：`new`＝還沒分流的 OPEN，`waiting`／`halt`＝決策輪分流過、標了 `- 等使用者：擋住 …`／`全停 …` 的 OPEN）。`new` > 0 → `decide`；`new` = 0 且 `halt` > 0 → **不開輪**，走「停下等使用者」（使用者只決定了一部分、全停的項目還在；開輪只會跑完 gate 再停一次）；否則 → `implement`（能不能開，先看第 7 步的表）。開場第一次先用 `grep -n 'OPEN' <NEEDS-USER>` 看一眼，確認 `check` 的數字對得上該 repo 的寫法；路徑不是 `docs/progress/` 下的 `NEEDS-USER.md`／`STATUS.md`／`PLAN.md` 就在 `env` 設 `LOOP_NEEDS_USER`／`LOOP_STATUS_FILE`／`LOOP_PLAN_FILE`。
+2. 挑角色（照數字，不做判斷）：第 0 步 `check` 的 `open=[new:N waiting:N halt:N]`（它解析 NEEDS-USER：`new`＝還沒分流的 OPEN，`waiting`／`halt`＝決策輪分流過、標了 `- 等使用者：擋住 …`／`全停 …` 的 OPEN；`open=[missing]` 是檔案不存在，當作三個都是 0）。`new` > 0 → `decide`；`new` = 0 且 `halt` > 0 → **不開輪**，走「停下等使用者」（使用者只決定了一部分、全停的項目還在；開輪只會跑完 gate 再停一次）；否則 → `implement`（能不能開，先看第 7 步的表）。開場第一次先用 `grep -n 'OPEN' <NEEDS-USER>` 看一眼，確認 `check` 的數字對得上該 repo 的寫法；路徑不是 `docs/progress/` 下的 `NEEDS-USER.md`／`STATUS.md`／`PLAN.md` 就在 `env` 設 `LOOP_NEEDS_USER`／`LOOP_STATUS_FILE`／`LOOP_PLAN_FILE`。
 3. **開輪**。先從第 0 步的 `check` 看出這輪預計做什麼，不讀文件、不自己 grep：
    - 實作輪：`next=`（PLAN 最上面一個 TODO 的 ID，BLOCKED 跳過）。`resolved=` 大於 0 時前面加「先套用 N 項 RESOLVED，」。`next=none` 就寫「PLAN 沒有可做的 TODO」，照常開輪（工作者會回報，第 7 步處理）。
    - 決策輪：`new-ids=`（還沒分流的 OPEN 項目 ID）。最多列 3 個，其餘寫「等 N 項」。

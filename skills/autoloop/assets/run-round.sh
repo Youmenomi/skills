@@ -137,17 +137,24 @@ PARKED=$STATE/parked
 # LOOP_MACHINE_DIR queues together; the directory must be on a local disk (flock is unreliable on
 # network or synced volumes).
 # The mode of this repo's next implement round: --mode, else a [獨占]/[共用] ([exclusive]/[shared])
-# tag in the heading of the PLAN item about to run, else LOOP_QUEUE_MODE (optional repo env), else
-# shared. So only a PLAN item tagged [獨占] (its acceptance measures performance) runs alone; every
+# tag in the heading of the PLAN item about to run (or its `- 獨占：是|否` field), else LOOP_QUEUE_MODE
+# (optional repo env), else shared. So only a PLAN item tagged [獨占] (its acceptance measures performance) runs alone; every
 # other round shares the machine, and nothing needs to be configured.
 # `off` skips the slot (a machine with one loop, or a dir that cannot be used).
 MDIR=${LOOP_MACHINE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/autoloop}
 PL=$ROOT/${LOOP_PLAN_FILE:-docs/progress/PLAN.md}
-plan_next() {  # "<ID>|<mode>" of the topmost TODO heading in PLAN (BLOCKED/DONE skipped); mode "" without a tag
+plan_next() {  # "<ID>|<mode>" of the topmost TODO item in PLAN (BLOCKED/DONE skipped); mode "" without a tag.
+  # The status is the last TODO/DONE/BLOCKED word in the heading, or, for a heading without one, the
+  # item's own `- 狀態：TODO` (`- status: TODO`) line below it (some repos keep the status there).
+  # The mode is a [獨占]/[共用] tag in the heading, else the item's `- 獨占：是|否` (`- exclusive: yes|no`)
+  # field (for repos whose validator treats the whole heading as the ID).
   perl -CSD -Mutf8 -ne '
-    next unless /^#{2,4}\s+/; my @st = /\b(TODO|DONE|BLOCKED)\b/g; next unless @st && $st[-1] eq "TODO";
-    my ($id) = /^#{2,4}\s+(\S+)/; my $m = /\[(獨占|exclusive)\]/i ? "exclusive" : /\[(共用|shared)\]/i ? "shared" : "";
-    print "$id|$m"; exit' "$PL" 2>/dev/null
+    if (/^#{2,4}\s+(\S+)/) { &emit; my $i = $1; ($id, $st, $m) = ($i, "", /\[(獨占|exclusive)\]/i ? "exclusive" : /\[(共用|shared)\]/i ? "shared" : "");
+      my @w = /\b(TODO|DONE|BLOCKED)\b/g; $st = $w[-1] if @w; $hs = @w ? 1 : 0; next }
+    next unless defined $id;
+    $st = $1 if !$hs && /^\s*[-*]\s*(?:狀態|状态|status)\s*[:：]\s*\**(TODO|DONE|BLOCKED)\b/i;
+    if ($m eq "" && /^\s*[-*]\s*(?:獨占|独占|exclusive)\s*[:：]\s*\**(\S+)/i) { my $v = $1; $m = $v =~ /^(是|yes|true|y|1)\b/i ? "exclusive" : $v =~ /^(否|no|false|n|0)\b/i ? "shared" : "" }
+    END { &emit } sub emit { if (defined $id && $st eq "TODO") { print "$id|$m"; undef $id; exit } }' "$PL" 2>/dev/null
 }
 queue_mode() {  # resolved mode (may be an invalid value: the caller reports it)
   local m=${QMODE_OPT:-}; [ -n "$m" ] || m=$(plan_next | cut -d'|' -f2); [ -n "$m" ] || m=${LOOP_QUEUE_MODE:-shared}; echo "$m"
@@ -325,10 +332,12 @@ if [ "$ROLE" = check ]; then  # init's diagnosis: same rules as a real round, no
   #                                  waiting for the user with "- 等使用者：擋住 …" / "- 等使用者：全停 …"
   #   new-ids=[NU-010 NU-011]        the IDs behind open's new: (what a decision round is about to triage)
   #   resolved=N  RESOLVED items in NEEDS-USER (an implement round applies them first)
-  #   next=<ID>|none  the topmost TODO heading in PLAN (BLOCKED skipped): what an implement round will do
+  #   next=<ID>|none  the topmost TODO item in PLAN (BLOCKED skipped; status from the heading or the
+  #                   `- 狀態：` line under it): what an implement round will do
   #   pending=N   lines "- [" under "## 等你" in STATUS;   dirty=yes|no   git status --porcelain
   #   ctx=<pct>|?  context use of the calling session (ctx-usage.sh; needs CLAUDE_CODE_SESSION_ID)
   NU=$ROOT/${LOOP_NEEDS_USER:-docs/progress/NEEDS-USER.md}; ST=$ROOT/${LOOP_STATUS_FILE:-docs/progress/STATUS.md}
+  if [ ! -f "$NU" ]; then O=missing; NI=""; RS=0; else   # open=[missing]: no NEEDS-USER file (fine where the protocol drops an empty file; otherwise LOOP_NEEDS_USER is wrong)
   O=$(perl -CSD -Mutf8 -ne '
     if (my ($id) = /^#{2,4}\s+(NU-\d+)/) { push @i, {id => $id, open => (/\bOPEN\b/ ? 1 : 0), res => (/\bRESOLVED\b/ ? 1 : 0), w => ""}; next }
     if (@i && /^#{1,4}\s/) { push @i, {id => "", open => 0, res => 0, w => ""}; next }
@@ -337,7 +346,7 @@ if [ "$ROLE" = check ]; then  # init's diagnosis: same rules as a real round, no
           for (grep { $_->{open} } @i) { my $k = $_->{w} eq "halt" ? "halt" : $_->{w} eq "wait" ? "waiting" : "new"; $n{$k}++; push @new, $_->{id} if $k eq "new" }
           my $r = grep { $_->{res} } @i;
           print "new:$n{new} waiting:$n{waiting} halt:$n{halt}|@new|$r" }' "$NU" 2>/dev/null || echo 'new:? waiting:? halt:?||?')
-  IFS='|' read -r O NI RS <<< "$O"
+  IFS='|' read -r O NI RS <<< "$O"; fi
   NX=$(plan_next | cut -d'|' -f1); [ -n "$NX" ] || NX=none
   # machine=[mode:<exclusive|shared|off> held:<repo>/<mode>/<age> … waiting:<n>]: the mode this repo's
   # next implement round would take, and who holds / waits for the machine slot right now.
@@ -349,9 +358,9 @@ if [ "$ROLE" = check ]; then  # init's diagnosis: same rules as a real round, no
   # recent=[product:N other:N streak:N]: slice records by mtime (ID = file name without .md).
   # product/other count the newest 5 (ID matches LOOP_PRODUCT_IDS or not); streak = consecutive
   # non-product slices from the newest, over the newest 20. Without LOOP_PRODUCT_IDS: the ID-prefix
-  # histogram of the newest 5 ("OPS:3 WF:2"). [none] when there are no slice records.
+  # histogram of the newest 5 ("OPS:3 WF:2"). [none] when there are no slice records. README.md is not one.
   LOGD=$ROOT/${LOOP_LOG_DIR:-docs/progress/log}
-  RC=$(ls -t "$LOGD"/*.md 2>/dev/null | head -20 | perl -ne '
+  RC=$(ls -t "$LOGD"/*.md 2>/dev/null | grep -vi '/README\.md$' | head -20 | perl -ne '
     chomp; s{.*/}{}; s/\.md$//; push @ids, $_;
     END { print("none"), exit unless @ids;
       my @w = @ids[0 .. ($#ids < 4 ? $#ids : 4)]; my $re = $ENV{LOOP_PRODUCT_IDS};

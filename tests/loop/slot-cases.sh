@@ -127,6 +127,28 @@ perl -pi -e 's/ \[共用\] — TODO$/ [exclusive] — TODO/' "$(sb a)/docs/progr
 want "PLAN tag [exclusive] overrides env shared" "[[ '$(LOOP_QUEUE_MODE=shared machine_of a)' == mode:exclusive* ]]"
 perl -pi -e 's/^### T-01 (.*) — TODO$/### T-01 $1 — BLOCKED/' "$(sb a)/docs/progress/PLAN.md"
 want "tag is read from the item that will run (T-01 BLOCKED → T-02 untagged → env)" "[[ '$(LOOP_QUEUE_MODE=exclusive machine_of a)' == mode:exclusive* ]] && chk a | grep -q 'next=T-02'"
+# status on the line below the heading (some repos keep it there): heading without a status word, `- 狀態：TODO` under it
+git -C "$(sb a)" checkout -q -- docs/progress/PLAN.md
+perl -pi -e 's/^### T-01 (.*) — TODO$/### T-01 $1 [獨占]\n\n- 狀態：TODO/' "$(sb a)/docs/progress/PLAN.md"
+want "status line below the heading: next=T-01, tag on the heading seen" "chk a | grep -q 'next=T-01 ' && [[ '$(machine_of a)' == mode:exclusive* ]]"
+perl -pi -e 's/^- 狀態：TODO$/- 狀態：DONE/' "$(sb a)/docs/progress/PLAN.md"
+want "status line DONE: next moves to T-02 (heading status), mode shared" "chk a | grep -q 'next=T-02 ' && [[ '$(machine_of a)' == mode:shared* ]]"
+git -C "$(sb a)" checkout -q -- docs/progress/PLAN.md
+# the `- 獨占：` field (repos whose validator takes the whole heading as the ID): heading untagged
+perl -pi -e 's/^(### T-01 .* — TODO)$/$1\n- 獨占：是/' "$(sb a)/docs/progress/PLAN.md"
+want "field - 獨占：是 → exclusive" "[[ '$(machine_of a)' == mode:exclusive* ]] && chk a | grep -q 'next=T-01 '"
+perl -pi -e 's/^- 獨占：是$/- 獨占：否/' "$(sb a)/docs/progress/PLAN.md"
+want "field - 獨占：否 → shared" "[[ '$(machine_of a)' == mode:shared* ]]"
+perl -pi -e 's/^- 獨占：否$/- 獨占：是/; s/^### T-01 (.*) — TODO$/### T-01 $1 [共用] — TODO/' "$(sb a)/docs/progress/PLAN.md"
+want "heading tag wins over the field" "[[ '$(machine_of a)' == mode:shared* ]]"
+# NEEDS-USER file absent → open=[missing]; README.md in the log dir is not a slice record
+mv "$(sb a)/docs/progress/NEEDS-USER.md" "$(sb a)/docs/progress/NEEDS-USER.md.off"
+want "no NEEDS-USER file: open=[missing], no ids, resolved=0" "chk a | grep -q 'open=\[missing\] new-ids=\[\] resolved=0 '"
+mv "$(sb a)/docs/progress/NEEDS-USER.md.off" "$(sb a)/docs/progress/NEEDS-USER.md"
+want "NEEDS-USER back: open counts again" "chk a | grep -q 'open=\[new:0 waiting:0 halt:0\] '"
+mkdir -p "$(sb a)/docs/progress/log"; touch "$(sb a)/docs/progress/log/README.md"
+want "README.md in the log dir is skipped: recent=[none]" "chk a | grep -q 'recent=\[none\] '"
+rm -f "$(sb a)/docs/progress/log/README.md"
 git -C "$(sb a)" checkout -q -- docs/progress/PLAN.md
 want "invalid value in check" "[[ '$(LOOP_QUEUE_MODE=bogus machine_of a)' == 'mode:invalid(bogus)'* ]]"
 LOOP_ROOT=$(sb a) LOOP_QUEUE_MODE=bogus bash "$RR" implement --model fake --effort low > "$OUT/bogus.out" 2>&1; RC=$?

@@ -38,7 +38,7 @@ git clone https://github.com/Youmenomi/skills.git && cd skills && ./install.sh
 - macOS 或 Linux（原生 Windows 不支援，請用 WSL）；只用到系統內建的 `bash` 與 `perl`，不必另外安裝工具。
 - 工作者是獨立的 Claude Code CLI 程序，要另外安裝並登入：`curl -fsSL https://claude.ai/install.sh | bash`，然後執行 `claude` 登入。
 - 不指定模型：`assets/init.md` 描述每個角色（init、run 主 session、實作輪、決策輪）做什麼、需要什麼能力，`/autoloop init` 開場查平台官方的模型與強度說明，列出建議組合，讓你選實作輪、決策輪與 run 主 session 的模型與強度（也可自己輸入），寫進 repo 的 `.claude/settings.json` `env`（`LOOP_MODEL_*`、`LOOP_EFFORT_*`）。run 開場會比對主 session 是否和設定一致，不符時讓你確認。逾時、預算、殘留程序名單、上下文視窗、通知指令也都是 `LOOP_*` 環境變數，見 SKILL.md。
-- 同一台機器上跑多個 repo 的 loop：實作輪會自動排隊（`~/.cache/autoloop` 的整機槽位，flock 實作，程序死了自動釋放）。預設共用（各 repo 的實作輪並行）；驗收含效能量測之類對負載敏感檢查的項目在 PLAN 標題標 `[獨占]`，那一輪整機只跑它，其他 repo 的實作輪等它做完才開始；`/autoloop init` 會找出這些項目建議加標記。不必設定任何環境變數（`LOOP_QUEUE_MODE=off` 可讓一個 repo 不排）。決策輪不排。
+- 同一台機器上跑多個 repo 的 loop：實作輪會自動排隊（`~/.cache/autoloop` 的整機槽位，flock 實作，程序死了自動釋放）。預設共用（各 repo 的實作輪並行）；驗收含效能量測之類對負載敏感檢查的項目在 PLAN 標題標 `[獨占]`（或加欄位 `- 獨占：是`），那一輪整機只跑它，其他 repo 的實作輪等它做完才開始；`/autoloop init` 會找出這些項目建議加標記。不必設定任何環境變數（`LOOP_QUEUE_MODE=off` 可讓一個 repo 不排）。決策輪不排。
 - 執行器（`run-round.sh`）與主迴圈依賴 Claude Code。其他平台：`skills/autoloop/assets/RUNNER.md` 寫明執行器必須保證的行為與驗收清單，init 會請該平台的 AI 依它寫出自己的執行器。
 - 桌面 app 以外的環境少了標題、側欄藍點與手機推播，其餘相同（`assets/run.md` 內有降級規則）。
 
