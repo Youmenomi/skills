@@ -221,18 +221,18 @@ fi
 if [ "$ROLE" = state ]; then
   [ ${#STATE_ARGS[@]} -gt 0 ] || { echo "usage: run-round.sh state <key>=<value>..." >&2; exit 2; }
   mkdir -p "$STATE" || exit 2
-  perl -MJSON::PP -e '
-    my $f = shift; my $j = {};
+  perl -MJSON::PP -MEncode -e '
+    my $f = shift; my $j = {};   # values arrive as UTF-8 bytes: decode them so they mix with what decode_json read
     if (open my $in, "<", $f) { local $/; my $t = <$in>; $j = eval { decode_json($t) } // {}; $j = {} unless ref $j eq "HASH" }
     for (@ARGV) {
-      my ($k, $v) = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/s or do { print STDERR "state: not key=value: $_\n"; exit 2 };
+      my ($k, $v) = Encode::decode("UTF-8", $_) =~ /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/s or do { print STDERR "state: not key=value: $_\n"; exit 2 };
       if ($v eq "") { delete $j->{$k} }
       elsif ($v =~ /^-?(0|[1-9][0-9]*)$/) { $j->{$k} = $v + 0 }
       elsif ($v eq "true" || $v eq "false") { $j->{$k} = $v eq "true" ? JSON::PP::true : JSON::PP::false }
       else { $j->{$k} = $v }
     }
     my @t = gmtime; $j->{updatedAt} = sprintf "%04d-%02d-%02dT%02d:%02d:%02dZ", $t[5] + 1900, $t[4] + 1, @t[3, 2, 1, 0];
-    my $out = JSON::PP->new->canonical->encode($j);
+    my $out = JSON::PP->new->utf8->canonical->encode($j);
     open my $o, ">", "$f.tmp" or exit 2; print $o "$out\n"; close $o or exit 2;
     rename "$f.tmp", $f or exit 2; print "state: $out\n";' "$STATE/main.json" "${STATE_ARGS[@]}"
   exit $?
@@ -336,6 +336,9 @@ if [ "$ROLE" = check ]; then  # init's diagnosis: same rules as a real round, no
   #                   `- 狀態：` line under it): what an implement round will do
   #   pending=N   lines "- [" under "## 等你" in STATUS;   dirty=yes|no   git status --porcelain
   #   ctx=<pct>|?  context use of the calling session (ctx-usage.sh; needs CLAUDE_CODE_SESSION_ID)
+  #   compacted=<n>|? reread=yes|no  compactions in the caller's transcript; reread=yes when the caller is
+  #                   the main session recorded in .autoloop/main.json and n is above its "compacted"
+  #                   (then a second line spells out what to do, since the protocol it needs was compacted away)
   NU=$ROOT/${LOOP_NEEDS_USER:-docs/progress/NEEDS-USER.md}; ST=$ROOT/${LOOP_STATUS_FILE:-docs/progress/STATUS.md}
   if [ ! -f "$NU" ]; then O=missing; NI=""; RS=0; else   # open=[missing]: no NEEDS-USER file (fine where the protocol drops an empty file; otherwise LOOP_NEEDS_USER is wrong)
   O=$(perl -CSD -Mutf8 -ne '
@@ -354,7 +357,16 @@ if [ "$ROLE" = check ]; then  # init's diagnosis: same rules as a real round, no
   MS=$(machine_state)
   PN=$(perl -CSD -Mutf8 -ne '$f = 1, next if /^##\s+等你/; $f = 0 if /^##\s/; $n++ if $f && /^- \[/; END { print $n + 0 }' "$ST" 2>/dev/null || echo "?")
   D=no; [ -n "$(git -C "$ROOT" status --porcelain 2>/dev/null)" ] && D=yes
-  CX='?'; [ -n "${CLAUDE_CODE_SESSION_ID:-}" ] && CX=$(bash "$LOOP_HOME/ctx-usage.sh" 2>/dev/null | sed -nE 's/.*pct=([0-9]+|\?).*/\1/p'); [ -n "$CX" ] || CX='?'
+  CX='?'; CC='?'; RD=no
+  if [ -n "${CLAUDE_CODE_SESSION_ID:-}" ]; then
+    CU=$(bash "$LOOP_HOME/ctx-usage.sh" 2>/dev/null)
+    CX=$(sed -nE 's/.*pct=([0-9]+|\?).*/\1/p' <<< "$CU"); CC=$(sed -nE 's/.*compacted=([0-9]+).*/\1/p' <<< "$CU")
+    [ -n "$CX" ] || CX='?'; [ -n "$CC" ] || CC='?'
+    if [ "$CC" != '?' ]; then
+      RC0=$(perl -MJSON::PP -0777 -ne 'my $j = eval { decode_json($_) } or exit; print $j->{compacted} // 0 if ($j->{sessionId} // "") eq $ENV{CLAUDE_CODE_SESSION_ID}' "$ROOT/.autoloop/main.json" 2>/dev/null)
+      [ -n "$RC0" ] && [ "$CC" -gt "$RC0" ] 2>/dev/null && RD=yes
+    fi
+  fi
   # recent=[product:N other:N streak:N]: slice records by mtime (ID = file name without .md).
   # product/other count the newest 5 (ID matches LOOP_PRODUCT_IDS or not); streak = consecutive
   # non-product slices from the newest, over the newest 20. Without LOOP_PRODUCT_IDS: the ID-prefix
@@ -394,7 +406,8 @@ if [ "$ROLE" = check ]; then  # init's diagnosis: same rules as a real round, no
   fi
   sweep dry
   MK=missing; [ -f "$MARKER" ] && MK="${MV:-none}/$MB"
-  echo "check: version=$VERSION build=$BUILD marker=$MK root=$ROOT perl=$P claude=$C bgtasks=$BGTASKS round-running=$B loop-lock=$L stop=$S hold=$H hold-session=$HS parked=$K ignored=$IGN models=[$M] agents=[$AG] open=[$O] new-ids=[$NI] resolved=$RS next=$NX pending=$PN recent=[$RC] dirty=$D ctx=$CX machine=[mode:$QM $MS] would-kill=[${KILLED# }]"
+  echo "check: version=$VERSION build=$BUILD marker=$MK root=$ROOT perl=$P claude=$C bgtasks=$BGTASKS round-running=$B loop-lock=$L stop=$S hold=$H hold-session=$HS parked=$K ignored=$IGN models=[$M] agents=[$AG] open=[$O] new-ids=[$NI] resolved=$RS next=$NX pending=$PN recent=[$RC] dirty=$D ctx=$CX compacted=$CC reread=$RD machine=[mode:$QM $MS] would-kill=[${KILLED# }]"
+  [ "$RD" = yes ] && echo "reread: this session was compacted (compacted=$CC, main.json records $RC0). Before anything else: Read $LOOP_HOME/run.md in full and follow its section 上下文被壓縮之後 (reload the desktop-app tools, restore heldDecision/errStreak/ctxNotified from .autoloop/main.json, then record compacted=$CC with the state subcommand)."
   exit 0
 fi
 

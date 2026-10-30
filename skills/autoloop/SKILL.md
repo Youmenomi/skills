@@ -44,6 +44,8 @@ description: 自動開發 loop（Claude Code 版）。`/autoloop init` 準備 re
 - `run` → `assets/run.md`
 - `resolve` → `assets/resolve.md`
 
+**上下文被壓縮之後**：Claude Code 會把長對話換成摘要（閒置約 1 小時、上下文達 20 萬時的閒置壓縮最常見，run 主 session 最容易遇到）。壓縮後本檔原文還在，但上面讀進來的協定只剩檔名，摘要裡的流程會漏細節。所以只要看到對話開頭是「This session is being continued from a previous conversation」的摘要，或 `check` 印出 `reread=yes`，就先停下手上的事：把你這個子指令的協定整份重讀（run 照 `run.md` 的「上下文被壓縮之後」恢復狀態），再繼續；不要照摘要裡記得的流程做。桌面 app 工具（`set_session_title`、`set_unread`、`get_session`）的 `session_id` 一律是字串 `"self"`，不是 `CLAUDE_CODE_SESSION_ID`。
+
 本 skill 目錄就是載入時系統訊息寫的「Base directory for this skill」（repo 層 `.claude/skills/autoloop`，或使用者層 `~/.claude/skills/autoloop`）。「寫入使用者的決定」是 run 與 resolve 共用的流程，留在本檔最後。
 
 **`run-round.sh` 認的是呼叫當下目錄的 git 根目錄**（`check` 印成 `root=`）。三個子指令一律在 repo 根目錄呼叫它，同一個命令裡 `cd` 到別處（例如 scratchpad 的 clone）之後就不要再呼叫；篩 `check` 的欄位時一定連 `root=` 一起留著看，`root=` 不是這個 repo 就整筆作廢、回到 repo 根目錄重跑，不拿它判斷有沒有輪次在跑。
