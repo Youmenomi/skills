@@ -5,7 +5,7 @@
 ## 1. Loop 協定（每輪）
 
 開場：
-1. `bash scripts/harness/loop-start.sh`。結束碼 4：**立即結束，不寫任何檔、不 commit**。結束碼 3：依第 3 節寫停止記錄後結束。結束碼 0：它已建立 `.loop.lock`，照它印出的 PLAN 項目做。
+1. `bash scripts/harness/loop-start.sh`。結束碼 4：**立即結束，不寫任何檔、不 commit**。結束碼 3：只因 PLAN 沒有 TODO、而 NEEDS-USER 有 RESOLVED 項目 → 先照第 2 步套用並 commit，再跑一次；其他情況（或仍沒有 TODO）依第 3 節。結束碼 0：它已建立 `.loop.lock`，照它印出的 PLAN 項目做。
 2. 讀 `docs/progress/STATUS.md`、`PLAN.md`、`NEEDS-USER.md`。有 RESOLVED 的 NEEDS-USER 項目先套用（依其「套用方式」改 PLAN），把它改成 APPLIED，再開始切片。
 
 中間：只做 PLAN 最上面一個 **TODO**，不順手做別的。每個長步驟前 `touch .loop.lock`。中途發現 `STOP` 檔：只回報，不改檔、不 commit，移除 lock 後結束。
@@ -23,13 +23,13 @@
 
 ## 3. 停止條件與停止記錄
 
-本輪自己遇到需要使用者決定的事（AUTH）、gate 失敗、PLAN 無 TODO：在 NEEDS-USER 開（或更新）一項，STATUS 記一行，**只提交這兩個檔**。未完成修改留在工作樹，`git status --porcelain` 原樣寫進該項。`rm -f .loop.lock`，結束，最後一行 `LOOP-STATUS: ASK_USER` 或 `ERROR`。
+本輪自己遇到需要使用者決定的事（AUTH）、gate 失敗、PLAN 無 TODO（套用 RESOLVED 後仍沒有 TODO 不算：回 `LOOP-STATUS: CONTINUE`，不寫停止記錄）：在 NEEDS-USER 開（或更新）一項，STATUS 記一行，**只提交這兩個檔**。未完成修改留在工作樹，`git status --porcelain` 原樣寫進該項。`rm -f .loop.lock`，結束，最後一行 `LOOP-STATUS: ASK_USER` 或 `ERROR`。
 
 ## 4. NEEDS-USER 協定
 
 每項：`### NU-xxx 標題 — OPEN|RESOLVED|APPLIED — TECH|AUTH`，內含背景、選項、建議、擋住的 PLAN 項目、使用者決定、套用方式。
-- TECH：決策輪（supervisor）可自行決定：填「決定」、標 `decided-by: supervisor`、改 RESOLVED。
-- AUTH（刪已追蹤檔、改 PLAN 順序、改驗收範圍、任何遠端操作）：只有使用者能決定。決策輪留 OPEN、寫建議，並分流：`- 等使用者：擋住 <ID>`（把那些 PLAN 項目標 BLOCKED，loop 先做別的）或 `- 等使用者：全停（理由）`。
+- 決策政策（TECH 與 AUTH 怎麼分、決策輪能自己決定哪些、含 AUTH 有保守選項時的例外、寫入流程）見 autoloop 的 `decide.md`；決策輪照它做的決定就算合規。本 repo 額外必須問使用者的動作：刪已追蹤檔、改 PLAN 順序、改驗收範圍、任何遠端操作。
+- 決策輪無法自己決定的 AUTH 留 OPEN、寫建議，並分流：`- 等使用者：擋住 <ID>`（把那些 PLAN 項目標 BLOCKED，loop 先做別的）或 `- 等使用者：全停（理由）`。
 - NEEDS-USER 有 OPEN 不擋開工；PLAN 的 BLOCKED 項目跳過。開項目時一定填「擋住：<PLAN ID>」。
 
 ## 5. Supervisor（決策輪）規則

@@ -82,6 +82,10 @@ reset; nu NU-001 OPEN '- 等使用者：全停 T-01'
 nx
 want "halt with nothing new → park" "has 'action=park reason=有全停的項目'"
 want "park prints the parked line" "line parked | grep -q '\"by\":\"run\"'"
+want "no appSessionId → parked has no app" "! line parked | grep -q '\"app\"'"
+bash $RR state appSessionId=local_abc >/dev/null; nx
+want "appSessionId → parked carries app for resolve" "line parked | grep -q '\"app\":\"local_abc\"'"
+want "state answers saved:, not next's state: prefix" "bash $RR state appSessionId= | grep -q '^saved: {'"
 want "park title ⏸" "has 'title: ⏸ loop $NAME · 等你：有全停的項目'"
 echo '{}' > .autoloop/parked; nx
 want "parked marker still there → parked" "has 'action=parked'"

@@ -12,16 +12,16 @@
 
 照編號做，每一步都是實際的工具呼叫。
 
-0. `ToolSearch` 查 `select:mcp__ccd_session_mgmt__get_session,mcp__ccd_session_mgmt__list_sessions,mcp__ccd_session_mgmt__send_message,mcp__ccd_session_mgmt__set_session_title`（查不到就是純 CLI：之後找主 session、通知它的步驟改成請使用者自己做）。`set_session_title` 改成 `🔎 resolve <repo>`。
+0. `ToolSearch` 查 `select:mcp__ccd_session_mgmt__get_session,mcp__ccd_session_mgmt__list_sessions,mcp__ccd_session_mgmt__send_message,mcp__ccd_session_mgmt__set_session_title`（查不到就是純 CLI：之後找主 session、通知它的步驟改成請使用者自己做）。`set_session_title`（`"self"`）改成 `🔎 resolve <repo>`。桌面 app 工具指自己一律傳 `"self"`；指主 session 用它記下的 app id（`.autoloop/parked` 的 `app`、`main.json` 的 `appSessionId`，`local_…` 開頭），`session`／`sessionId` 是 CLI id，app 工具不認（回 Session not found）。
 1. 讀 `.claude/autoloop.json`（沒有 → 請先跑 `/autoloop init`，結束）；`RR="<assets>/run-round.sh"`。版本或 build 和 skill 不同只提醒（loop 下一輪會自己停、要重跑 init），不影響 resolve。
 2. **舊的暫停標記**：`check` 的 `hold` 不是 `none` → 讀 `.autoloop/hold`（`hold-session` 是誰、何時、哪些項目），告訴使用者：可能是另一個 resolve 正在等空檔寫入，或之前的 resolve 被關掉沒寫完（主 session 在下一個空檔等 10 分鐘後會自己清掉它）。之後寫入時再決定接手或等待。`stop=resolve` 而 `hold=none` → 之前的 resolve 寫到一半死了，工作樹可能有半成品，先講清楚再處理。
-   `parked` 不是 `none` → 讀 `.autoloop/parked`：主 session 停著等決定，它的 `session` 就是要叫醒的對象（桌面 app 用 `list_sessions` 確認它還在；找不到就是殘留，寫完決定時清掉並請使用者重開 run）。
+   `parked` 不是 `none` → 讀 `.autoloop/parked`：主 session 停著等決定，它就是要叫醒的對象：桌面 app 用 `get_session`（它的 `app`）確認它還在；標記沒有 `app`（舊版 run）就照下面「看狀態」找主 session。確認不在就是殘留，寫完決定時清掉並請使用者重開 run。
 3. **自我檢查**：`get_session self` 的模型（純 CLI 看 `ctx-usage.sh` 的 `model=`）與 `printenv CLAUDE_EFFORT`，對照決策輪的 `LOOP_MODEL_DECIDE`／`LOOP_EFFORT_DECIDE`（讀 `.claude/settings.json` 的 `env`）。比較輕 → AskUserQuestion「切換後重開（建議）／照目前的繼續」。沒有 AskUserQuestion（headless）→ 只講解、不寫入，在開頭註明。
 
 ## 看狀態（唯讀）
 
 - 輪次與待決：`bash $RR check`（`root`（必須是這個 repo，見 SKILL.md）、`round-running`、`loop-lock`、`stop`、`hold`、`models`、`open=[new waiting halt]`、`pending`、`dirty`）。
-- 主 session：`.autoloop/parked`（停著等決定時一定有，`session` 是它的 id）與 `.autoloop/main.json`（`sessionId` 是 `CLAUDE_CODE_SESSION_ID`、`updatedAt`、`round`）；桌面 app 用 `list_sessions` 找 cwd 是這個 repo、標題以 `▶`／`⏸`／`⚠`／`■` `loop` 開頭、最近活動的那個，記下它的 session id 與標題。
+- 主 session：`.autoloop/parked`（停著等決定時一定有，`session` 是它的 CLI id、`app` 是桌面 app 的 id）與 `.autoloop/main.json`（`sessionId` 是 `CLAUDE_CODE_SESSION_ID`、`appSessionId` 是桌面 app 的 id、`updatedAt`、`round`）；桌面 app 有 `appSessionId` 就 `get_session` 它，確認還在、記下標題；沒有（舊版 run）才用 `list_sessions` 找 cwd 是這個 repo、標題以 `▶`／`⏸`／`⚠`／`■` `loop` 開頭、最近活動的那個，記下它的 session id 與標題。
 - 最近三輪的 `.autoloop/logs/*.summary`；需要時讀停下那輪 `.json` 的 `.result` 前段（不讀整個 JSON）。
 - NEEDS-USER 的 OPEN 項目（`grep -nE '^#{2,4} +NU-[0-9]+.*\bOPEN\b'`），逐項讀全文；STATUS 的停止記錄與等你清單；項目提到的切片記錄、證據檔，必要時看截圖。
 - 歸類狀態：**輪次進行中**（可能同時有項目在等你：loop 照常跑沒被擋的項目）、**停下等決定**（`halt` > 0、上一輪 ASK_USER，或有等使用者的項目而工作樹有半成品）、**出錯停下**（ERROR／STALLED 連續兩次、STOPPED）、**使用者暫停**、**上下文超標待換 session**、**沒有要處理的**。
@@ -59,10 +59,10 @@ AskUserQuestion，每個 OPEN 項目一題（一次最多四題），選項是�
 **前置：寫入成功**（「寫入使用者的決定」第 5 步三項都成立，手上有 commit hash）。寫入失敗就不走下面任何一項：不刪 `parked`、不刪 STOP、不 `send_message`、不叫使用者去說「繼續」；照實回報失敗（被退回的訊息、還在暫存區的路徑、STOP 留著），標題改 `⚠ resolve <repo> · 寫入失敗`。
 
 - 主 session 在等暫停標記（標題是 `⏳`）→ 不必通知，標記一刪它就繼續。
-- 主 session 標題是 `⚠`（hold 逾時且有 STOP 而停下，多半是你前一次寫入時標記過期）→ 它不會自己醒：確認 STOP 是自己的（`check` 的 `stop=resolve`）就 `rm -f STOP`，再 `send_message` 給它：「resolve 已寫完 <項目與結論>（commit <hash>），STOP 與 hold 已清，請繼續。」純 CLI 請使用者到主 session 說「繼續」。STOP 不是自己的就不碰，講清楚給使用者。
-- `.autoloop/parked` 存在且那個 session 還在（桌面 app 用 `list_sessions` 確認；純 CLI 無法確認就問使用者主 session 還開著沒）→ AskUserQuestion「讓 loop 繼續嗎？（建議）／先不要」。選繼續 → `rm -f .autoloop/parked`，主 session 的停靠等待會自己醒來，**不必 `send_message`**。選先不要 → 標記留著，告訴使用者之後到主 session 說「繼續」或再跑一次 resolve。
+- 主 session 標題是 `⚠`（hold 逾時且有 STOP 而停下，多半是你前一次寫入時標記過期）→ 它不會自己醒：確認 STOP 是自己的（`check` 的 `stop=resolve`）就 `rm -f STOP`，再 `send_message` 給它（它的 app id）：「resolve 已寫完 <項目與結論>（commit <hash>），STOP 與 hold 已清，請繼續。」純 CLI 請使用者到主 session 說「繼續」。STOP 不是自己的就不碰，講清楚給使用者。
+- `.autoloop/parked` 存在且那個 session 還在（桌面 app 照開場第 2 步的方法確認；純 CLI 無法確認就問使用者主 session 還開著沒）→ AskUserQuestion「讓 loop 繼續嗎？（建議）／先不要」。選繼續 → `rm -f .autoloop/parked`，主 session 的停靠等待會自己醒來，**不必 `send_message`**。選先不要 → 標記留著，告訴使用者之後到主 session 說「繼續」或再跑一次 resolve。
 - `.autoloop/parked` 存在但那個 session 已不在 → `rm -f .autoloop/parked`（殘留），告訴使用者開一個 `<LOOP_MODEL_MAIN>` / `<LOOP_EFFORT_MAIN>` 的 session 執行 `/autoloop run`。
-- 沒有 `parked`、主 session 存在且停著（舊版 run，或使用者手動「停」的）→ AskUserQuestion「要我通知主 session 繼續嗎？（建議）／我自己去說」。選通知 → `send_message` 給它：「使用者已用 /autoloop resolve 決定 <項目與結論>（commit <hash>），請繼續。」
+- 沒有 `parked`、主 session 存在且停著（舊版 run，或使用者手動「停」的）→ AskUserQuestion「要我通知主 session 繼續嗎？（建議）／我自己去說」。選通知 → `send_message` 給它（它的 app id）：「使用者已用 /autoloop resolve 決定 <項目與結論>（commit <hash>），請繼續。」
 - 沒有 `parked` 也找不到主 session，或它已收掉 → 告訴使用者開一個 `<LOOP_MODEL_MAIN>` / `<LOOP_EFFORT_MAIN>` 的 session 執行 `/autoloop run`。
 - 純 CLI 且沒有 `parked` → 告訴使用者到主 session 說「繼續」。
 - 最後把本 session 標題改成 `✓ resolve <repo> · <一句結果>`。

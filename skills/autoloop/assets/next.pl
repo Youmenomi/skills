@@ -117,7 +117,9 @@ sub park {   # stop and wait for a decision: parked marker + background wait
   $why .= " / " . ctxnote() if $ctxover && $why !~ /上下文/;
   st("ctxNotified=true") if $ctxover;
   my $at = do { my @t = gmtime; sprintf "%04d-%02d-%02dT%02d:%02d:%02dZ", $t[5] + 1900, $t[4] + 1, @t[3, 2, 1, 0] };
-  $out{parked} = JSON::PP->new->canonical->encode({ by => "run", session => $sid, at => $at, reason => $why });
+  my %p = (by => "run", session => $sid, at => $at, reason => $why);
+  $p{app} = $m->{appSessionId} if ($m->{appSessionId} // "") =~ /^local_/;   # the desktop app id resolve messages
+  $out{parked} = JSON::PP->new->canonical->encode(\%p);
   title("⏸ loop $REPO · 等你：$why");
   then("停下等使用者：把 parked: 那行寫進 .autoloop/parked；推播一則、set_unread true（使用者剛說過話也照做，不自己判斷使用者在不在）；在對話裡列出要使用者決定的項目（全停的項目、理由、supervisor 建議）與其他等使用者的項目；背景執行 bash \$RR wait-parked，結束 turn。");
   emit("park", $why);

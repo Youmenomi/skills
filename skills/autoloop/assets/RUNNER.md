@@ -72,7 +72,7 @@
 
 **`sweep` 角色**：只做清理（含刪 `.loop.lock`、`.autoloop/round.pid`），印 `sweep: killed=[…]`，結束碼 0。
 
-**`state` 角色**：只寫 `.autoloop/main.json`（run 主 session 的記錄），不開輪、不看標記與 hold、不需要代理 CLI。每個 `key=value` 合併進檔案：全是數字的存成數字、`true`／`false` 存成布林、`key=`（空值）刪掉該鍵、其他存成字串；`updatedAt` 一律補成現在的 UTC ISO 時間。先寫暫存檔再改名，讀的人不會看到半個檔。印 `state: <合併後的 JSON>`，結束碼 0；沒有參數或參數不是 `key=value` 就結束碼 2。主 session 寫這個檔只用它，好讓每輪的固定動作都落在同一條允許規則內。
+**`state` 角色**：只寫 `.autoloop/main.json`（run 主 session 的記錄），不開輪、不看標記與 hold、不需要代理 CLI。每個 `key=value` 合併進檔案：全是數字的存成數字、`true`／`false` 存成布林、`key=`（空值）刪掉該鍵、其他存成字串；`updatedAt` 一律補成現在的 UTC ISO 時間。先寫暫存檔再改名，讀的人不會看到半個檔。印 `saved: <合併後的 JSON>`（不用 `state:`，免得和 `next` 要主 session 照抄的那一行混淆），結束碼 0；沒有參數或參數不是 `key=value` 就結束碼 2。主 session 寫這個檔只用它，好讓每輪的固定動作都落在同一條允許規則內。
 
 **`wait-hold`／`wait-parked` 角色**：主 session 的兩個背景等待，唯讀、不開輪、不看標記與 marker、不需要代理 CLI，存在的理由同 `state`：讓等待也落在同一條允許規則內。`wait-hold` 等 `.autoloop/hold` 消失（結束碼 0）；`max(標記 mtime, 開始等的時間)` 距今 600 秒沒更新、或共等 3600 秒標記還在，結束碼 1（從開始等起算，一個在長輪次裡早就放下的標記才不會在輪次剛結束時被判遺棄；它只回報、不刪標記，刪不刪由主 session 看 `stop=` 決定）。`wait-parked` 等 `.autoloop/parked` 消失（結束碼 0），86400 秒還在就結束碼 1。每 20／30 秒看一次。`--idle`／`--max`／`--poll` 只給測試用，協定不改這些值。
 

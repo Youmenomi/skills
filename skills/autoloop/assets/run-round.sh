@@ -219,7 +219,8 @@ fi
 # state: the main session's own record (.autoloop/main.json). Each key=value is merged in: digits
 # become numbers, true/false booleans, `key=` deletes the key, anything else is a string; updatedAt is
 # set to now (UTC). Written to a temp file and renamed, so a reader never sees half a file. Prints
-# the result. Needs no marker match, no hold check and no claude CLI: it starts nothing.
+# the result as `saved: <json>` (not `state:`, which is next's line to copy). Needs no marker
+# match, no hold check and no claude CLI: it starts nothing.
 if [ "$ROLE" = state ]; then
   [ ${#STATE_ARGS[@]} -gt 0 ] || { echo "usage: run-round.sh state <key>=<value>..." >&2; exit 2; }
   mkdir -p "$STATE" || exit 2
@@ -236,7 +237,7 @@ if [ "$ROLE" = state ]; then
     my @t = gmtime; $j->{updatedAt} = sprintf "%04d-%02d-%02dT%02d:%02d:%02dZ", $t[5] + 1900, $t[4] + 1, @t[3, 2, 1, 0];
     my $out = JSON::PP->new->utf8->canonical->encode($j);
     open my $o, ">", "$f.tmp" or exit 2; print $o "$out\n"; close $o or exit 2;
-    rename "$f.tmp", $f or exit 2; print "state: $out\n";' "$STATE/main.json" "${STATE_ARGS[@]}"
+    rename "$f.tmp", $f or exit 2; print "saved: $out\n";' "$STATE/main.json" "${STATE_ARGS[@]}"
   exit $?
 fi
 # next: the run main session's decision table, in next.pl so it is code (testable, immune to context
