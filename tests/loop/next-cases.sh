@@ -1,0 +1,179 @@
+#!/bin/bash
+# next-cases.sh — script-layer case 82 of tests/loop/CASES.md: `run-round.sh next`, the main session's
+# decision table, automated. One sandbox (.sandbox/next-<ts>); every case sets up files (fake round
+# summaries, NEEDS-USER items, STOP, hold, parked, main.json, a fake transcript for ctx=) and checks
+# what `next` prints. Nothing calls claude. Exit 0 = all passed.
+#
+#   tests/loop/next-cases.sh            # a few seconds
+#   tests/loop/sandbox.sh --clean       # afterwards, removes the sandbox it made
+set -u
+REPO=$(cd "$(dirname "$0")/../.." && pwd)
+TS=$(date +%Y%m%d-%H%M%S)
+NAME=next-$TS
+SB=$REPO/.sandbox/$NAME
+export LOOP_MODEL_IMPLEMENT=m LOOP_EFFORT_IMPLEMENT=low LOOP_MODEL_DECIDE=m LOOP_EFFORT_DECIDE=low LOOP_MODEL_MAIN=m LOOP_EFFORT_MAIN=low
+unset CLAUDE_CODE_SESSION_ID LOOP_PRODUCT_IDS LOOP_CTX_WINDOW CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS
+"$REPO/tests/loop/sandbox.sh" "$NAME" >/dev/null || { echo "sandbox failed"; exit 1; }
+cd "$SB" || exit 1
+BASE=$(git rev-parse HEAD)
+RR=.claude/skills/autoloop/assets/run-round.sh
+FAIL=0; PASS=0
+ok()   { PASS=$(( PASS + 1 )); echo "  ok   $1"; }
+bad()  { FAIL=$(( FAIL + 1 )); echo "  FAIL $1"; echo "$OUT" | sed 's/^/       | /'; }
+want() { if eval "$2"; then ok "$1"; else bad "$1 — [$2]"; fi; }   # want "<label>" "<test on \$OUT>"
+has()  { grep -qF -- "$1" <<< "$OUT"; }
+line() { sed -n "s/^$1: //p" <<< "$OUT"; }
+
+N=0
+reset() {   # back to the committed sandbox, no autoloop state
+  git reset -q --hard "$BASE" && git clean -qfd -e .claude/skills
+  rm -rf .autoloop STOP; mkdir -p .autoloop/logs; N=0
+  unset CLAUDE_CODE_SESSION_ID LOOP_PRODUCT_IDS; export HOME=$REAL_HOME
+}
+REAL_HOME=$HOME
+# sum <WORD> [key=value…]: a fake summary of the next round (names sort by time, so N keeps them ordered)
+sum() {
+  local w=$1; shift; N=$(( N + 1 ))
+  local exit=0 dirty=no denials=0 queued=0s killed=0 role=implement kv
+  for kv in "$@"; do eval "local ${kv%%=*}=\"${kv#*=}\""; done
+  echo "20990101-0000$(printf %02d $N) $role m exit=$exit 48s queued=$queued turns=3 cost=\$0.11 is_error=false denials=$denials subagents=[spawned:0 bg:0 killed:$killed] dirty=$dirty killed=[] | LOOP-STATUS: $w — fake round $N" \
+    > ".autoloop/logs/20990101-0000$(printf %02d $N)-$role.summary"
+}
+nu() { printf '\n### %s fake item — %s — AUTH\n%s\n' "$1" "$2" "${3:-}" >> docs/progress/NEEDS-USER.md; }
+# nx: run next; fixture edits to tracked files are committed first, as the rounds would have (dirty= is then
+# only what a case makes dirty on purpose, an untracked work/dirty.txt)
+nx() { git -c user.name=t -c user.email=t@l commit -qam fixture >/dev/null 2>&1; OUT=$(bash $RR next "$@" 2>&1); }
+apply() { local s; s=$(line state); [ -n "$s" ] && bash $RR state $s >/dev/null; }   # what the main session does with state:
+dirty() { mkdir -p work && echo x > work/dirty.txt; }
+
+echo "82 next: opening, rounds, idempotence"
+reset
+nx --start
+want "opening starts an implement round 1 on T-01" "has 'next: action=start role=implement round=1 preview=T-01'"
+want "title ▶ with round and ID" "has 'title: ▶ loop $NAME · 第1輪 實作 T-01 進行中'"
+want "opening clears the counters" "has 'ctxNotified= errStreak= denStreak= decideRetry='"
+apply; sum CONTINUE
+nx; A=$OUT; nx
+want "same files, same answer (read-only)" "[ \"\$A\" = \"\$OUT\" ]"
+want "after a round: summary line with the fields" "has 'summary: #1 implement 48s US＄0.11 CONTINUE — {一句} | OPEN=0 待你=0 近5=- ctx=?'"
+want "after a round: worker text" "has 'worker: CONTINUE — fake round 1'"
+want "then starts round 2" "has 'action=start role=implement round=2'"
+want "state records the summary as handled" "line state | grep -q 'lastSummary=20990101-000001-implement.summary'"
+apply; nx
+want "handled summary is not judged again" "! has 'summary:' && has 'round=3'"
+nx --start
+want "--start takes the newest summary as handled" "! has 'summary:' && line state | grep -q 'lastSummary=20990101-000001-implement.summary'"
+
+echo "82 next: role choice"
+reset; bash $RR state round=4 >/dev/null
+nu NU-001 OPEN; nu NU-002 OPEN; nu NU-003 OPEN; nu NU-004 OPEN
+nx
+want "untriaged OPEN → decide round" "has 'action=start role=decide round=5 preview=分流 NU-001、NU-002、NU-003 等 4 項'"
+want "decide title names the first NU" "has 'title: ▶ loop $NAME · 第5輪 決策 NU-001 等 4 項 進行中'"
+reset; nu NU-001 OPEN '- 等使用者：全停 T-01'
+nx
+want "halt with nothing new → park" "has 'action=park reason=有全停的項目'"
+want "park prints the parked line" "line parked | grep -q '\"by\":\"run\"'"
+want "park title ⏸" "has 'title: ⏸ loop $NAME · 等你：有全停的項目'"
+echo '{}' > .autoloop/parked; nx
+want "parked marker still there → parked" "has 'action=parked'"
+reset; nu NU-001 OPEN '- 等使用者：擋住 T-01'; perl -pi -e 's/^### T-01 (.*) — TODO$/### T-01 $1 — BLOCKED/' docs/progress/PLAN.md
+nx
+want "waiting only → implement the next unblocked item" "has 'action=start role=implement round=1 preview=T-02'"
+reset; nu NU-001 RESOLVED; nu NU-002 RESOLVED; nx
+want "RESOLVED items are announced in the preview" "has 'preview=先套用 2 項 RESOLVED，T-01'"
+reset; printf '\n- [目視] a\n- [目視] b\n' >> docs/progress/STATUS.md; nx
+want "pending shows as 👤N in the title" "has '進行中 · 👤2'"
+
+echo "82 next: judging a round"
+reset; sum ASK_USER; nx
+want "ASK_USER → park" "has 'action=park reason=工作者要你決定'"
+reset; nu NU-001 OPEN '- 等使用者：擋住 T-02'; dirty; sum CONTINUE dirty=yes; nx
+want "waiting + dirty tree → park" "has 'action=park reason=工作樹有半成品，等你決定'"
+reset; dirty; sum ERROR dirty=yes killed=1; nx
+want "ERROR + dirty + nothing new → park (unrecorded half-work)" "has 'action=park reason=工作者沒交代就結束，工作樹留著半成品'"
+want "summary mentions killed subagents and dirty" "has '{一句}（subagents killed:1、dirty）'"
+reset; dirty; nu NU-001 OPEN; sum ERROR dirty=yes; nx
+want "ERROR with a stop record (new>0) → errStreak 1, decide round" "has 'role=decide' && line state | grep -q 'errStreak=1'"
+reset; sum ERROR; nx
+want "first ERROR → keep going, errStreak=1" "has 'action=start' && line state | grep -q 'errStreak=1'"
+apply; sum STALLED; nx
+want "second error in a row → stop" "has 'action=stop reason=連續 2 次錯誤'"
+reset; sum ERROR; nx; apply; sum CONTINUE; nx
+want "a good round clears errStreak" "line state | grep -q 'errStreak= ' && has 'action=start'"
+reset; sum CONTINUE exit=1; nx
+want "exit≠0 counts as an error" "line state | grep -q 'errStreak=1'"
+reset; sum INTERRUPTED exit=130; nx
+want "INTERRUPTED → interrupted" "has 'action=interrupted'"
+
+echo "82 next: STOPPED and an empty PLAN"
+reset; touch STOP; sum STOPPED; nx
+want "STOP by the user → close" "has 'action=close' && has 'title: ■ loop $NAME · 已結束（0 輪）'"
+reset; echo 'by=decide session=x' > STOP; sum STOPPED; nx
+want "decide's STOP left over → retry later, once" "has 'action=retry-later' && line state | grep -q 'decideRetry=1'"
+apply; sum STOPPED; nx
+want "second time → stop" "has 'action=stop reason=決策輪的 STOP 連續兩次沒清掉'"
+reset; echo 'by=resolve session=x' > STOP; sum STOPPED; nx
+want "someone else's STOP → stop, untouched" "has 'action=stop reason=STOP（resolve）別人寫到一半' && [ -f STOP ]"
+reset; perl -pi -e 's/ — TODO$/ — DONE/' docs/progress/PLAN.md; sum STOPPED; nx
+want "nothing left in PLAN, nobody waited on → stop" "has 'action=stop reason=PLAN 做完了'"
+reset; perl -pi -e 's/ — TODO$/ — DONE/' docs/progress/PLAN.md; nu NU-001 OPEN '- 等使用者：擋住 T-09'; sum ERROR; nx
+want "nothing left but a decision pending → park" "has 'action=park reason=PLAN 沒有可做的項目'"
+
+echo "82 next: hold, busy, errors, mismatch"
+reset; echo '{"session":"r1"}' > .autoloop/hold; sum CONTINUE; nx
+want "hold → summary first, then wait-hold" "has 'summary: #0' && has 'action=wait-hold' && has 'title: ⏳'"
+nx --hold-timeout
+want "hold timed out, no STOP → clear-hold" "has 'action=clear-hold' && has 'hold 逾時清除（r1）'"
+echo 'by=resolve' > STOP; nx --hold-timeout
+want "hold timed out with a STOP → stop" "has 'action=stop reason=hold 逾時且有 STOP（resolve）'"
+rm -f STOP .autoloop/hold; nx --hold-timeout
+want "hold gone by now → carry on" "has 'action=start'"
+reset; sleep 30 & SP=$!; echo $SP > .autoloop/round.pid; nx; kill $SP 2>/dev/null; wait $SP 2>/dev/null
+want "a round already running → busy" "has 'action=busy'"
+reset; nx --exit 2
+want "run-round exit 2 → stop" "has 'action=stop reason=run-round 用法或檔案錯誤（結束碼 2）'"
+reset; perl -pi -e 's/"build":"[^"]*"/"build":"old"/' .claude/autoloop.json; nx
+want "marker ≠ skill → stop, rerun init" "has 'action=stop reason=skill 已更新'"
+reset; nx; (unset LOOP_MODEL_DECIDE; OUT=$(bash $RR next 2>&1); grep -q 'action=stop reason=設定不完整' <<< "$OUT") && ok "a role without a model → stop, run init" || bad "a role without a model → stop, run init"
+
+echo "82 next: notifications and counters"
+reset; bash $RR state pending=1 >/dev/null; printf '\n- [目視] a\n- [目視] b\n- [目視] c\n' >> docs/progress/STATUS.md; sum CONTINUE; nx
+want "two new 等你 items → notify, state pending=3" "has 'notify: new-pending 2' && line state | grep -q 'pending=3'"
+reset; export LOOP_PRODUCT_IDS='^P-'; for i in 1 2 3; do touch "docs/progress/log/OPS-$i.md"; sleep 0.01; done; sum CONTINUE; nx
+want "three non-product slices → streak notification once" "has 'notify: streak 3' && line state | grep -q 'streakNotified=true'"
+apply; sum CONTINUE; nx
+want "not repeated" "! has 'streak'"
+want "summary shows 近5=產品0/其他3" "has '近5=產品0/其他3'"
+unset LOOP_PRODUCT_IDS
+reset; for i in 1 2 3; do sum CONTINUE denials=2; nx; apply; done
+want "denials three rounds running → notify" "has 'notify: denials 3'"
+sum CONTINUE; nx
+want "a round without denials clears it" "line state | grep -q 'denStreak= '"
+reset; sum CONTINUE queued=125s; nx
+want "queued → （排隊 3m）" "has '48s（排隊 3m） US＄0.11'"
+reset; bash $RR state 'mainMismatch=sonnet/low' >/dev/null; sum CONTINUE; nx
+want "main model mismatch is noted in every summary" "has '主 session 與設定不符（目前 sonnet/low）'"
+
+echo "82 next: context and compaction (fake transcript)"
+reset
+export HOME=$SB/.home CLAUDE_CODE_SESSION_ID=fake-sid
+P=$HOME/.claude/projects/$(pwd -P | sed 's#[/.]#-#g'); mkdir -p "$P"
+tr_write() { mkdir -p "$P"; printf '{"type":"assistant","message":{"model":"claude-x","usage":{"input_tokens":%d}}}\n' "$1" > "$P/fake-sid.jsonl"; [ -n "${2:-}" ] && echo '{"type":"system","compactMetadata":{"trigger":"auto","preTokens":1}}' >> "$P/fake-sid.jsonl"; true; }
+tr_write 160000; nx
+want "ctx 80% before a round → stop and remember it" "has 'action=stop reason=上下文 80%' && line state | grep -q 'ctxNotified=true'"
+apply; nx
+want "user said 繼續 (ctxNotified) → start" "has 'action=start'"
+sum CONTINUE; nx
+want "…and every summary says it is over" "has '上下文已超過 75%' && has 'ctx=80%'"
+reset; export HOME=$SB/.home CLAUDE_CODE_SESSION_ID=fake-sid; tr_write 160000; sum ASK_USER; nx
+want "park while over → one notice with the context" "has 'reason=工作者要你決定 / 上下文 80%' && line state | grep -q 'ctxNotified=true'"
+reset; export HOME=$SB/.home CLAUDE_CODE_SESSION_ID=fake-sid; tr_write 50000 compacted; bash $RR state sessionId=fake-sid >/dev/null; sum CONTINUE; nx
+want "compacted since main.json → reread first" "has 'action=reread' && ! has 'summary:'"
+bash $RR state compacted=1 >/dev/null; nx
+want "after state compacted=1 → judged normally" "has 'summary:' && has 'action=start'"
+reset
+
+echo
+echo "passed=$PASS failed=$FAIL   (sandbox $SB; tests/loop/sandbox.sh --clean removes it)"
+[ "$FAIL" = 0 ]

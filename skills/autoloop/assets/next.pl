@@ -1,0 +1,251 @@
+#!/usr/bin/perl
+# next.pl — what the run main session does next. Called as `run-round.sh next [--start] [--exit N]
+# [--hold-timeout]`, which passes its own `check` output in NEXT_CHECK and runs this from the repo root.
+#
+# Read-only and deterministic: it reads `check`, the newest round summary (.autoloop/logs/*.summary),
+# .autoloop/main.json and .autoloop/parked, and prints what to do. It writes nothing; every counter
+# it wants kept comes out on the `state:` line, which the main session passes to `run-round.sh state`.
+# Called twice on the same files it gives the same answer, so a repeated call is harmless.
+#
+# Output, one key per line (only `next:` and `then:` always appear):
+#   next:    action=<reread|stop|close|busy|wait-hold|clear-hold|parked|park|retry-later|interrupted|start>
+#            [role=implement|decide round=<n> preview=<…>] reason=<…>
+#   worker:  the last round's LOOP-STATUS text (after a round)
+#   summary: the round's one-line summary; {一句} is for the main session to fill in (after a round)
+#   notify:  new-pending <n> | streak <n> | denials <n>   (non-stop notifications, `;`-separated)
+#   title:   the session title to set (session_id "self")
+#   parked:  the line to write into .autoloop/parked (action=park)
+#   state:   key=value… to pass to `run-round.sh state`, before anything else
+#   then:    what to do, in one sentence
+use strict; use warnings;
+use JSON::PP;
+binmode STDOUT, ":encoding(UTF-8)";
+use utf8;
+
+my %opt = (start => 0, exit => undef, holdtimeout => 0);
+while (@ARGV) {
+  my $a = shift @ARGV;
+  if ($a eq "--start") { $opt{start} = 1 }
+  elsif ($a eq "--hold-timeout") { $opt{holdtimeout} = 1 }
+  elsif ($a eq "--exit") { $opt{exit} = shift @ARGV; die "next: --exit needs a number\n" unless defined $opt{exit} && $opt{exit} =~ /^\d+$/ }
+  else { print STDERR "usage: run-round.sh next [--start] [--exit N] [--hold-timeout]\n"; exit 2 }
+}
+
+my $THRESH = 75;   # main-session context threshold, % of the idle-compaction point (run.md)
+my $ROOT = $ENV{NEXT_ROOT} // ".";
+my $STATE = "$ROOT/.autoloop";
+(my $REPO = $ROOT) =~ s{.*/}{};
+
+# --- inputs ----------------------------------------------------------------------
+my $ck = $ENV{NEXT_CHECK} // "";
+utf8::decode($ck);
+my ($line) = $ck =~ /^(check:.*)$/m;
+die "next: no check line\n" unless defined $line;
+sub f { my $k = shift; return $1 if $line =~ /(?:^|\s)\Q$k\E=\[([^\]]*)\]/; return $1 if $line =~ /(?:^|\s)\Q$k\E=(\S+)/; return "" }
+my %c = map { $_ => f($_) } qw(version build marker round-running stop hold hold-session parked ignored models
+  agents open new-ids resolved next pending recent dirty ctx compacted reread);
+my %open = (new => 0, waiting => 0, halt => 0);
+$open{$1} = $2 while $c{open} =~ /(new|waiting|halt):(\d+)/g;
+my $opentotal = $open{new} + $open{waiting} + $open{halt};
+my @newids = split ' ', $c{"new-ids"};
+my $ctx = $c{ctx} =~ /^\d+$/ ? $c{ctx} : undef;
+my $pending = $c{pending} =~ /^\d+$/ ? $c{pending} : 0;
+
+my $m = {};
+if (open my $fh, "<", "$STATE/main.json") { local $/; my $t = <$fh>; $m = eval { JSON::PP->new->utf8->decode($t) } // {}; $m = {} unless ref $m eq "HASH" }
+my $round = $m->{round} // 0; $round = 0 unless $round =~ /^\d+$/;
+my $sid = $ENV{CLAUDE_CODE_SESSION_ID} // "";
+
+my @sums = sort glob("$STATE/logs/*.summary");
+my $newest = @sums ? $sums[-1] : "";
+(my $newestbase = $newest) =~ s{.*/}{};
+my $fresh = $newest ne "" && !$opt{start} && ($m->{lastSummary} // "") ne $newestbase;
+my %s;
+if ($fresh && open my $fh, "<:encoding(UTF-8)", $newest) {
+  my $t = <$fh> // ""; chomp $t;
+  my ($head, $status) = split / \| /, $t, 2; $status //= "";
+  my @h = split ' ', $head // "";
+  %s = (ts => $h[0] // "", role => $h[1] // "", status => $status);
+  $s{$1} = $2 while ($head // "") =~ /(?:^|\s)(exit|queued|cost|denials|dirty)=(\S+)/g;
+  ($s{elapsed}) = ($head // "") =~ /exit=\S+ (\d+s)/;
+  ($s{killed}) = ($head // "") =~ /subagents=\[[^\]]*killed:(\d+)/;
+  ($s{word}) = $status =~ /LOOP-STATUS:\s*([A-Z_]+)/;
+  $s{word} //= "ERROR";
+}
+
+# --- output helpers --------------------------------------------------------------------
+my (@state, @notify, %out);
+sub st { push @state, map { "$_" } @_ }
+sub title { $out{title} = shift }
+sub emit {
+  my ($action, $reason, %kv) = @_;
+  my @parts = ("action=$action");
+  push @parts, map { "$_=$kv{$_}" } grep { defined $kv{$_} } qw(role round preview);
+  push @parts, "reason=$reason";
+  print "next: @parts\n";
+  for my $k (qw(worker summary agents)) { print "$k: $out{$k}\n" if defined $out{$k} }
+  print "notify: ", join("; ", @notify), "\n" if @notify;
+  print "title: $out{title}\n" if defined $out{title};
+  print "parked: $out{parked}\n" if defined $out{parked};
+  print "state: @state\n" if @state;
+  print "then: $out{then}\n";
+  exit 0;
+}
+sub then { $out{then} = shift }
+my $ctxover = defined $ctx && $ctx >= $THRESH;
+sub ctxnote { defined $ctx ? "上下文 $ctx%" : "" }
+
+sub stop {   # notify-and-stop, no parked marker (the cases a single decision does not fix)
+  my ($why) = @_;
+  title("⚠ loop $REPO · $why");
+  then("通知並停：發一則推播、在對話裡說明原因（$why）與使用者該做什麼，結束 turn；不放停靠標記。使用者說「繼續」時再跑 next。");
+  emit("stop", $why);
+}
+sub park {   # stop and wait for a decision: parked marker + background wait
+  my ($why) = @_;
+  $why .= " / " . ctxnote() if $ctxover && $why !~ /上下文/;
+  st("ctxNotified=true") if $ctxover;
+  my $at = do { my @t = gmtime; sprintf "%04d-%02d-%02dT%02d:%02d:%02dZ", $t[5] + 1900, $t[4] + 1, @t[3, 2, 1, 0] };
+  $out{parked} = JSON::PP->new->canonical->encode({ by => "run", session => $sid, at => $at, reason => $why });
+  title("⏸ loop $REPO · 等你：$why");
+  then("停下等使用者：把 parked: 那行寫進 .autoloop/parked；推播一則、set_unread true；在對話裡列出要使用者決定的項目（全停的項目、理由、supervisor 建議）與其他等使用者的項目；背景執行 bash \$RR wait-parked，結束 turn。");
+  emit("park", $why);
+}
+
+# --- the order of checks --------------------------------------------------------------
+if (defined $opt{exit} && $opt{exit} == 2) { stop("run-round 用法或檔案錯誤（結束碼 2）") }
+if ($c{reread} eq "yes") {
+  then("先照 run.md「上下文被壓縮之後」做（Read run.md、重新載入工具、從 main.json 恢復、state compacted=$c{compacted}），再跑一次 next。");
+  emit("reread", "上下文被壓縮過（compacted=$c{compacted}）");
+}
+if ($c{marker} eq "missing") { stop("沒有 .claude/autoloop.json，請先跑 /autoloop init") }
+if ($c{marker} ne "$c{version}/$c{build}") {
+  title("⚠ loop $REPO · skill 已更新，請重跑 init");
+  then("通知並停：告訴使用者 repo 是 $c{marker}、skill 是 $c{version}/$c{build}，請重跑 /autoloop init 後開新的 run session；本 session 照「使用者指令」的「收掉」做（它載的是舊協定）。");
+  emit("stop", "skill 已更新");
+}
+if ($c{ignored} eq "no" || $c{models} =~ /unset/) { stop("設定不完整（ignored=$c{ignored} models=[$c{models}]），請先跑 /autoloop init") }
+if ($c{"round-running"} ne "no" || (defined $opt{exit} && $opt{exit} == 75)) {
+  then("已經有輪次在跑（round-running=$c{'round-running'}）：不做任何事，結束 turn；它結束時你會被叫醒。");
+  emit("busy", "輪次進行中");
+}
+if ($opt{holdtimeout}) {
+  if ($c{hold} ne "none") {
+    if ($c{stop} eq "no") {
+      then("resolve 沒醒來：rm -f .autoloop/hold，留一行摘要「hold 逾時清除（$c{'hold-session'}）」，再跑 next；不通知、不問。");
+      emit("clear-hold", "hold 逾時且沒有 STOP");
+    }
+    stop("hold 逾時且有 STOP（$c{stop}）");
+  }
+}
+
+# --- opening: start fresh counters, take the newest summary as already handled ------------------
+if ($opt{start}) {
+  st("sessionId=$sid") if $sid ne "";
+  st("lastSummary=$newestbase") if $newestbase ne "";
+  st("pending=$pending", "ctxNotified=", "errStreak=", "denStreak=", "decideRetry=");
+  delete @$m{qw(ctxNotified errStreak denStreak decideRetry)};
+  $out{agents} = $c{agents} if $c{agents} ne "ok" && $c{agents} ne "none" && $c{agents} ne "";
+}
+
+# --- after a round: judge its summary --------------------------------------------------
+if ($fresh) {
+  st("lastSummary=$newestbase");
+  my $w = $s{word};
+  my $err = ($w =~ /^(ERROR|STALLED)$/) || (($s{exit} // "0") ne "0" && $w ne "INTERRUPTED");
+  my $dirty = $c{dirty} eq "yes";
+  (my $wtext = $s{status}) =~ s/^LOOP-STATUS:\s*//;
+  $out{worker} = length($wtext) > 400 ? substr($wtext, 0, 400) . "…" : $wtext;
+
+  # the one-line summary
+  my $recent = $c{recent};
+  my $r5 = $recent =~ /product:(\d+) other:(\d+)/ ? "近5=產品$1/其他$2" : $recent eq "none" || $recent eq "" ? "近5=-" : do { (my $x = $recent) =~ s/:(\d+)/$1/g; "近5=$x" };
+  my $q = ($s{queued} // "0s") =~ /^(\d+)s$/ && $1 > 0 ? "（排隊 " . int(($1 + 59) / 60) . "m）" : "";
+  my $cost = $s{cost} // "?"; $cost =~ s/^\$//;
+  my @notes;
+  push @notes, "subagents killed:$s{killed}" if ($s{killed} // 0) > 0;
+  push @notes, "dirty" if $dirty;
+  push @notes, "上下文已超過 $THRESH%" if $ctxover && $m->{ctxNotified};
+  push @notes, "主 session 與設定不符（目前 $m->{mainMismatch}）" if $m->{mainMismatch};
+  my $note = @notes ? "（" . join("、", @notes) . "）" : "";
+  $out{summary} = sprintf "#%d %s %s%s US＄%s %s — {一句}%s | OPEN=%d 待你=%d %s ctx=%s",
+    $round, $s{role}, $s{elapsed} // "?", $q, $cost, $w, $note, $opentotal, $pending, $r5, defined $ctx ? "$ctx%" : "?";
+
+  # non-stop notifications and counters
+  my $prevpending = $m->{pending} // 0; $prevpending = 0 unless $prevpending =~ /^\d+$/;
+  push @notify, "new-pending " . ($pending - $prevpending) if $pending > $prevpending;
+  st("pending=$pending");
+  my ($streak) = $recent =~ /streak:(\d+)/;
+  if (defined $streak && $streak >= 3 && !$m->{streakNotified}) { push @notify, "streak $streak"; st("streakNotified=true") }
+  elsif (defined $streak && $streak == 0 && $m->{streakNotified}) { st("streakNotified=") }
+  my $den = ($s{denials} // 0) =~ /^\d+$/ ? $s{denials} : 0;
+  if ($den > 0) { my $n = ($m->{denStreak} // 0) + 1; st("denStreak=$n"); push @notify, "denials $n" if $n >= 3 }
+  elsif ($m->{denStreak}) { st("denStreak=") }
+
+  my $planempty = $c{next} eq "none" && $c{stop} eq "no";
+  if ($w eq "INTERRUPTED") {
+    title("⚠ loop $REPO · 輪次被中斷");
+    then("是你自己 TaskStop 的 → 照使用者的指令處理；不是 → 通知並停（推播、在對話裡說明），結束 turn。");
+    emit("interrupted", "輪次被中斷");
+  }
+  if ($w eq "STOPPED" && $c{stop} ne "no") {
+    if ($c{stop} eq "user") { title("■ loop $REPO · 已結束（$round 輪）"); then("使用者放了 STOP：照 run.md「使用者指令」的「收掉」做。"); emit("close", "STOP（使用者）") }
+    if ($c{stop} eq "decide") {
+      if ($m->{decideRetry}) { st("decideRetry="); stop("決策輪的 STOP 連續兩次沒清掉") }
+      st("decideRetry=1");
+      then("決策輪的 STOP 殘留：等 60 秒再跑一次 next。");
+      emit("retry-later", "決策輪的 STOP 殘留");
+    }
+    stop("STOP（$c{stop}）別人寫到一半");
+  }
+  st("decideRetry=") if $m->{decideRetry};
+  if ($w eq "ASK_USER" || $open{halt} > 0) { park($open{halt} > 0 ? "有全停的項目" : "工作者要你決定") }
+  if ($open{waiting} > 0 && $dirty) { park("工作樹有半成品，等你決定") }
+  if (($w eq "ERROR" || $w eq "STALLED") && $dirty && $open{new} == 0) { park("工作者沒交代就結束，工作樹留著半成品") }
+  if (($w eq "STOPPED" || $w eq "ERROR") && $planempty) {
+    park("PLAN 沒有可做的項目") if $open{waiting} + $open{halt} > 0;
+    st("errStreak=");
+    stop("PLAN 做完了");
+  }
+  if ($err) {
+    my $n = ($m->{errStreak} // 0) + 1;
+    st("errStreak=$n");
+    stop("連續 $n 次錯誤") if $n >= 2;
+  } elsif ($m->{errStreak}) { st("errStreak=") }
+}
+
+# --- before a round: what to start ------------------------------------------------------
+if ($ctxover && !$m->{ctxNotified}) {
+  st("ctxNotified=true");
+  stop("上下文 $ctx%，建議開新 session 跑 /autoloop run");
+}
+if ($c{hold} ne "none") {
+  title("⏳ loop $REPO · 等 resolve 寫入決定");
+  then("背景執行 bash \$RR wait-hold，結束 turn。結束碼 0 → 再跑 next；結束碼 1 → 跑 next --hold-timeout。");
+  emit("wait-hold", "resolve 在等空檔寫入");
+}
+if (-e "$STATE/parked") {
+  then("停靠標記還在，使用者還沒決定：若是 wait-parked 到期（結束碼 1）叫醒你，再背景執行一次 bash \$RR wait-parked；否則什麼都不做，結束 turn。");
+  emit("parked", "等使用者");
+}
+if ($open{new} == 0 && $open{halt} > 0) { park("有全停的項目") }
+
+my $n = $round + 1;
+st("sessionId=$sid") if $sid ne "" && !$opt{start};
+st("round=$n");
+my $person = $pending > 0 ? " · 👤$pending" : "";
+if ($open{new} > 0) {
+  my @ids = @newids[0 .. ($#newids < 2 ? $#newids : 2)];
+  my $more = @newids > 3 ? "等 " . scalar(@newids) . " 項" : "";
+  my $preview = "分流 " . join("、", @ids) . ($more ? " $more" : "");
+  my $tid = @newids > 1 ? "$newids[0] 等 " . scalar(@newids) . " 項" : ($newids[0] // "");
+  title("▶ loop $REPO · 第${n}輪 決策" . ($tid ne "" ? " $tid" : "") . " 進行中$person");
+  then("背景執行 bash \$RR decide，結束 turn，說一句「第 $n 輪（決策）進行中：$preview」。");
+  emit("start", "還沒分流的 OPEN 有 $open{new} 項", role => "decide", round => $n, preview => $preview);
+}
+my $preview = $c{next} eq "none" ? "PLAN 沒有可做的 TODO" : $c{next};
+$preview = "先套用 $c{resolved} 項 RESOLVED，$preview" if ($c{resolved} // 0) =~ /^\d+$/ && $c{resolved} > 0;
+my $tid = $c{next} eq "none" ? "" : " $c{next}";
+title("▶ loop $REPO · 第${n}輪 實作$tid 進行中$person");
+then("背景執行 bash \$RR implement，結束 turn，說一句「第 $n 輪（實作）進行中：$preview」。");
+emit("start", $open{waiting} > 0 ? "有 $open{waiting} 項等使用者但不擋" : "照 PLAN", role => "implement", round => $n, preview => $preview);

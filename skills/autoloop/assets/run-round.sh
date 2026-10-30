@@ -6,6 +6,7 @@
 #   run-round.sh <implement|decide|sweep|check> [--model ID] [--effort L] [--stall SEC]
 #                                   [--budget USD] [--prompt FILE] [--mode exclusive|shared|off]
 #   run-round.sh state <key>=<value>...   merge keys into .autoloop/main.json (the run main session's)
+#   run-round.sh next [--start] [--exit N] [--hold-timeout]   what the main session does next (next.pl)
 #   run-round.sh wait-hold [--idle SEC] [--max SEC] [--poll SEC]     block until .autoloop/hold is gone
 #   run-round.sh wait-parked [--max SEC] [--poll SEC]                block until .autoloop/parked is gone
 #
@@ -62,8 +63,9 @@ case "$ROLE" in
   sweep) ;;  # cleanup only: kill leftovers under this repo, remove dead locks, start nothing
   check) ;;  # read-only: report prerequisites, round state and what sweep would kill; changes nothing
   state) STATE_ARGS=("$@"); set -- ;;  # write .autoloop/main.json only; key=value pairs, not options
+  next) NEXT_ARGS=("$@"); set -- ;;    # read-only: check + newest summary + main.json → the main session's next step
   wait-hold|wait-parked) ;;  # block until the marker is gone (exit 0) or the wait times out (exit 1); read-only
-  *) echo "usage: run-round.sh <implement|decide|sweep|check> [--model ID] [--effort L] [--stall SEC] [--budget USD] [--prompt FILE] | run-round.sh state <key>=<value>... | run-round.sh wait-hold|wait-parked [--idle SEC] [--max SEC] [--poll SEC]" >&2; exit 2 ;;
+  *) echo "usage: run-round.sh <implement|decide|sweep|check> [--model ID] [--effort L] [--stall SEC] [--budget USD] [--prompt FILE] | run-round.sh state <key>=<value>... | run-round.sh next [--start] [--exit N] [--hold-timeout] | run-round.sh wait-hold|wait-parked [--idle SEC] [--max SEC] [--poll SEC]" >&2; exit 2 ;;
 esac
 # wait-hold / wait-parked knobs. The protocol fixes them (run.md): a hold counts as abandoned when
 # max(marker mtime, start of the wait) is HOLD_IDLE seconds ago, and the wait gives up after
@@ -104,8 +106,8 @@ while [ $# -gt 0 ]; do
   esac
 done
 CLAUDE=${CLAUDE_BIN:-$HOME/.local/bin/claude}
-case "$ROLE" in check|state|wait-*) ;; *) [ -x "$CLAUDE" ] || { echo "claude CLI not found at $CLAUDE" >&2; exit 2; } ;; esac
-case "$ROLE" in sweep|check|state|wait-*) ;; *)
+case "$ROLE" in check|state|next|wait-*) ;; *) [ -x "$CLAUDE" ] || { echo "claude CLI not found at $CLAUDE" >&2; exit 2; } ;; esac
+case "$ROLE" in sweep|check|state|next|wait-*) ;; *)
   [ -f "$PROMPT" ] || { echo "prompt file not found: $PROMPT" >&2; exit 2; }
   R=$(echo "$ROLE" | tr a-z A-Z)
   [ -n "$MODEL" ] && [ -n "$EFFORT" ] || { echo "LOOP_MODEL_$R / LOOP_EFFORT_$R not set (and no --model/--effort): run /autoloop init to choose them" >&2; exit 2; } ;;
@@ -235,6 +237,14 @@ if [ "$ROLE" = state ]; then
     my $out = JSON::PP->new->utf8->canonical->encode($j);
     open my $o, ">", "$f.tmp" or exit 2; print $o "$out\n"; close $o or exit 2;
     rename "$f.tmp", $f or exit 2; print "state: $out\n";' "$STATE/main.json" "${STATE_ARGS[@]}"
+  exit $?
+fi
+# next: the run main session's decision table, in next.pl so it is code (testable, immune to context
+# compaction) rather than prose the model has to re-apply every round. It reads this script's own
+# check, the newest summary and main.json, and prints the action; it writes nothing.
+if [ "$ROLE" = next ]; then
+  CK=$(LOOP_ROOT=$ROOT bash "${BASH_SOURCE[0]}" check 2>/dev/null) || { echo "next: check failed" >&2; exit 2; }
+  NEXT_CHECK=$CK NEXT_ROOT=$ROOT perl "$LOOP_HOME/next.pl" ${NEXT_ARGS[@]+"${NEXT_ARGS[@]}"}
   exit $?
 fi
 if [ "$ROLE" != check ] && [ "$ROLE" != sweep ]; then

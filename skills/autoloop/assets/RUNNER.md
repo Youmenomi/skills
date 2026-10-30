@@ -7,6 +7,7 @@
 ```
 <runner> <implement|decide|sweep|check> [--model ID] [--effort L] [--stall SEC] [--budget USD] [--prompt FILE] [--mode exclusive|shared|off]
 <runner> state <key>=<value>...
+<runner> next [--start] [--exit N] [--hold-timeout]
 <runner> wait-hold [--idle SEC] [--max SEC] [--poll SEC]
 <runner> wait-parked [--max SEC] [--poll SEC]
 ```
@@ -16,6 +17,8 @@
 - 模型與強度：`--model`／`--effort` 優先，否則 `LOOP_MODEL_IMPLEMENT`／`LOOP_EFFORT_IMPLEMENT`（或 `_DECIDE`）。**沒有後備預設**：兩者都沒有就印出缺哪個、請使用者跑 `/autoloop init`，結束碼 2。
 - `LOOP_STALL`（秒，預設 1800：多久沒進展算停滯，見「隔離與終止」）、`LOOP_BUDGET`（美元，預設 20，平台不支援費用上限就忽略並在 `check` 註明；這是忙著卻做不完的工作者的唯一上限，一定要帶）、`LOOP_BASH_MAX`（秒，預設 7200：單次前景指令上限）、`LOOP_SWEEP_PATTERN`（殘留程序名單，正規式）、`LOOP_BACKGROUND_TASKS`（設 `1` 才讓工作者有背景子代理與背景指令，預設關）、`LOOP_QUEUE_MODE`（整機槽位的模式，`exclusive`｜`shared`｜`off`，預設 `shared`，一般不必設；見「整機槽位」）、`LOOP_MACHINE_DIR`（槽位目錄，預設 `$XDG_CACHE_HOME/autoloop` 即 `~/.cache/autoloop`，必須在本機磁碟）。
 - 結束碼：`0` 工作者已結束（結果看摘要）；`75` 另一輪在跑；`76` 暫停中（見下）；`77` 版本或 build 和 repo 標記不符（見下）；`124` 停滯被終止；`130` 被中斷；`2` 參數錯誤或缺檔；`1` 只有 `wait-hold`／`wait-parked` 用：等到逾時標記還在。
+
+- `next`：run 主 session 的下一步。參考實作把自己的 `check` 輸出交給 skill 的 `next.pl`（`NEXT_CHECK`、`NEXT_ROOT` 環境變數），由它讀最新一份摘要、`.autoloop/main.json`、`.autoloop/parked`，印出 `next: action=…` 與 `state:`／`summary:`／`title:`／`then:` 等行；只讀不寫。`next.pl` 只依賴 `check` 的輸出格式與這些檔案，其他平台的執行器只要 `check` 照本文件輸出、摘要照下面的格式寫，就能直接轉呼叫它，不必重寫判斷。
 
 ## 2. 必須保證的行為
 
