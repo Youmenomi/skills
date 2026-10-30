@@ -12,7 +12,7 @@
 
 下一步做什麼由 `bash $RR next` 決定：它讀 `check`、最新一份工作者摘要、`.autoloop/main.json` 與停靠標記，印出動作與做法。它只讀不寫，同樣的檔案狀態一定給同樣的答案；你照它做，不自己判斷。
 
-**什麼時候跑**（每次跑之前先呼叫 `get_usage`（`"self"`），把 `context.percentUsed` 帶成 `--ctx <n>`；純 CLI 或它回 unavailable 就不帶）：
+**什麼時候跑**（每次跑之前先呼叫 `get_usage`（`"self"`），把 `context.percentUsed` 帶成 `--ctx <n>`；下文每個 `bash $RR next` 都要帶，它回 unavailable 就帶 `--ctx none`；純 CLI 不帶）：
 - 開場最後一步：`bash $RR next --start`。
 - 背景的 `bash $RR <role>` 結束、你被叫醒：`bash $RR next --exit <結束碼>`。
 - `wait-hold` 結束：結束碼 0 → `bash $RR next`；1 → `bash $RR next --hold-timeout`。
@@ -38,6 +38,7 @@
 | `retry-later` | 等 60 秒再跑 `next` |
 | `interrupted` | 是你自己 TaskStop 的 → 照使用者的指令；否則通知並停 |
 | `reread` | 照「上下文被壓縮之後」，再跑 `next` |
+| `need-ctx` | 在桌面 app 裡沒帶 `--ctx`：先 `get_usage`（`"self"`），照 `then:` 帶上原本的參數與 `--ctx` 重跑；這次的輸出不算 |
 
 判斷的依據與順序在 `$A/next.pl`。上下文門檻是 30%，以 `get_usage` 回報的 session 實際視窗為準（不帶 `--ctx` 時，只有設了 `LOOP_CTX_WINDOW` 才估算）。閒置壓縮不擋：被壓縮了照「上下文被壓縮之後」恢復。
 

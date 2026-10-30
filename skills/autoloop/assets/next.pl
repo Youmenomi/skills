@@ -30,9 +30,12 @@ while (@ARGV) {
   if ($a eq "--start") { $opt{start} = 1 }
   elsif ($a eq "--hold-timeout") { $opt{holdtimeout} = 1 }
   elsif ($a eq "--exit") { $opt{exit} = shift @ARGV; die "next: --exit needs a number\n" unless defined $opt{exit} && $opt{exit} =~ /^\d+$/ }
-  elsif ($a eq "--ctx") { $opt{ctx} = shift @ARGV; die "next: --ctx needs a percentage\n" unless defined $opt{ctx} && $opt{ctx} =~ /^\d+$/ }
-  else { print STDERR "usage: run-round.sh next [--start] [--exit N] [--hold-timeout] [--ctx PCT]\n"; exit 2 }
+  elsif ($a eq "--ctx") { $opt{ctx} = shift @ARGV; die "next: --ctx needs a percentage or none\n" unless defined $opt{ctx} && $opt{ctx} =~ /^(\d+|none)$/ }
+  else { print STDERR "usage: run-round.sh next [--start] [--exit N] [--hold-timeout] [--ctx PCT|none]\n"; exit 2 }
 }
+# --ctx none = get_usage was called but could not say; fall back to the estimate like a CLI run
+my $ctxasked = defined $opt{ctx};
+$opt{ctx} = undef if $ctxasked && $opt{ctx} eq "none";
 
 # Main-session context threshold, % of the session's real window. It is about quality (a long context
 # makes rules easier to miss), not about compaction: an idle compaction is survivable (state lives in
@@ -125,6 +128,14 @@ if (defined $opt{exit} && $opt{exit} == 2) { stop("run-round 用法或檔案錯�
 if ($c{reread} eq "yes") {
   then("先照 run.md「上下文被壓縮之後」做（Read run.md、重新載入工具、從 main.json 恢復、state compacted=$c{compacted}），再跑一次 next。");
   emit("reread", "上下文被壓縮過（compacted=$c{compacted}）");
+}
+# In the desktop app the window is only known from get_usage; a call without --ctx is a forgotten step
+# (case 81: every next after a compaction dropped it), so refuse rather than skip the threshold silently.
+if (!$ctxasked && ($ENV{CLAUDE_CODE_ENTRYPOINT} // "") eq "claude-desktop") {
+  my @args = grep { defined } ($opt{start} ? "--start" : undef, defined $opt{exit} ? "--exit $opt{exit}" : undef,
+    $opt{holdtimeout} ? "--hold-timeout" : undef);
+  then("先呼叫 get_usage（\"self\"），再跑 bash \$RR next " . join(" ", @args, "--ctx <context.percentUsed>") . "（get_usage 不能用就帶 --ctx none）；這次的輸出不算，什麼都不做。");
+  emit("need-ctx", "桌面 app 裡跑 next 要帶 --ctx");
 }
 if ($c{marker} eq "missing") { stop("沒有 .claude/autoloop.json，請先跑 /autoloop init") }
 if ($c{marker} ne "$c{version}/$c{build}") {

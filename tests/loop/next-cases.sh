@@ -12,7 +12,7 @@ TS=$(date +%Y%m%d-%H%M%S)
 NAME=next-$TS
 SB=$REPO/.sandbox/$NAME
 export LOOP_MODEL_IMPLEMENT=m LOOP_EFFORT_IMPLEMENT=low LOOP_MODEL_DECIDE=m LOOP_EFFORT_DECIDE=low LOOP_MODEL_MAIN=m LOOP_EFFORT_MAIN=low
-unset CLAUDE_CODE_SESSION_ID LOOP_PRODUCT_IDS LOOP_CTX_WINDOW CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS
+unset CLAUDE_CODE_SESSION_ID LOOP_PRODUCT_IDS LOOP_CTX_WINDOW CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS CLAUDE_CODE_ENTRYPOINT
 # sandbox.sh writes a new BUILD into the working copy, which would make every other sandbox's marker stale
 # (and stop a /autoloop run being tested there): keep the old BUILD and give this sandbox the same one.
 BUILDF=$REPO/skills/autoloop/assets/BUILD; OLDBUILD=$(cat "$BUILDF" 2>/dev/null)
@@ -195,6 +195,12 @@ reset; export HOME=$SB/.home CLAUDE_CODE_SESSION_ID=fake-sid; tr_write 50000 com
 want "compacted since main.json → reread first" "has 'action=reread' && ! has 'summary:'"
 bash $RR state compacted=1 >/dev/null; nx
 want "after state compacted=1 → judged normally" "has 'summary:' && has 'action=start'"
+reset; sum CONTINUE; OUT=$(CLAUDE_CODE_ENTRYPOINT=claude-desktop bash $RR next --exit 0 2>&1)
+want "desktop app without --ctx → need-ctx, the retry keeps --exit, nothing to pass to state" "has 'action=need-ctx' && has 'next --exit 0 --ctx <context.percentUsed>' && ! has 'state:' && ! has 'summary:'"
+OUT=$(CLAUDE_CODE_ENTRYPOINT=claude-desktop bash $RR next --exit 0 --ctx 12 2>&1)
+want "…with --ctx → judged normally" "has 'summary:' && has 'ctx=12%'"
+OUT=$(CLAUDE_CODE_ENTRYPOINT=claude-desktop bash $RR next --exit 0 --ctx none 2>&1)
+want "--ctx none (get_usage unavailable) → judged normally, ctx unknown" "has 'summary:' && has 'ctx=?'"
 reset
 
 echo
