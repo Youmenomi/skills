@@ -109,7 +109,7 @@ sub ctxnote { defined $ctx ? "上下文 $ctx%" : "" }
 sub stop {   # notify-and-stop, no parked marker (the cases a single decision does not fix)
   my ($why) = @_;
   title("⚠ loop $REPO · $why");
-  then("通知並停：發一則推播、在對話裡說明原因（$why）與使用者該做什麼，結束 turn；不放停靠標記。使用者說「繼續」時再跑 next。");
+  then("通知並停：發一則推播（使用者剛說過話也照發，在看的話工具自己會回 not sent）、在對話裡說明原因（$why）與使用者該做什麼，結束 turn；不放停靠標記。使用者說「繼續」時再跑 next。");
   emit("stop", $why);
 }
 sub park {   # stop and wait for a decision: parked marker + background wait
@@ -119,7 +119,7 @@ sub park {   # stop and wait for a decision: parked marker + background wait
   my $at = do { my @t = gmtime; sprintf "%04d-%02d-%02dT%02d:%02d:%02dZ", $t[5] + 1900, $t[4] + 1, @t[3, 2, 1, 0] };
   $out{parked} = JSON::PP->new->canonical->encode({ by => "run", session => $sid, at => $at, reason => $why });
   title("⏸ loop $REPO · 等你：$why");
-  then("停下等使用者：把 parked: 那行寫進 .autoloop/parked；推播一則、set_unread true；在對話裡列出要使用者決定的項目（全停的項目、理由、supervisor 建議）與其他等使用者的項目；背景執行 bash \$RR wait-parked，結束 turn。");
+  then("停下等使用者：把 parked: 那行寫進 .autoloop/parked；推播一則、set_unread true（使用者剛說過話也照做，不自己判斷使用者在不在）；在對話裡列出要使用者決定的項目（全停的項目、理由、supervisor 建議）與其他等使用者的項目；背景執行 bash \$RR wait-parked，結束 turn。");
   emit("park", $why);
 }
 
@@ -164,6 +164,10 @@ if ($opt{start}) {
   st("lastSummary=$newestbase") if $newestbase ne "";
   st("pending=$pending", "ctxNotified=", "errStreak=", "denStreak=", "decideRetry=");
   delete @$m{qw(ctxNotified errStreak denStreak decideRetry)};
+  # main.json may carry the previous session's compaction count; this session counts from its own transcript
+  my $cc = $c{compacted} =~ /^\d+$/ ? $c{compacted} : "";
+  st("compacted=$cc", "notedCompacted=$cc");
+  $m->{compacted} = $m->{notedCompacted} = $cc;
   $out{agents} = $c{agents} if $c{agents} ne "ok" && $c{agents} ne "none" && $c{agents} ne "";
 }
 
@@ -186,6 +190,8 @@ if ($fresh) {
   push @notes, "dirty" if $dirty;
   push @notes, "上下文已超過 $THRESH%" if $ctxover && $m->{ctxNotified};
   push @notes, "主 session 與設定不符（目前 $m->{mainMismatch}）" if $m->{mainMismatch};
+  my $cn = $m->{compacted} // ""; my $noted = $m->{notedCompacted} // 0;
+  if ($cn =~ /^\d+$/ && $cn > ($noted =~ /^\d+$/ ? $noted : 0)) { push @notes, "上下文被壓縮過（第 $cn 次），已重讀協定"; st("notedCompacted=$cn") }
   my $note = @notes ? "（" . join("、", @notes) . "）" : "";
   $out{summary} = sprintf "#%d %s %s%s US＄%s %s — {一句}%s | OPEN=%d 待你=%d %s ctx=%s",
     $round, $s{role}, $s{elapsed} // "?", $q, $cost, $w, $note, $opentotal, $pending, $r5, defined $ctx ? "$ctx%" : "?";

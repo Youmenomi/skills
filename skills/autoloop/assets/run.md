@@ -70,7 +70,7 @@ Claude Code 會把長對話換成摘要。壓縮後 SKILL.md 原文還在，本�
 2. `ToolSearch` 查 `select:mcp__ccd_session_mgmt__get_session,mcp__ccd_session_mgmt__set_session_title,mcp__ccd_session_mgmt__get_usage,mcp__ccd_sidebar__set_unread,PushNotification` 重新載入工具；`printenv CLAUDE_CODE_SESSION_ID` 重新取得 session id。
 3. Read `.autoloop/main.json`：有 `heldDecision`（輪次進行中收到、還沒寫入的使用者決定，原文）就以它為準。輪次與計數由 `next` 自己讀。
 4. `bash $RR state compacted=<check 的 compacted>`。
-5. 跑 `bash $RR next`（剛才是被輪次結束叫醒的就帶 `--exit <結束碼>`），照它繼續；這一輪的摘要加一句「上下文被壓縮過（第 n 次），已重讀協定」。不通知、不停。
+5. 跑 `bash $RR next`（剛才是被輪次結束叫醒的就帶 `--exit <結束碼>`），照它繼續；下一行摘要由 `next` 註明「上下文被壓縮過」。不通知、不停。
 
 ## 使用者回答 AUTH 或插需求之後
 
