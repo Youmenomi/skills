@@ -21,10 +21,13 @@ want() { if eval "$2"; then ok "$1"; else bad "$1 — [$2]"; fi; }   # want "<la
 
 # --- sandboxes ---------------------------------------------------------------------
 sb() { echo "$REPO/.sandbox/slot-$TS-$1"; }   # sandbox dir of a|b|c|d (bash 3.2: no associative arrays)
+# sandbox.sh rewrites BUILD each time, which would make every other sandbox's marker stale (and stop a
+# /autoloop run being tested there): keep the BUILD that was there before and align our markers with it.
+OLDBUILD=$(cat "$REPO/skills/autoloop/assets/BUILD" 2>/dev/null)
 for n in a b c d; do
   "$REPO/tests/loop/sandbox.sh" "slot-$TS-$n" >/dev/null || { echo "sandbox $n failed"; exit 1; }
 done
-# sandbox.sh rewrites BUILD each time: align every marker with the final BUILD
+[ -n "$OLDBUILD" ] && echo "$OLDBUILD" > "$REPO/skills/autoloop/assets/BUILD"
 B=$(cat "$REPO/skills/autoloop/assets/BUILD")
 for n in a b c d; do
   perl -pi -e 's/"build":"[^"]*"/"build":"'"$B"'"/' "$(sb $n)/.claude/autoloop.json"

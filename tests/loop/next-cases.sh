@@ -13,7 +13,15 @@ NAME=next-$TS
 SB=$REPO/.sandbox/$NAME
 export LOOP_MODEL_IMPLEMENT=m LOOP_EFFORT_IMPLEMENT=low LOOP_MODEL_DECIDE=m LOOP_EFFORT_DECIDE=low LOOP_MODEL_MAIN=m LOOP_EFFORT_MAIN=low
 unset CLAUDE_CODE_SESSION_ID LOOP_PRODUCT_IDS LOOP_CTX_WINDOW CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS
+# sandbox.sh writes a new BUILD into the working copy, which would make every other sandbox's marker stale
+# (and stop a /autoloop run being tested there): keep the old BUILD and give this sandbox the same one.
+BUILDF=$REPO/skills/autoloop/assets/BUILD; OLDBUILD=$(cat "$BUILDF" 2>/dev/null)
 "$REPO/tests/loop/sandbox.sh" "$NAME" >/dev/null || { echo "sandbox failed"; exit 1; }
+if [ -n "$OLDBUILD" ]; then
+  echo "$OLDBUILD" > "$BUILDF"
+  perl -pi -e 's/"build":"[^"]*"/"build":"'"$OLDBUILD"'"/' "$SB/.claude/autoloop.json"
+  git -C "$SB" -c user.name=t -c user.email=t@l commit -qam "keep BUILD"
+fi
 cd "$SB" || exit 1
 BASE=$(git rev-parse HEAD)
 RR=.claude/skills/autoloop/assets/run-round.sh
@@ -119,6 +127,13 @@ reset; perl -pi -e 's/ — TODO$/ — DONE/' docs/progress/PLAN.md; sum STOPPED;
 want "nothing left in PLAN, nobody waited on → stop" "has 'action=stop reason=PLAN 做完了'"
 reset; perl -pi -e 's/ — TODO$/ — DONE/' docs/progress/PLAN.md; nu NU-001 OPEN '- 等使用者：擋住 T-09'; sum ERROR; nx
 want "nothing left but a decision pending → park" "has 'action=park reason=PLAN 沒有可做的項目'"
+reset; perl -pi -e 's/ — TODO$/ — DONE/' docs/progress/PLAN.md; nx
+want "before a round: no TODO, nothing to apply → stop, no empty round" "has 'action=stop reason=PLAN 做完了'"
+nu NU-001 RESOLVED; nx
+want "before a round: no TODO but a RESOLVED to apply → implement round" "has 'action=start role=implement' && has 'preview=先套用 1 項 RESOLVED，PLAN 沒有可做的 TODO'"
+reset; perl -pi -e 's/ — TODO$/ — DONE/' docs/progress/PLAN.md; sum CONTINUE; nx
+want "last item done → summary, then stop instead of an empty round" "has 'summary: #0' && has 'action=stop reason=PLAN 做完了'"
+want "then: tells to print the summary line first" "line then | grep -q '^先在對話裡寫出 summary: 那一整行'"
 
 echo "82 next: hold, busy, errors, mismatch"
 reset; echo '{"session":"r1"}' > .autoloop/hold; sum CONTINUE; nx
@@ -155,19 +170,27 @@ want "queued → （排隊 3m）" "has '48s（排隊 3m） US＄0.11'"
 reset; bash $RR state 'mainMismatch=sonnet/low' >/dev/null; sum CONTINUE; nx
 want "main model mismatch is noted in every summary" "has '主 session 與設定不符（目前 sonnet/low）'"
 
-echo "82 next: context and compaction (fake transcript)"
+echo "82 next: context (--ctx from get_usage, or a fake transcript with LOOP_CTX_WINDOW) and compaction"
+reset; nx --ctx 31
+want "--ctx 31 (over 30%) before a round → stop and remember it" "has 'action=stop reason=上下文 31%' && line state | grep -q 'ctxNotified=true'"
+apply; nx --ctx 31
+want "user said 繼續 (ctxNotified) → start" "has 'action=start'"
+sum CONTINUE; nx --ctx 33
+want "…and every summary says it is over" "has '上下文已超過 30%' && has 'ctx=33%'"
+reset; nx --ctx 29
+want "--ctx 29 → under the threshold, start" "has 'action=start'"
+reset; sum ASK_USER; nx --ctx 40
+want "park while over → one notice with the context" "has 'reason=工作者要你決定 / 上下文 40%' && line state | grep -q 'ctxNotified=true'"
 reset
 export HOME=$SB/.home CLAUDE_CODE_SESSION_ID=fake-sid
 P=$HOME/.claude/projects/$(pwd -P | sed 's#[/.]#-#g'); mkdir -p "$P"
 tr_write() { mkdir -p "$P"; printf '{"type":"assistant","message":{"model":"claude-x","usage":{"input_tokens":%d}}}\n' "$1" > "$P/fake-sid.jsonl"; [ -n "${2:-}" ] && echo '{"type":"system","compactMetadata":{"trigger":"auto","preTokens":1}}' >> "$P/fake-sid.jsonl"; true; }
-tr_write 160000; nx
-want "ctx 80% before a round → stop and remember it" "has 'action=stop reason=上下文 80%' && line state | grep -q 'ctxNotified=true'"
-apply; nx
-want "user said 繼續 (ctxNotified) → start" "has 'action=start'"
-sum CONTINUE; nx
-want "…and every summary says it is over" "has '上下文已超過 75%' && has 'ctx=80%'"
-reset; export HOME=$SB/.home CLAUDE_CODE_SESSION_ID=fake-sid; tr_write 160000; sum ASK_USER; nx
-want "park while over → one notice with the context" "has 'reason=工作者要你決定 / 上下文 80%' && line state | grep -q 'ctxNotified=true'"
+tr_write 400000; nx
+want "no --ctx, no LOOP_CTX_WINDOW → window unknown, ctx=?, no stop" "has 'action=start'"
+OUT=$(LOOP_CTX_WINDOW=1000000 bash $RR next 2>&1)
+want "LOOP_CTX_WINDOW=1000000 with 400k in the transcript → 40% → stop" "has 'action=stop reason=上下文 40%'"
+OUT=$(LOOP_CTX_WINDOW=1000000 bash $RR next --ctx 10 2>&1)
+want "--ctx wins over the estimate" "has 'action=start'"
 reset; export HOME=$SB/.home CLAUDE_CODE_SESSION_ID=fake-sid; tr_write 50000 compacted; bash $RR state sessionId=fake-sid >/dev/null; sum CONTINUE; nx
 want "compacted since main.json → reread first" "has 'action=reread' && ! has 'summary:'"
 bash $RR state compacted=1 >/dev/null; nx

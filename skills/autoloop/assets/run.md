@@ -12,7 +12,7 @@
 
 下一步做什麼由 `bash $RR next` 決定：它讀 `check`、最新一份工作者摘要、`.autoloop/main.json` 與停靠標記，印出動作與做法。它只讀不寫，同樣的檔案狀態一定給同樣的答案；你照它做，不自己判斷。
 
-**什麼時候跑**：
+**什麼時候跑**（每次跑之前先呼叫 `get_usage`（`"self"`），把 `context.percentUsed` 帶成 `--ctx <n>`；純 CLI 或它回 unavailable 就不帶）：
 - 開場最後一步：`bash $RR next --start`。
 - 背景的 `bash $RR <role>` 結束、你被叫醒：`bash $RR next --exit <結束碼>`。
 - `wait-hold` 結束：結束碼 0 → `bash $RR next`；1 → `bash $RR next --hold-timeout`。
@@ -39,7 +39,7 @@
 | `interrupted` | 是你自己 TaskStop 的 → 照使用者的指令；否則通知並停 |
 | `reread` | 照「上下文被壓縮之後」，再跑 `next` |
 
-判斷的依據與順序在 `$A/next.pl`；上下文門檻是 75%，`ctx=` 以閒置壓縮門檻（`CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS`，預設 20 萬）為 100%。
+判斷的依據與順序在 `$A/next.pl`。上下文門檻是 30%，以 `get_usage` 回報的 session 實際視窗為準（不帶 `--ctx` 時，只有設了 `LOOP_CTX_WINDOW` 才估算）。閒置壓縮不擋：被壓縮了照「上下文被壓縮之後」恢復。
 
 ## 停下等使用者（停靠標記）
 
@@ -66,7 +66,7 @@
 
 Claude Code 會把長對話換成摘要。壓縮後 SKILL.md 原文還在，本檔只剩檔名，只記在對話裡的東西可能變形或不見；所以 loop 要記的都在 `.autoloop/main.json`（只用 `bash $RR state` 寫）。看到 `reread=yes`（`check` 的欄位或 `next` 的 `reread`）或對話開頭是壓縮摘要時，依序：
 1. 用 Read 把本檔整份重讀；SKILL.md 還在上下文裡，`run-start.md` 不用再讀。
-2. `ToolSearch` 查 `select:mcp__ccd_session_mgmt__get_session,mcp__ccd_session_mgmt__set_session_title,mcp__ccd_sidebar__set_unread,PushNotification` 重新載入工具；`printenv CLAUDE_CODE_SESSION_ID` 重新取得 session id。
+2. `ToolSearch` 查 `select:mcp__ccd_session_mgmt__get_session,mcp__ccd_session_mgmt__set_session_title,mcp__ccd_session_mgmt__get_usage,mcp__ccd_sidebar__set_unread,PushNotification` 重新載入工具；`printenv CLAUDE_CODE_SESSION_ID` 重新取得 session id。
 3. Read `.autoloop/main.json`：有 `heldDecision`（輪次進行中收到、還沒寫入的使用者決定，原文）就以它為準。輪次與計數由 `next` 自己讀。
 4. `bash $RR state compacted=<check 的 compacted>`。
 5. 跑 `bash $RR next`（剛才是被輪次結束叫醒的就帶 `--exit <結束碼>`），照它繼續；這一輪的摘要加一句「上下文被壓縮過（第 n 次），已重讀協定」。不通知、不停。

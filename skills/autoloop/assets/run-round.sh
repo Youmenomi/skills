@@ -6,7 +6,7 @@
 #   run-round.sh <implement|decide|sweep|check> [--model ID] [--effort L] [--stall SEC]
 #                                   [--budget USD] [--prompt FILE] [--mode exclusive|shared|off]
 #   run-round.sh state <key>=<value>...   merge keys into .autoloop/main.json (the run main session's)
-#   run-round.sh next [--start] [--exit N] [--hold-timeout]   what the main session does next (next.pl)
+#   run-round.sh next [--start] [--exit N] [--hold-timeout] [--ctx PCT]   the main session's next step (next.pl)
 #   run-round.sh wait-hold [--idle SEC] [--max SEC] [--poll SEC]     block until .autoloop/hold is gone
 #   run-round.sh wait-parked [--max SEC] [--poll SEC]                block until .autoloop/parked is gone
 #
@@ -65,7 +65,7 @@ case "$ROLE" in
   state) STATE_ARGS=("$@"); set -- ;;  # write .autoloop/main.json only; key=value pairs, not options
   next) NEXT_ARGS=("$@"); set -- ;;    # read-only: check + newest summary + main.json → the main session's next step
   wait-hold|wait-parked) ;;  # block until the marker is gone (exit 0) or the wait times out (exit 1); read-only
-  *) echo "usage: run-round.sh <implement|decide|sweep|check> [--model ID] [--effort L] [--stall SEC] [--budget USD] [--prompt FILE] | run-round.sh state <key>=<value>... | run-round.sh next [--start] [--exit N] [--hold-timeout] | run-round.sh wait-hold|wait-parked [--idle SEC] [--max SEC] [--poll SEC]" >&2; exit 2 ;;
+  *) echo "usage: run-round.sh <implement|decide|sweep|check> [--model ID] [--effort L] [--stall SEC] [--budget USD] [--prompt FILE] | run-round.sh state <key>=<value>... | run-round.sh next [--start] [--exit N] [--hold-timeout] [--ctx PCT] | run-round.sh wait-hold|wait-parked [--idle SEC] [--max SEC] [--poll SEC]" >&2; exit 2 ;;
 esac
 # wait-hold / wait-parked knobs. The protocol fixes them (run.md): a hold counts as abandoned when
 # max(marker mtime, start of the wait) is HOLD_IDLE seconds ago, and the wait gives up after
@@ -345,7 +345,7 @@ if [ "$ROLE" = check ]; then  # init's diagnosis: same rules as a real round, no
   #   next=<ID>|none  the topmost TODO item in PLAN (BLOCKED skipped; status from the heading or the
   #                   `- 狀態：` line under it): what an implement round will do
   #   pending=N   lines "- [" under "## 等你" in STATUS;   dirty=yes|no   git status --porcelain
-  #   ctx=<pct>|?  context use of the calling session (ctx-usage.sh; needs CLAUDE_CODE_SESSION_ID)
+  #   ctx=<pct>|?  context use of the calling session (ctx-usage.sh; needs CLAUDE_CODE_SESSION_ID and LOOP_CTX_WINDOW)
   #   compacted=<n>|? reread=yes|no  compactions in the caller's transcript; reread=yes when the caller is
   #                   the main session recorded in .autoloop/main.json and n is above its "compacted"
   #                   (then a second line spells out what to do, since the protocol it needs was compacted away)

@@ -1,6 +1,8 @@
 #!/usr/bin/perl
 # next.pl — what the run main session does next. Called as `run-round.sh next [--start] [--exit N]
-# [--hold-timeout]`, which passes its own `check` output in NEXT_CHECK and runs this from the repo root.
+# [--hold-timeout] [--ctx PCT]`, which passes its own `check` output in NEXT_CHECK and runs this from
+# the repo root. --ctx is the session's context use in % of its real window, as the desktop app's
+# get_usage reports it; without it, check's ctx= (only known when LOOP_CTX_WINDOW is set).
 #
 # Read-only and deterministic: it reads `check`, the newest round summary (.autoloop/logs/*.summary),
 # .autoloop/main.json and .autoloop/parked, and prints what to do. It writes nothing; every counter
@@ -22,16 +24,20 @@ use JSON::PP;
 binmode STDOUT, ":encoding(UTF-8)";
 use utf8;
 
-my %opt = (start => 0, exit => undef, holdtimeout => 0);
+my %opt = (start => 0, exit => undef, holdtimeout => 0, ctx => undef);
 while (@ARGV) {
   my $a = shift @ARGV;
   if ($a eq "--start") { $opt{start} = 1 }
   elsif ($a eq "--hold-timeout") { $opt{holdtimeout} = 1 }
   elsif ($a eq "--exit") { $opt{exit} = shift @ARGV; die "next: --exit needs a number\n" unless defined $opt{exit} && $opt{exit} =~ /^\d+$/ }
-  else { print STDERR "usage: run-round.sh next [--start] [--exit N] [--hold-timeout]\n"; exit 2 }
+  elsif ($a eq "--ctx") { $opt{ctx} = shift @ARGV; die "next: --ctx needs a percentage\n" unless defined $opt{ctx} && $opt{ctx} =~ /^\d+$/ }
+  else { print STDERR "usage: run-round.sh next [--start] [--exit N] [--hold-timeout] [--ctx PCT]\n"; exit 2 }
 }
 
-my $THRESH = 75;   # main-session context threshold, % of the idle-compaction point (run.md)
+# Main-session context threshold, % of the session's real window. It is about quality (a long context
+# makes rules easier to miss), not about compaction: an idle compaction is survivable (state lives in
+# files, run.md says how to recover), so the loop does not stop to avoid it.
+my $THRESH = 30;
 my $ROOT = $ENV{NEXT_ROOT} // ".";
 my $STATE = "$ROOT/.autoloop";
 (my $REPO = $ROOT) =~ s{.*/}{};
@@ -48,7 +54,7 @@ my %open = (new => 0, waiting => 0, halt => 0);
 $open{$1} = $2 while $c{open} =~ /(new|waiting|halt):(\d+)/g;
 my $opentotal = $open{new} + $open{waiting} + $open{halt};
 my @newids = split ' ', $c{"new-ids"};
-my $ctx = $c{ctx} =~ /^\d+$/ ? $c{ctx} : undef;
+my $ctx = defined $opt{ctx} ? $opt{ctx} : $c{ctx} =~ /^\d+$/ ? $c{ctx} : undef;
 my $pending = $c{pending} =~ /^\d+$/ ? $c{pending} : 0;
 
 my $m = {};
@@ -82,6 +88,8 @@ sub emit {
   my @parts = ("action=$action");
   push @parts, map { "$_=$kv{$_}" } grep { defined $kv{$_} } qw(role round preview);
   push @parts, "reason=$reason";
+  # the summary line gets dropped when it is only mentioned in run.md: say it where the action is
+  $out{then} = "先在對話裡寫出 summary: 那一整行（只把 {一句} 換成你的一句話，其他欄位照抄）；然後" . $out{then} if defined $out{summary};
   print "next: @parts\n";
   for my $k (qw(worker summary agents)) { print "$k: $out{$k}\n" if defined $out{$k} }
   print "notify: ", join("; ", @notify), "\n" if @notify;
@@ -121,7 +129,7 @@ if ($c{reread} eq "yes") {
 if ($c{marker} eq "missing") { stop("沒有 .claude/autoloop.json，請先跑 /autoloop init") }
 if ($c{marker} ne "$c{version}/$c{build}") {
   title("⚠ loop $REPO · skill 已更新，請重跑 init");
-  then("通知並停：告訴使用者 repo 是 $c{marker}、skill 是 $c{version}/$c{build}，請重跑 /autoloop init 後開新的 run session；本 session 照「使用者指令」的「收掉」做（它載的是舊協定）。");
+  then("通知並停：告訴使用者 repo 是 $c{marker}、skill 是 $c{version}/$c{build}，請重跑 /autoloop init 後開新的 run session（本 session 載的是舊協定，不再開輪）；結束 turn。");
   emit("stop", "skill 已更新");
 }
 if ($c{ignored} eq "no" || $c{models} =~ /unset/) { stop("設定不完整（ignored=$c{ignored} models=[$c{models}]），請先跑 /autoloop init") }
@@ -229,6 +237,11 @@ if (-e "$STATE/parked") {
   emit("parked", "等使用者");
 }
 if ($open{new} == 0 && $open{halt} > 0) { park("有全停的項目") }
+# nothing for an implement round to do: no TODO and no RESOLVED item to apply (applying one may add work)
+if ($open{new} == 0 && $c{next} eq "none" && !(($c{resolved} // 0) =~ /^\d+$/ && $c{resolved} > 0)) {
+  park("PLAN 沒有可做的項目") if $open{waiting} > 0;
+  stop("PLAN 做完了");
+}
 
 my $n = $round + 1;
 st("sessionId=$sid") if $sid ne "" && !$opt{start};

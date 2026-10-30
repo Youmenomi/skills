@@ -5,9 +5,9 @@
 # Usage: ctx-usage.sh [threshold-percent]   → prints "ctx=<tokens> window=<tokens> pct=<n> over=<yes|no> compacted=<n> model=… effort=…"
 #        (effort is $CLAUDE_EFFORT, which Claude Code sets to the session's low/medium/high/xhigh/max;
 #         compacted counts the automatic/manual compactions recorded in the transcript)
-# Env:   LOOP_CTX_WINDOW overrides the window size (tokens).
+# Env:   LOOP_CTX_WINDOW: the window size (tokens). Without it pct=? — this script does not guess.
 set -u
-THRESH=${1:-75}
+THRESH=${1:-30}
 SID=${CLAUDE_CODE_SESSION_ID:-}
 [ -z "$SID" ] && { echo "ctx=? window=? pct=? over=unknown (no CLAUDE_CODE_SESSION_ID)"; exit 0; }
 PROJ=$(pwd -P | sed 's#[/.]#-#g')   # ~/.claude/projects encodes the cwd this way
@@ -21,14 +21,15 @@ read -r CTX MODEL < <(grep '"type":"assistant"' "$F" | tail -1 | perl -MJSON::PP
         " ", $j->{message}{model} // "", "\n";' 2>/dev/null)
 [ -z "${CTX:-}" ] && { echo "ctx=? window=? pct=? over=unknown (no usage in transcript)"; exit 0; }
 MODEL=${MODEL:-}
-# Window size: the idle-compaction threshold, not the model's window. The Claude 5 family has a 1M
-# window, but Claude Code's idle compaction (on by default, `idleCompaction` in the settings
-# reference) compacts an interactive session whose context has reached CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS
-# (default 200,000) once it has sat idle about an hour. A loop main session idles that long on every
-# long round and every park, so that threshold is its real limit (observed 2026-10-30: 25 of 26
-# compactions on this machine were idle ones at 204k–700k). LOOP_CTX_WINDOW overrides.
-WIN=${LOOP_CTX_WINDOW:-${CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS:-200000}}
-PCT=$(( CTX * 100 / WIN ))
+# Window size: not guessed from the model name — windows change between models and releases, and the
+# skill is not pinned to either. In the desktop app the main session reads the real window with
+# get_usage and passes its percentUsed to `next --ctx`; this script is the fallback and only computes
+# a percentage when LOOP_CTX_WINDOW says how big the window is.
 COMP=$(grep -c '"compactMetadata"' "$F" 2>/dev/null); COMP=${COMP:-0}
-OVER=no; [ "$PCT" -ge "$THRESH" ] && OVER=yes
+WIN=${LOOP_CTX_WINDOW:-}
+if [[ "$WIN" =~ ^[1-9][0-9]*$ ]]; then
+  PCT=$(( CTX * 100 / WIN )); OVER=no; [ "$PCT" -ge "$THRESH" ] && OVER=yes
+else
+  WIN='?'; PCT='?'; OVER=unknown
+fi
 echo "ctx=$CTX window=$WIN pct=$PCT over=$OVER compacted=$COMP model=$MODEL effort=${CLAUDE_EFFORT:-?} threshold=$THRESH"
