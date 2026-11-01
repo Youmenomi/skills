@@ -1,0 +1,6 @@
+---
+type: minor
+tested: 86（gates-cases.sh 45 項全過）；87（Haiku 5.5 low：只改文件的 T-90 印 `gates: reuse`、沒執行 gate.sh、記錄寫沿用；改程式碼的 T-91 照跑、PASS 後自動記錄；每輪約 $0.02）；82、74–78（next-cases.sh 74 項、slot-cases.sh 55 項全過）
+untested: init 的「Gate 重複」盤點與四級 gate 範本（session 層，要真人重跑 `/autoloop init`）；有分級表、多步驟級別與 `--covered-by` 的真實 repo（cloudtick 重跑 init 後第一批實作輪再看）
+---
+同一份程式碼每級 gate 只跑一次。cloudtick 11 輪實作有 64% 的時間在跑 Bash，大多是在同一份程式碼上重跑 gate：審查後只改文件也全部重跑、commit 後再補一次 check-fast，還有一次只改文件的 milestone 輪在定期完整 CI 剛跑過、程式碼沒變的情況下又跑了 53 分鐘的 `xtask ci`。`run-round.sh` 新增 `gates` 子指令：用暫存的 index 副本算程式碼樹的雜湊（工作樹扣掉 `LOOP_GATE_IGNORE`，預設 `docs`，以及 `STOP`、`.loop.lock`）；`gates run <級別> [--covered-by …] [--note …] -- <指令>` 在這棵樹 `LOOP_GATE_REUSE_MAX`（預設 24）小時內已有該級（或涵蓋它的級別）的 PASS 時印 `gates: reuse` 不執行，否則照跑、傳回結束碼，PASS 且程式碼樹沒被 gate 改動才記進 `.autoloop/gates.log`；不帶參數列出這棵樹的 PASS。工作者環境多了 `LOOP_RUNNER`。查與跑做成同一個指令，是因為情境 87 先試的「先查 `gates` 再決定跑不跑、PASS 後手動記錄」兩次都失敗：輕量工作者一次查到 PASS 仍照跑，一次先跑才查。`implement.md` 第 4 點：開發中只跑相關測試；文件檢查以外的 gate 指令一律經 `gates run` 跑（多步驟的級別一條一條包，有 `&&`、管線的包成 `bash -c`），沿用時記錄註明沿用與證據；審查修正與 commit 之後也一樣，只改文件就自動沿用，pre-commit 已做的不另跑。`init.md`：gate 分成純文件／每切片／milestone／定期四級並寫明包含關係；定期完整 CI 也經 `gates run` 沿用；盤點時建議 `LOOP_GATE_IGNORE`、補齊指令檔缺的沿用規則，同一級重複跑同一套測試也列成需同意。

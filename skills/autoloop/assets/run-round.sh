@@ -9,6 +9,7 @@
 #   run-round.sh next [--start] [--exit N] [--hold-timeout] [--ctx PCT]   the main session's next step (next.pl)
 #   run-round.sh wait-hold [--idle SEC] [--max SEC] [--poll SEC]     block until .autoloop/hold is gone
 #   run-round.sh wait-parked [--max SEC] [--poll SEC]                block until .autoloop/parked is gone
+#   run-round.sh gates [run <tier> [--covered-by T,…] [--note X] -- <cmd…>]   the worker's gate ledger
 #
 # The repo's allow rule is `Bash(bash <assets>/run-round.sh *)`: Claude Code matches Bash rules as a
 # prefix of the whole command string, so it must start with `bash ` exactly like every call does.
@@ -36,7 +37,7 @@
 #   - the worker's JSON goes to .autoloop/logs/<ts>-<role>.json, a one-line summary next to it
 #
 # Everything autoloop itself keeps in the repo lives in .autoloop/ (gitignored): round.pid, hold,
-# parked, main.json (the main session's), logs/. STOP and .loop.lock stay at the root: the repo's own
+# parked, main.json (the main session's), gates.log (the workers'), logs/. STOP and .loop.lock stay at the root: the repo's own
 # harness (start script, instruction file, gate heartbeat) uses them. The harness only tests whether
 # STOP exists; autoloop writers put one line in it (`by=resolve|run|decide session=<id> at=<ISO> ...`)
 # so `check` can say whose it is. An empty or unrecognised STOP counts as the user's.
@@ -65,7 +66,8 @@ case "$ROLE" in
   state) STATE_ARGS=("$@"); set -- ;;  # write .autoloop/main.json only; key=value pairs, not options
   next) NEXT_ARGS=("$@"); set -- ;;    # read-only: check + newest summary + main.json → the main session's next step
   wait-hold|wait-parked) ;;  # block until the marker is gone (exit 0) or the wait times out (exit 1); read-only
-  *) echo "usage: run-round.sh <implement|decide|sweep|check> [--model ID] [--effort L] [--stall SEC] [--budget USD] [--prompt FILE] | run-round.sh state <key>=<value>... | run-round.sh next [--start] [--exit N] [--hold-timeout] [--ctx PCT] | run-round.sh wait-hold|wait-parked [--idle SEC] [--max SEC] [--poll SEC]" >&2; exit 2 ;;
+  gates) GATES_ARGS=("$@"); set -- ;;  # the worker's gate ledger (.autoloop/gates.log); not options
+  *) echo "usage: run-round.sh <implement|decide|sweep|check> [--model ID] [--effort L] [--stall SEC] [--budget USD] [--prompt FILE] | run-round.sh state <key>=<value>... | run-round.sh next [--start] [--exit N] [--hold-timeout] [--ctx PCT] | run-round.sh wait-hold|wait-parked [--idle SEC] [--max SEC] [--poll SEC] | run-round.sh gates [run <tier> [--covered-by T,...] [--note X] -- <command...>]" >&2; exit 2 ;;
 esac
 # wait-hold / wait-parked knobs. The protocol fixes them (run.md): a hold counts as abandoned when
 # max(marker mtime, start of the wait) is HOLD_IDLE seconds ago, and the wait gives up after
@@ -106,8 +108,8 @@ while [ $# -gt 0 ]; do
   esac
 done
 CLAUDE=${CLAUDE_BIN:-$HOME/.local/bin/claude}
-case "$ROLE" in check|state|next|wait-*) ;; *) [ -x "$CLAUDE" ] || { echo "claude CLI not found at $CLAUDE" >&2; exit 2; } ;; esac
-case "$ROLE" in sweep|check|state|next|wait-*) ;; *)
+case "$ROLE" in check|state|next|wait-*|gates) ;; *) [ -x "$CLAUDE" ] || { echo "claude CLI not found at $CLAUDE" >&2; exit 2; } ;; esac
+case "$ROLE" in sweep|check|state|next|wait-*|gates) ;; *)
   [ -f "$PROMPT" ] || { echo "prompt file not found: $PROMPT" >&2; exit 2; }
   R=$(echo "$ROLE" | tr a-z A-Z)
   [ -n "$MODEL" ] && [ -n "$EFFORT" ] || { echo "LOOP_MODEL_$R / LOOP_EFFORT_$R not set (and no --model/--effort): run /autoloop init to choose them" >&2; exit 2; } ;;
@@ -239,6 +241,90 @@ if [ "$ROLE" = state ]; then
     open my $o, ">", "$f.tmp" or exit 2; print $o "$out\n"; close $o or exit 2;
     rename "$f.tmp", $f or exit 2; print "saved: $out\n";' "$STATE/main.json" "${STATE_ARGS[@]}"
   exit $?
+fi
+# gates: one gate run per tier per code tree. A worker used to rerun the same gate on the same code
+# several times a round (after review fixes that only touched docs, after the commit, a milestone CI
+# right after the periodic one on an unchanged tree: cloudtick lost 53 min to that one). The code tree
+# is the working tree as `git add -A` would stage it (tracked + untracked, .gitignore respected) minus
+# LOOP_GATE_IGNORE (space-separated pathspecs: docs, evidence the gates write; default `docs`) and the
+# loop's own STOP / .loop.lock, hashed with `git write-tree` on a throwaway copy of the index (the real
+# index and HEAD are untouched; the blobs land in the object store like any `git add`).
+#   gates                       → `gates: tree=<hash> ignore=<pathspecs> max=<h>h`, then one
+#                                 `pass: <tier> at=<ISO> age=<min>m note=<…>` per tier that passed on
+#                                 this tree within LOOP_GATE_REUSE_MAX hours (default 24), or `pass: none`
+#   gates run <tier> [--covered-by <tier>,…] [--note TEXT] -- <command…>
+#        → a pass of <tier> (or of a covering tier) on this tree: print `gates: reuse …`, exit 0, run
+#          nothing. Otherwise run the command; exit 0 with the code tree unchanged by it appends
+#          `<tree> <tier> <epoch> <ISO> <note> | <command>` to .autoloop/gates.log. Exits with the
+#          command's code. The worker runs every gate through this, so the check cannot be skipped
+#          or done after the fact (case 87: a light worker told to "check first" ran the gate first),
+#          and only a gate that really passed is ever recorded.
+# Which tier covers which is the repo's instruction file's business; this only records and matches.
+# Needs no marker match, no hold check and no claude CLI.
+code_tree() {
+  local idx real rc p
+  idx=$(mktemp "${TMPDIR:-/tmp}/autoloop-index.XXXXXX") || return 1
+  real=$(git rev-parse --git-path index) && [ -f "$real" ] && cp "$real" "$idx" || rm -f "$idx"
+  (
+    export GIT_INDEX_FILE=$idx
+    [ -f "$idx" ] || git read-tree --empty || exit 1
+    git add -A -- . >/dev/null 2>&1 || exit 1
+    for p in ${LOOP_GATE_IGNORE:-docs} STOP .loop.lock; do git rm -r -q --cached --ignore-unmatch -- "$p" >/dev/null 2>&1 || exit 1; done
+    git write-tree
+  )
+  rc=$?; rm -f "$idx"; return $rc
+}
+gate_passes() {  # gate_passes <tree> [<tier>,…]: "<tier> <ISO> <age min> <note>" per tier, newest first
+  [ -f "$GLOG" ] || return 0
+  perl -e 'my ($tree, $want, $max, $now) = splice @ARGV, 0, 4; my %ok = map { $_ => 1 } grep { length } split /,/, $want; my %last;
+    while (<>) { chomp; my ($t, $tier, $ep, $iso, $note) = split / /, $_, 5;
+      next unless defined $ep && $t eq $tree && $ep =~ /^\d+$/ && $now - $ep < $max * 3600 && (!%ok || $ok{$tier});
+      $last{$tier} = [$ep, $iso, $note // ""] }
+    printf "%s %s %d %s\n", $_, $last{$_}[1], ($now - $last{$_}[0]) / 60, $last{$_}[2] for sort { $last{$b}[0] <=> $last{$a}[0] } keys %last' \
+    "$1" "${2:-}" "$MAXH" "$(date +%s)" "$GLOG"
+}
+if [ "$ROLE" = gates ]; then
+  GLOG=$STATE/gates.log; MAXH=${LOOP_GATE_REUSE_MAX:-24}
+  case "$MAXH" in ''|*[!0-9]*) echo "LOOP_GATE_REUSE_MAX must be whole hours: $MAXH" >&2; exit 2 ;; esac
+  GUSAGE="usage: run-round.sh gates | run-round.sh gates run <tier> [--covered-by <tier>,...] [--note TEXT] -- <command...>"
+  if [ ${#GATES_ARGS[@]} -gt 0 ]; then   # parse before hashing: a bad call changes nothing
+    [ "${GATES_ARGS[0]}" = run ] && [ ${#GATES_ARGS[@]} -ge 2 ] || { echo "$GUSAGE" >&2; exit 2; }
+    TIER=${GATES_ARGS[1]}; COVER=""; GNOTE=""; CMD=(); i=2
+    while [ $i -lt ${#GATES_ARGS[@]} ]; do
+      case "${GATES_ARGS[$i]}" in
+        --covered-by) COVER=${GATES_ARGS[$(( i + 1 ))]:-}; i=$(( i + 2 )) ;;
+        --note) GNOTE=${GATES_ARGS[$(( i + 1 ))]:-}; i=$(( i + 2 )) ;;
+        --) CMD=("${GATES_ARGS[@]:$(( i + 1 ))}"); break ;;
+        *) echo "$GUSAGE" >&2; exit 2 ;;
+      esac
+    done
+    [ ${#CMD[@]} -gt 0 ] || { echo "$GUSAGE" >&2; exit 2; }
+    case "$TIER" in ''|*[!A-Za-z0-9_.:-]*) echo "gates: the tier is one name of [A-Za-z0-9_.:-] (covering tiers go in --covered-by): $TIER" >&2; exit 2 ;; esac
+    case "$COVER" in *[!A-Za-z0-9_.:,-]*) echo "gates: --covered-by is a comma list of [A-Za-z0-9_.:-] names: $COVER" >&2; exit 2 ;; esac
+  fi
+  TREE=$(code_tree) && [ -n "$TREE" ] || { echo "gates: cannot hash the code tree in $ROOT" >&2; exit 2; }
+  if [ ${#GATES_ARGS[@]} -eq 0 ]; then
+    echo "gates: tree=$TREE ignore=${LOOP_GATE_IGNORE:-docs} max=${MAXH}h"
+    P=$(gate_passes "$TREE")
+    [ -n "$P" ] && echo "$P" | while read -r t iso age note; do echo "pass: $t at=$iso age=${age}m note=$note"; done || echo "pass: none"
+    exit 0
+  fi
+  CMDTXT=$(printf '%s ' "${CMD[@]}" | tr '\n' ' ' | sed 's/ *$//' | cut -c1-200)
+  HIT=$(gate_passes "$TREE" "$TIER${COVER:+,$COVER}" | head -1)
+  if [ -n "$HIT" ]; then
+    read -r t iso age note <<< "$HIT"
+    echo "gates: reuse $TIER — $t passed on this code tree at=$iso (${age}m ago) note=$note; not running: $CMDTXT"
+    exit 0
+  fi
+  echo "gates: run $TIER tree=$TREE: $CMDTXT"
+  "${CMD[@]}"; RC=$?
+  if [ $RC -ne 0 ]; then echo "gates: $TIER FAIL (exit $RC), not recorded"; exit $RC; fi
+  POST=$(code_tree)
+  if [ "$POST" != "$TREE" ]; then echo "gates: $TIER passed but not recorded — the gate changed the code tree ($TREE → ${POST:-?})"; exit 0; fi
+  mkdir -p "$STATE" || exit 2
+  GN=$(echo "$GNOTE" | tr '\n' ' ' | sed 's/ *$//')
+  echo "$TREE $TIER $(date +%s) $(date -u +%FT%TZ) ${GN:+$GN }| $CMDTXT" >> "$GLOG" || exit 2
+  echo "gates: recorded $TIER tree=$TREE"; exit 0
 fi
 # next: the run main session's decision table, in next.pl so it is code (testable, immune to context
 # compaction) rather than prose the model has to re-apply every round. It reads this script's own
@@ -500,8 +586,9 @@ export BASH_MAX_TIMEOUT_MS=${BASH_MAX_TIMEOUT_MS:-$(( BASH_MAX * 1000 ))} BASH_D
 SID=$(uuidgen 2>/dev/null || cat /proc/sys/kernel/random/uuid 2>/dev/null); SID=$(echo "$SID" | tr A-Z a-z)
 SID_ARGS=(); [ -n "$SID" ] && SID_ARGS=(--session-id "$SID")
 # fd 9 (the slot) is closed for the worker: a leftover child must not carry the lock after this
-# process is gone. LOOP_MACHINE_SLOT tells the repo's harness what the slot guarantees this round.
-LOOP_MACHINE_SLOT=$QMODE perl -e 'setpgrp(0,0); exec @ARGV or die "exec: $!"' -- \
+# process is gone. LOOP_MACHINE_SLOT tells the repo's harness what the slot guarantees this round;
+# LOOP_RUNNER is this script, for the worker's `gates` calls.
+LOOP_MACHINE_SLOT=$QMODE LOOP_RUNNER=$LOOP_HOME/run-round.sh perl -e 'setpgrp(0,0); exec @ARGV or die "exec: $!"' -- \
   "$CLAUDE" -p "$(cat "$PROMPT")" ${SID_ARGS[@]+"${SID_ARGS[@]}"} \
   --permission-mode auto --permission-prompts none \
   --model "$MODEL" --effort "$EFFORT" --max-budget-usd "$BUDGET" \
