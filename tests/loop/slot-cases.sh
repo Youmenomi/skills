@@ -1,5 +1,5 @@
 #!/bin/bash
-# slot-cases.sh — script-layer cases 74–78 of tests/loop/CASES.md (the machine slot), automated.
+# slot-cases.sh — script-layer cases 74–78 and 89 of tests/loop/CASES.md (the machine slot), automated.
 # Builds its own sandboxes (.sandbox/slot-<ts>-{a,b,c,d}) and a private LOOP_MACHINE_DIR, runs
 # rounds with the fake worker (tests/loop/fake-claude.sh, so nothing calls claude and nothing costs),
 # and checks the summaries, `check` output and the holder/waiter records. Exit 0 = all passed.
@@ -192,6 +192,63 @@ want "check counts neither as waiting" "[[ '$(machine_of a)' == 'mode:shared hel
 LABEL=a-stale round a 2; PA=$PID; wait $PA; RA=$?; fin a-stale
 want "a (shared, default) round is not blocked by them and drops both" "[ $RA = 0 ] && grep -q 'slot=shared queued=' '$OUT/a-stale.out' && no_wait a-stale && [ ! -f '$LOOP_MACHINE_DIR/waiting/$SL' ] && [ ! -f '$LOOP_MACHINE_DIR/waiting/999999' ]"
 kill $SL 2>/dev/null; wait $SL 2>/dev/null
+
+echo "89 named resources: [獨占:手機] locks only the phone, the machine stays shared"
+res_of() { chk "$1" | sed -nE 's/.* res=\[([^]]*)\].*/\1/p'; }
+res_left() { ls -A "$LOOP_MACHINE_DIR"/res/*/holders "$LOOP_MACHINE_DIR"/res/*/waiting 2>/dev/null | grep -v '^$' | grep -v ':$'; }   # empty = nothing left
+PLA=$(sb a)/docs/progress/PLAN.md
+want "untagged item: res=[none]" "[[ '$(res_of a)' == none ]]"
+perl -CSD -Mutf8 -pi -e 's/^### T-01 (.*) — TODO$/### T-01 $1 [獨占:手機] — TODO/' "$PLA"
+want "[獨占:手機] → machine shared, res 手機" "[[ '$(machine_of a)' == mode:shared* ]] && [[ '$(res_of a)' == '手機 held:none waiting:0' ]]"
+want "mode off drops the resources" "[[ '$(LOOP_QUEUE_MODE=off res_of a)' == none ]]"
+git -C "$(sb a)" checkout -q -- docs/progress/PLAN.md
+perl -CSD -Mutf8 -pi -e 's/^### T-01 (.*) — TODO$/### T-01 $1 [獨占] [exclusive:Sim,phone] — TODO/' "$PLA"
+want "[獨占] [exclusive:Sim,phone] → exclusive, phone and sim (sorted, lowercased)" "[[ '$(machine_of a)' == mode:exclusive* ]] && [[ '$(res_of a)' == 'phone held:none waiting:0 | sim held:none waiting:0' ]]"
+git -C "$(sb a)" checkout -q -- docs/progress/PLAN.md
+perl -CSD -Mutf8 -pi -e 's/^(### T-01 .* — TODO)$/$1\n- 獨占：模擬器、手機（實機測試）/' "$PLA"
+want "field - 獨占：模擬器、手機（…） → shared, both, the note is not a name" "[[ '$(machine_of a)' == mode:shared* ]] && [[ '$(res_of a)' == '手機 held:none waiting:0 | 模擬器 held:none waiting:0' ]]"
+perl -CSD -Mutf8 -pi -e 's/^- 獨占：.*$/- 獨占：整機、手機/' "$PLA"
+want "field - 獨占：整機、手機 → exclusive and 手機" "[[ '$(machine_of a)' == mode:exclusive* ]] && [[ '$(res_of a)' == '手機 held:none waiting:0' ]]"
+perl -CSD -Mutf8 -pi -e 's/^- 獨占：.*$/- 獨占：是（量 FPS）/' "$PLA"
+want "field - 獨占：是（…） keeps its old meaning: exclusive, no resource" "[[ '$(machine_of a)' == mode:exclusive* ]] && [[ '$(res_of a)' == none ]]"
+git -C "$(sb a)" checkout -q -- docs/progress/PLAN.md
+want "LOOP_QUEUE_RES for an untagged item" "[[ '$(LOOP_QUEUE_RES=手機 res_of a)' == '手機 held:none waiting:0' ]]"
+want "invalid name in check" "[[ '$(LOOP_QUEUE_RES=../x res_of a)' == 'invalid(../x)' ]]"
+LOOP_ROOT=$(sb a) LOOP_QUEUE_RES=../x bash "$RR" implement --model fake --effort low > "$OUT/badres.out" 2>&1; RC=$?
+want "invalid name: implement exits 2, round.pid removed, nothing created" "[ $RC = 2 ] && grep -q 'bad resource name' '$OUT/badres.out' && [ ! -f '$(sb a)/.autoloop/round.pid' ] && [ ! -e '$LOOP_MACHINE_DIR/res/../x' ]"
+# a holds the phone; b waits for it; c (no resource) shares the machine with a at once
+LABEL=a-ph FAKE_CLAUDE_FDS=$OUT/a-ph.fds round a 8 --res 手機; PA=$PID; sleep 1.5
+LABEL=b-ph round b 2 --res 手機; PB=$PID; sleep 1.5
+LABEL=c-ph round c 2; PC=$PID; sleep 1.5
+want "check: a holds 手機, b waits in its line; the machine has a and c, nobody waiting" "[[ '$(LOOP_QUEUE_RES=手機 res_of b)' == '手機 held:slot-$TS-a/exclusive/0min waiting:1' ]] && [[ '$(machine_of c)' == *'slot-$TS-a/shared/0min slot-$TS-c/shared/0min waiting:0' ]]"
+wait $PA $PB $PC; fin a-ph b-ph c-ph
+want "c did not wait (no QUEUED line)" "no_wait c-ph"
+want "b printed QUEUED for the resource and started after a ended" "grep -q 'QUEUED: waiting for resource 手機 (held:slot-$TS-a/exclusive/0min waiting:1)' '$OUT/b-ph.out' && [ $(started_at b-ph) -ge $(ended_at a-ph) ]"
+want "start line carries res=; all CONTINUE" "grep -q 'slot=shared queued=0s res=手機 ' '$OUT/a-ph.out' && sum_ok a-ph && sum_ok b-ph && sum_ok c-ph"
+want "the worker got LOOP_MACHINE_RES and no lock fd (9–17)" "grep -qx 'res=手機' '$OUT/a-ph.fds' && ! grep -qxE '9|1[0-7]' '$OUT/a-ph.fds'"
+want "nothing left in the machine or resource lines" "[ -z \"\$(leftover)\" ] && [ -z \"\$(res_left)\" ]"
+# a phone round waiting for the phone holds no machine slot: an exclusive round arriving later is not blocked by it
+LABEL=a-ph2 round a 8 --res 手機; PA=$PID; sleep 1.5
+LABEL=b-ph2 round b 2 --res 手機; PB=$PID; sleep 1.5
+LABEL=c-ex round c 2 --mode exclusive; PC=$PID; sleep 1.5
+wait $PA $PB $PC; fin a-ph2 b-ph2 c-ex
+want "exclusive c ran right after a (before b, which waited for the phone, then for c's machine slot)" "[ $(started_at c-ex) -ge $(ended_at a-ph2) ] && [ $(started_at b-ph2) -ge $(ended_at c-ex) ] && sum_ok b-ph2 && sum_ok c-ex"
+want "nothing left" "[ -z \"\$(leftover)\" ] && [ -z \"\$(res_left)\" ]"
+# kill / STOP while waiting for a resource; a dead holder frees it
+LABEL=a-ph3 round a 12 --res 手機; PA=$PID; sleep 1.5
+LABEL=b-ph3 round b 2 --res 手機; PB=$PID; sleep 1.5
+kill -TERM $PB; wait $PB; RB=$?; fin b-ph3
+want "killed resource waiter: 130, INTERRUPTED names the resource, its ticket gone" "[ $RB = 130 ] && grep -q 'INTERRUPTED — run-round was stopped while waiting for resource 手機' '$OUT/b-ph3.out' && [ -z \"\$(ls -A '$LOOP_MACHINE_DIR/res/手機/waiting')\" ]"
+LABEL=b-ph4 round b 2 --res 手機; PB=$PID; sleep 1.5
+touch "$(sb b)/STOP"; wait $PB; RB=$?; fin b-ph4; rm -f "$(sb b)/STOP"
+want "STOP while waiting for the resource: STOPPED names it, no worker" "[ $RB = 0 ] && grep -q 'STOPPED — STOP (by=user) appeared while waiting for resource 手機; worker not started' '$OUT/b-ph4.out' && ! grep -q 'round started' '$OUT/b-ph4.out'"
+LABEL=b-ph5 round b 2 --res 手機; PB=$PID; sleep 1.5
+kill -9 $PA; wait $PA 2>/dev/null
+wait $PB; RB=$?; fin b-ph5
+QB=$(field b-ph5 queued); QB=${QB%s}
+want "a dead phone holder frees the phone within one poll (queued=$QB)" "[ $RB = 0 ] && [ '${QB:-99}' -le 9 ] && sum_ok b-ph5"
+want "its stale records were removed" "[ -z \"\$(leftover)\" ] && [ -z \"\$(res_left)\" ]"
+pkill_fake; rm -f "$(sb a)/.autoloop/round.pid"
 
 echo
 echo "passed=$PASS failed=$FAIL   (outputs in $OUT; tests/loop/sandbox.sh --clean removes the sandboxes)"

@@ -5,6 +5,7 @@
 #
 #   run-round.sh <implement|decide|sweep|check> [--model ID] [--effort L] [--stall SEC]
 #                                   [--budget USD] [--prompt FILE] [--mode exclusive|shared|off]
+#                                   [--res NAME,…]
 #   run-round.sh state <key>=<value>...   merge keys into .autoloop/main.json (the run main session's)
 #   run-round.sh next [--start] [--exit N] [--hold-timeout] [--ctx PCT]   the main session's next step (next.pl)
 #   run-round.sh wait-hold [--idle SEC] [--max SEC] [--poll SEC]     block until .autoloop/hold is gone
@@ -28,7 +29,8 @@
 # What it guarantees, whoever the worker is:
 #   - an implement round holds the machine slot (one flock shared by every repo on this machine)
 #     for the worker's whole life: a round whose PLAN item is tagged [獨占] runs alone, every
-#     other round shares the machine with the other repos' shared rounds
+#     other round shares the machine with the other repos' shared rounds; a round whose item is
+#     tagged [獨占:<名稱>] also holds that named resource (a phone) alone, while still sharing the machine
 #   - the worker runs in its own process group; there is no wall-clock limit: only a worker that
 #     makes no progress for LOOP_STALL seconds is killed (whole group), however long the round runs
 #   - after the worker exits, leftover processes whose cwd is inside this repo are killed
@@ -101,6 +103,7 @@ while [ $# -gt 0 ]; do
     --budget) BUDGET=$2; shift 2 ;;
     --prompt) PROMPT=$2; shift 2 ;;
     --mode) QMODE_OPT=$2; shift 2 ;;
+    --res) QRES_OPT=$2; shift 2 ;;
     --idle) HOLD_IDLE=$2; shift 2 ;;
     --max) HOLD_MAX=$2; PARKED_MAX=$2; shift 2 ;;
     --poll) POLL=$2; shift 2 ;;
@@ -144,36 +147,58 @@ PARKED=$STATE/parked
 # tag in the heading of the PLAN item about to run (or its `- 獨占：是|否` field), else LOOP_QUEUE_MODE
 # (optional repo env), else shared. So only a PLAN item tagged [獨占] (its acceptance measures performance) runs alone; every
 # other round shares the machine, and nothing needs to be configured.
-# `off` skips the slot (a machine with one loop, or a dir that cannot be used).
+# `off` skips the slot (a machine with one loop, or a dir that cannot be used), and the resources below.
+# Named resources: a device only one round may use at a time (a phone, a simulator) but that needs
+# little CPU. A [獨占:手機] tag ([exclusive:phone]; several names: [獨占:手機,模擬器]) or a `- 獨占：手機`
+# field locks only that resource: the round waits in that resource's own line ($MDIR/res/<name>/, the
+# same flock + ticket scheme, always exclusive) and still takes the machine slot shared, so it neither
+# blocks nor waits for rounds that only build. [獨占] and [獨占:手機] together lock both (a field
+# says `- 獨占：整機、手機`). Resources come first, sorted by name, then the machine slot: every round
+# locks in the same order, so two rounds never hold one each and wait for the other; and a round
+# waiting for the phone holds no machine slot an exclusive round would wait for.
 MDIR=${LOOP_MACHINE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/autoloop}
 PL=$ROOT/${LOOP_PLAN_FILE:-docs/progress/PLAN.md}
-plan_next() {  # "<ID>|<mode>" of the topmost TODO item in PLAN (BLOCKED/DONE skipped); mode "" without a tag.
+plan_next() {  # "<ID>|<mode>|<resources>" of the topmost TODO item in PLAN (BLOCKED/DONE skipped); mode "" without a tag.
   # The status is the last TODO/DONE/BLOCKED word in the heading, or, for a heading without one, the
   # item's own `- 狀態：TODO` (`- status: TODO`) line below it (some repos keep the status there).
   # The mode is a [獨占]/[共用] tag in the heading, else the item's `- 獨占：是|否` (`- exclusive: yes|no`)
-  # field (for repos whose validator treats the whole heading as the ID).
+  # field (for repos whose validator treats the whole heading as the ID). Resources (comma list, sorted,
+  # ASCII lowercased) are the names in [獨占:<names>] tags and in a field whose value is not 是/否
+  # (`- 獨占：手機`); the name 整機 (machine) in either means the machine slot exclusive.
   perl -CSD -Mutf8 -ne '
-    if (/^#{2,4}\s+(\S+)/) { &emit; my $i = $1; ($id, $st, $m) = ($i, "", /\[(獨占|exclusive)\]/i ? "exclusive" : /\[(共用|shared)\]/i ? "shared" : "");
+    sub names { my $fm; for (grep { length } split /[\s,，、]+/, shift) { if (/^(整機|整机|machine)$/i) { $fm = "exclusive" } else { $r{lc $_} = 1 } } $fm }
+    if (/^#{2,4}\s+(\S+)/) { &emit; my $i = $1; ($id, $st, $m, $fm) = ($i, "", /\[(獨占|独占|exclusive)\]/i ? "exclusive" : /\[(共用|shared)\]/i ? "shared" : "", ""); %r = ();
+      while (/\[(?:獨占|独占|exclusive)\s*[:：]\s*([^\]]*)\]/gi) { my $x = names($1); $m ||= $x if $x }
       my @w = /\b(TODO|DONE|BLOCKED)\b/g; $st = $w[-1] if @w; $hs = @w ? 1 : 0; next }
     next unless defined $id;
     $st = $1 if !$hs && /^\s*[-*]\s*(?:狀態|状态|status)\s*[:：]\s*\**(TODO|DONE|BLOCKED)\b/i;
-    if ($m eq "" && /^\s*[-*]\s*(?:獨占|独占|exclusive)\s*[:：]\s*\**(\S+)/i) { my $v = $1; $m = $v =~ /^(是|yes|true|y|1)\b/i ? "exclusive" : $v =~ /^(否|no|false|n|0)\b/i ? "shared" : "" }
-    END { &emit } sub emit { if (defined $id && $st eq "TODO") { print "$id|$m"; undef $id; exit } }' "$PL" 2>/dev/null
+    if (/^\s*[-*]\s*(?:獨占|独占|exclusive)\s*[:：]\s*\**(.*)/i) { my $v = $1; $v =~ s/\*+//g;
+      if ($v =~ /^(是|yes|true|y|1)\b/i) { $fm = "exclusive" } elsif ($v =~ /^(否|no|false|n|0)\b/i) { $fm = "shared" }
+      else { $v =~ s/[（(].*//; my $x = names($v); $fm = $x if $x } }   # (a parenthesised note after the names is not a name)
+    END { &emit } sub emit { if (defined $id && $st eq "TODO") { print "$id|" . ($m ne "" ? $m : $fm) . "|" . join(",", sort keys %r); undef $id; exit } }' "$PL" 2>/dev/null
 }
 queue_mode() {  # resolved mode (may be an invalid value: the caller reports it)
   local m=${QMODE_OPT:-}; [ -n "$m" ] || m=$(plan_next | cut -d'|' -f2); [ -n "$m" ] || m=${LOOP_QUEUE_MODE:-shared}; echo "$m"
 }
+queue_res() {  # resources of the next implement round, comma list sorted ("" = none): --res, else the PLAN item's, else LOOP_QUEUE_RES
+  local r=${QRES_OPT:-}; [ -n "$r" ] || r=$(plan_next | cut -d'|' -f3); [ -n "$r" ] || r=${LOOP_QUEUE_RES:-}
+  perl -CSDA -Mutf8 -e 'my %s; $s{lc $_} = 1 for grep { length } split /[\s,，、]+/, shift; print join ",", sort keys %s' "$r"
+}
+bad_res() {  # the first unusable name in a resource list ("" = all usable): letters, digits, _ . - (not first), at most 8 names
+  perl -CSDA -Mutf8 -e 'my @r = grep { length } split /,/, shift; for (@r) { print, exit unless /^[\p{L}\p{N}_][\p{L}\p{N}_.-]*$/ } print "(more than 8)" if @r > 8' "$1"
+}
 live_runner() { kill -0 "$1" 2>/dev/null && ps -o command= -p "$1" 2>/dev/null | grep -q 'run-round\.sh'; }   # pid is a live runner (not a reused pid)
-machine_state() {  # "held:<repo>/<mode>/<N>min … waiting:<n>" from the holder/ticket records of live runners; never deletes
+queue_state() {  # queue_state <queue dir>: "held:<repo>/<mode>/<N>min … waiting:<n>" from the holder/ticket records of live runners; never deletes
   local h="" w=0 f p
-  for f in "$MDIR"/holders/*; do
+  for f in "$1"/holders/*; do
     [ -f "$f" ] || continue; p=${f##*/}; live_runner "$p" || continue
     h="$h $(basename "$(sed -n 's/^repo=//p' "$f")")/$(sed -n 's/^mode=//p' "$f")/$(( ( $(date +%s) - $(sed -n 's/^since=//p' "$f" | cut -d. -f1) ) / 60 ))min"
   done
-  for f in "$MDIR"/waiting/*; do [ -f "$f" ] && live_runner "${f##*/}" && w=$(( w + 1 )); done
+  for f in "$1"/waiting/*; do [ -f "$f" ] && live_runner "${f##*/}" && w=$(( w + 1 )); done
   echo "held:${h:-none} waiting:$w" | sed 's/held: /held:/'
 }
-oldest_ticket() {  # pid of the oldest live ticket in $MDIR/waiting (by since, then pid); tickets of dead or reused pids are removed
+machine_state() { queue_state "$MDIR"; }
+oldest_ticket() {  # oldest_ticket <queue dir>: pid of the oldest live ticket in <queue dir>/waiting (by since, then pid); tickets of dead or reused pids are removed
   perl -e '
     my $d = shift; my @t; opendir(my $dh, $d) or exit; my @files = map { "$d/$_" } grep { /^\d+$/ } readdir $dh; closedir $dh;
     for my $f (@files) {   # (opendir, not glob: glob would split a directory name containing a space)
@@ -184,9 +209,9 @@ oldest_ticket() {  # pid of the oldest live ticket in $MDIR/waiting (by since, t
       push @t, [$since, $pid];
     }
     @t = sort { $a->[0] <=> $b->[0] || $a->[1] <=> $b->[1] } @t;
-    print $t[0][1] if @t' "$MDIR/waiting"
+    print $t[0][1] if @t' "$1/waiting"
 }
-drop_dead_records() { local f; for f in "$MDIR"/holders/* "$MDIR"/waiting/*; do [ -f "$f" ] && ! live_runner "${f##*/}" && rm -f "$f"; done; }
+drop_dead_records() { local f; for f in "$MDIR"/holders/* "$MDIR"/waiting/* "$MDIR"/res/*/holders/* "$MDIR"/res/*/waiting/*; do [ -f "$f" ] && ! live_runner "${f##*/}" && rm -f "$f"; done; }
 # .autoloop/ must be gitignored, or it would make the tree look dirty to every check.
 IGN=yes; git -C "$ROOT" check-ignore -q .autoloop/ 2>/dev/null || IGN=no
 case "$ROLE" in check|wait-*) ;; *)
@@ -450,8 +475,14 @@ if [ "$ROLE" = check ]; then  # init's diagnosis: same rules as a real round, no
   NX=$(plan_next | cut -d'|' -f1); [ -n "$NX" ] || NX=none
   # machine=[mode:<exclusive|shared|off> held:<repo>/<mode>/<age> … waiting:<n>]: the mode this repo's
   # next implement round would take, and who holds / waits for the machine slot right now.
+  # res=[none | <name> held:<repo>/exclusive/<age> waiting:<n> | …]: the named resources this repo's next
+  # implement round would lock, each with its own holders and line; none under mode off.
   QM=$(queue_mode); case "$QM" in exclusive|shared|off) ;; *) QM="invalid($QM)" ;; esac
   MS=$(machine_state)
+  QRV=none; QR=""; [ "$QM" = off ] || QR=$(queue_res); BR=$(bad_res "$QR")
+  if [ -n "$BR" ]; then QRV="invalid($BR)"; elif [ -n "$QR" ]; then
+    QRV=""; IFS=, read -ra RL <<< "$QR"; for r in "${RL[@]}"; do QRV="$QRV${QRV:+ | }$r $(queue_state "$MDIR/res/$r")"; done
+  fi
   PN=$(perl -CSD -Mutf8 -ne '$f = 1, next if /^##\s+等你/; $f = 0 if /^##\s/; $n++ if $f && /^- \[/; END { print $n + 0 }' "$ST" 2>/dev/null || echo "?")
   D=no; [ -n "$(git -C "$ROOT" status --porcelain 2>/dev/null)" ] && D=yes
   CX='?'; CC='?'; RD=no
@@ -503,7 +534,7 @@ if [ "$ROLE" = check ]; then  # init's diagnosis: same rules as a real round, no
   fi
   sweep dry
   MK=missing; [ -f "$MARKER" ] && MK="${MV:-none}/$MB"
-  echo "check: version=$VERSION build=$BUILD marker=$MK root=$ROOT perl=$P claude=$C bgtasks=$BGTASKS round-running=$B loop-lock=$L stop=$S hold=$H hold-session=$HS parked=$K ignored=$IGN models=[$M] agents=[$AG] open=[$O] new-ids=[$NI] resolved=$RS next=$NX pending=$PN recent=[$RC] dirty=$D ctx=$CX compacted=$CC reread=$RD machine=[mode:$QM $MS] would-kill=[${KILLED# }]"
+  echo "check: version=$VERSION build=$BUILD marker=$MK root=$ROOT perl=$P claude=$C bgtasks=$BGTASKS round-running=$B loop-lock=$L stop=$S hold=$H hold-session=$HS parked=$K ignored=$IGN models=[$M] agents=[$AG] open=[$O] new-ids=[$NI] resolved=$RS next=$NX pending=$PN recent=[$RC] dirty=$D ctx=$CX compacted=$CC reread=$RD machine=[mode:$QM $MS] res=[$QRV] would-kill=[${KILLED# }]"
   [ "$RD" = yes ] && echo "reread: this session was compacted (compacted=$CC, main.json records $RC0). Before anything else: Read $LOOP_HOME/run.md in full and follow its section 上下文被壓縮之後 (reload the desktop-app tools, restore heldDecision/errStreak/ctxNotified from .autoloop/main.json, then record compacted=$CC with the state subcommand)."
   exit 0
 fi
@@ -516,65 +547,89 @@ if [ "$ROLE" = sweep ]; then
   echo "sweep: killed=[${KILLED# }]$NOTE"; exit 0
 fi
 
-# --- machine slot (implement only; see MDIR above) -------------------------------
-QMODE=none; QUEUED=0; HOLDER=""
+# --- machine slot and named resources (implement only; see MDIR above) ---------------
+QMODE=none; QRES=""; QUEUED=0; HOLDERS=()
 if [ "$ROLE" = implement ]; then
   QMODE=$(queue_mode)
   case "$QMODE" in exclusive|shared|off) ;; *) echo "bad queue mode '$QMODE' (--mode, PLAN tag or LOOP_QUEUE_MODE): exclusive, shared or off" >&2; rm -f "$RUNLOCK"; exit 2 ;; esac
+  [ "$QMODE" = off ] || QRES=$(queue_res)
+  BADR=$(bad_res "$QRES")
+  [ -z "$BADR" ] || { echo "bad resource name '$BADR' ([獨占:<名稱>] tag, - 獨占： field, --res or LOOP_QUEUE_RES): letters, digits, _ . - (not first), at most 8 names" >&2; rm -f "$RUNLOCK"; exit 2; }
 fi
 if [ "$ROLE" = implement ] && [ "$QMODE" != off ]; then
+  IFS=, read -ra RL <<< "$QRES"
   # (checked with touch first: a failed redirection on exec would end a non-interactive shell outright)
-  if ! mkdir -p "$MDIR/holders" "$MDIR/waiting" 2>/dev/null || ! touch "$MDIR/slot" 2>/dev/null; then
-    echo "machine slot dir not usable: $MDIR (set LOOP_MACHINE_DIR, or LOOP_QUEUE_MODE=off)" >&2; rm -f "$RUNLOCK"; exit 2
-  fi
-  exec 9>>"$MDIR/slot"
-  T0=$(date +%s); TICKET=$MDIR/waiting/$$
-  # The ticket goes down before the first try, so a round that arrives while others wait never
-  # overtakes them, whatever the slot would allow right now. since= is microseconds (Time::HiRes).
-  SINCE=$(perl -MTime::HiRes=time -e 'printf "%.6f", time')
-  write_ticket() { printf 'repo=%s\nmode=%s\npid=%s\nsince=%s\n' "$ROOT" "$QMODE" "$$" "$SINCE" > "$TICKET"; }
-  write_ticket
+  QDIRS=("$MDIR"); for r in ${RL[@]+"${RL[@]}"}; do QDIRS+=("$MDIR/res/$r"); done
+  for q in "${QDIRS[@]}"; do
+    if ! mkdir -p "$q/holders" "$q/waiting" 2>/dev/null || ! touch "$q/slot" 2>/dev/null; then
+      echo "machine slot dir not usable: $q (set LOOP_MACHINE_DIR, or LOOP_QUEUE_MODE=off)" >&2; rm -f "$RUNLOCK"; exit 2
+    fi
+  done
+  T0=$(date +%s); TICKET=""; WAITFOR="the machine slot"
   on_wait_signal() {   # TaskStop / kill while waiting: nothing was started, leave nothing behind
-    trap - TERM INT HUP; kill "${SP:-}" 2>/dev/null; wait "${SP:-}" 2>/dev/null; rm -f "$RUNLOCK" "$TICKET"
-    echo "$TS $ROLE $MODEL exit=130 0s queued=$(( $(date +%s) - T0 ))s interrupted | LOOP-STATUS: INTERRUPTED — run-round was stopped while waiting for the machine slot; no worker started" | tee "$SUM"
+    trap - TERM INT HUP; kill "${SP:-}" 2>/dev/null; wait "${SP:-}" 2>/dev/null; rm -f "$RUNLOCK" ${TICKET:+"$TICKET"} ${HOLDERS[@]+"${HOLDERS[@]}"}
+    echo "$TS $ROLE $MODEL exit=130 0s queued=$(( $(date +%s) - T0 ))s interrupted | LOOP-STATUS: INTERRUPTED — run-round was stopped while waiting for $WAITFOR; no worker started" | tee "$SUM"
     exit 130
   }
   SP=; trap on_wait_signal TERM INT HUP
-  # try_slot: non-blocking LOCK_SH (shared) or LOCK_EX (exclusive) on fd 9. A lock taken here stays
-  # with this process after perl exits (it belongs to the open file, which fd 9 keeps). Only the
-  # oldest live ticket tries, every 5 s; polling instead of a blocking flock lets the wait notice STOP
-  # and hold, and leaves no blocked child behind when this process is killed outright.
-  try_slot() {
-    perl -MFcntl=:flock -e 'open(my $s, ">&=", 9) or die; flock($s, ($ARGV[0] eq "shared" ? LOCK_SH : LOCK_EX) | LOCK_NB) or exit 1' "$QMODE"
+  # try_lock <fd> <mode>: non-blocking LOCK_SH (shared) or LOCK_EX (exclusive) on the fd. A lock taken
+  # here stays with this process after perl exits (it belongs to the open file, which the fd keeps).
+  try_lock() {
+    perl -MFcntl=:flock -e 'open(my $s, ">&=", $ARGV[0]) or die; flock($s, ($ARGV[1] eq "shared" ? LOCK_SH : LOCK_EX) | LOCK_NB) or exit 1' "$1" "$2"
   }
-  ABORT=""; SAID=""
-  while ! { [ "$(oldest_ticket)" = "$$" ] && try_slot; }; do
-    [ -n "$SAID" ] || { echo "QUEUED: waiting for the machine slot (mode=$QMODE; $(machine_state))"; SAID=1; }
-    # STOP appeared (the user, or a new main session taking over): the worker would only report
-    # STOPPED, so report it here and start nothing. A hold: resolve wants the gap, exit 76 like a
-    # round that never started (the main session waits for the hold, then starts over).
-    [ -e "$ROOT/STOP" ] && { ABORT=stop; break; }
-    [ -f "$HOLD" ] && { ABORT=hold; break; }
-    sleep 5 & SP=$!; wait "$SP"; SP=
-    [ -f "$TICKET" ] || write_ticket   # removed by mistake (a transient ps failure elsewhere)? same place in line
+  # acquire <queue dir> <mode> <fd> <what>: wait in line for <queue dir>/slot (already open on <fd>).
+  # The ticket goes down before the first try, so a round that arrives while others wait never
+  # overtakes them, whatever the lock would allow right now. since= is microseconds (Time::HiRes).
+  # Only the oldest live ticket tries, every 5 s; polling instead of a blocking flock lets the wait
+  # notice STOP and hold, and leaves no blocked child behind when this process is killed outright.
+  # Returns 1 with ABORT=stop|hold when it gives up; on success writes the holder record.
+  ABORT=""
+  acquire() {
+    local q=$1 m=$2 fd=$3 said="" since
+    WAITFOR=$4; TICKET=$q/waiting/$$; since=$(perl -MTime::HiRes=time -e 'printf "%.6f", time')
+    printf 'repo=%s\nmode=%s\npid=%s\nsince=%s\n' "$ROOT" "$m" "$$" "$since" > "$TICKET"
+    while ! { [ "$(oldest_ticket "$q")" = "$$" ] && try_lock "$fd" "$m"; }; do
+      if [ -z "$said" ]; then
+        if [ "$q" = "$MDIR" ]; then echo "QUEUED: waiting for the machine slot (mode=$m; $(queue_state "$q"))"; else echo "QUEUED: waiting for $WAITFOR ($(queue_state "$q"))"; fi
+        said=1
+      fi
+      # STOP appeared (the user, or a new main session taking over): the worker would only report
+      # STOPPED, so report it here and start nothing. A hold: resolve wants the gap, exit 76 like a
+      # round that never started (the main session waits for the hold, then starts over).
+      if [ -e "$ROOT/STOP" ]; then ABORT=stop; elif [ -f "$HOLD" ]; then ABORT=hold; fi
+      [ -z "$ABORT" ] || { rm -f "$TICKET"; TICKET=""; return 1; }
+      sleep 5 & SP=$!; wait "$SP"; SP=
+      # removed by mistake (a transient ps failure elsewhere)? same place in line
+      [ -f "$TICKET" ] || printf 'repo=%s\nmode=%s\npid=%s\nsince=%s\n' "$ROOT" "$m" "$$" "$since" > "$TICKET"
+    done
+    rm -f "$TICKET"; TICKET=""
+    HOLDERS+=("$q/holders/$$"); printf 'repo=%s\nmode=%s\npid=%s\nsince=%s\n' "$ROOT" "$m" "$$" "$(date +%s)" > "$q/holders/$$"
+  }
+  # Resources first (fds 10–17, sorted names), then the machine slot (fd 9): see MDIR above.
+  FD=10
+  for r in ${RL[@]+"${RL[@]}"}; do
+    eval "exec $FD>>\"\$MDIR/res/\$r/slot\""
+    acquire "$MDIR/res/$r" exclusive "$FD" "resource $r" || break
+    FD=$(( FD + 1 ))
   done
-  trap - TERM INT HUP; rm -f "$TICKET"
+  exec 9>>"$MDIR/slot"
+  [ -n "$ABORT" ] || acquire "$MDIR" "$QMODE" 9 "the machine slot"
+  trap - TERM INT HUP
   QUEUED=$(( $(date +%s) - T0 ))
   if [ "$ABORT" = hold ]; then
-    echo "HOLD: $(head -c 200 "$HOLD" | tr '\n' ' ') — not starting a round (waited ${QUEUED}s for the machine slot)" >&2
-    rm -f "$RUNLOCK"; exit 76
+    echo "HOLD: $(head -c 200 "$HOLD" | tr '\n' ' ') — not starting a round (waited ${QUEUED}s for $WAITFOR)" >&2
+    rm -f "$RUNLOCK" ${HOLDERS[@]+"${HOLDERS[@]}"}; exit 76
   elif [ "$ABORT" = stop ]; then
     BY=$(sed -nE 's/.*(^|[[:space:]])by=([A-Za-z]+).*/\2/p' "$ROOT/STOP" 2>/dev/null | head -1); [ -n "$BY" ] || BY=user
     D=no; [ -n "$(git -C "$ROOT" status --porcelain 2>/dev/null)" ] && D=yes
-    echo "$TS $ROLE $MODEL exit=0 0s queued=${QUEUED}s turns=0 cost=\$0 is_error=false denials=0 subagents=[none] dirty=$D killed=[] | LOOP-STATUS: STOPPED — STOP (by=$BY) appeared while waiting for the machine slot; worker not started" | tee "$SUM"
-    rm -f "$RUNLOCK"; exit 0
+    echo "$TS $ROLE $MODEL exit=0 0s queued=${QUEUED}s turns=0 cost=\$0 is_error=false denials=0 subagents=[none] dirty=$D killed=[] | LOOP-STATUS: STOPPED — STOP (by=$BY) appeared while waiting for $WAITFOR; worker not started" | tee "$SUM"
+    rm -f "$RUNLOCK" ${HOLDERS[@]+"${HOLDERS[@]}"}; exit 0
   fi
-  HOLDER=$MDIR/holders/$$; printf 'repo=%s\nmode=%s\npid=%s\nsince=%s\n' "$ROOT" "$QMODE" "$$" "$(date +%s)" > "$HOLDER"
   drop_dead_records   # records of runners that died without cleaning up (kill -9)
   # The slot may have been won between the last hold check and now: honour a hold placed meanwhile.
   if [ -f "$HOLD" ]; then
-    echo "HOLD: $(head -c 200 "$HOLD" | tr '\n' ' ') — not starting a round (waited ${QUEUED}s for the machine slot)" >&2
-    rm -f "$RUNLOCK" "$HOLDER"; exit 76
+    echo "HOLD: $(head -c 200 "$HOLD" | tr '\n' ' ') — not starting a round (waited ${QUEUED}s for the machine slot${QRES:+ and $QRES})" >&2
+    rm -f "$RUNLOCK" ${HOLDERS[@]+"${HOLDERS[@]}"}; exit 76
   fi
 fi
 
@@ -585,23 +640,24 @@ export BASH_MAX_TIMEOUT_MS=${BASH_MAX_TIMEOUT_MS:-$(( BASH_MAX * 1000 ))} BASH_D
 # A known session id tells us where the worker's transcript is (progress signal for the stall check).
 SID=$(uuidgen 2>/dev/null || cat /proc/sys/kernel/random/uuid 2>/dev/null); SID=$(echo "$SID" | tr A-Z a-z)
 SID_ARGS=(); [ -n "$SID" ] && SID_ARGS=(--session-id "$SID")
-# fd 9 (the slot) is closed for the worker: a leftover child must not carry the lock after this
-# process is gone. LOOP_MACHINE_SLOT tells the repo's harness what the slot guarantees this round;
+# fd 9 (the slot) and 10–17 (resources) are closed for the worker: a leftover child must not carry a
+# lock after this process is gone. LOOP_MACHINE_SLOT and LOOP_MACHINE_RES tell the repo's harness
+# what the slot guarantees this round and which resources it holds;
 # LOOP_RUNNER is this script, for the worker's `gates` calls.
-LOOP_MACHINE_SLOT=$QMODE LOOP_RUNNER=$LOOP_HOME/run-round.sh perl -e 'setpgrp(0,0); exec @ARGV or die "exec: $!"' -- \
+LOOP_MACHINE_SLOT=$QMODE LOOP_MACHINE_RES=$QRES LOOP_RUNNER=$LOOP_HOME/run-round.sh perl -e 'setpgrp(0,0); exec @ARGV or die "exec: $!"' -- \
   "$CLAUDE" -p "$(cat "$PROMPT")" ${SID_ARGS[@]+"${SID_ARGS[@]}"} \
   --permission-mode auto --permission-prompts none \
   --model "$MODEL" --effort "$EFFORT" --max-budget-usd "$BUDGET" \
-  --output-format json > "$OUT" 2> "$ERR" < /dev/null 9>&- &
+  --output-format json > "$OUT" 2> "$ERR" < /dev/null 9>&- 10>&- 11>&- 12>&- 13>&- 14>&- 15>&- 16>&- 17>&- &
 PID=$!
-echo "round started: role=$ROLE model=$MODEL effort=$EFFORT pid=$PID stall=${STALL}s budget=\$$BUDGET bgtasks=$BGTASKS bash-max=$(( BASH_MAX_TIMEOUT_MS / 1000 ))s slot=$QMODE queued=${QUEUED}s session=${SID:-unknown} log=$OUT"
+echo "round started: role=$ROLE model=$MODEL effort=$EFFORT pid=$PID stall=${STALL}s budget=\$$BUDGET bgtasks=$BGTASKS bash-max=$(( BASH_MAX_TIMEOUT_MS / 1000 ))s slot=$QMODE queued=${QUEUED}s res=${QRES:-none} session=${SID:-unknown} log=$OUT"
 # If this script is stopped (TaskStop, Ctrl-C, kill), take the worker group down with it.
 # The stopper (TaskStop) may SIGKILL this script moments after the TERM, so do the
 # cheap, important things first: free the locks and write the summary; sweep last.
 on_signal() {
   trap - TERM INT HUP
   kill -TERM -- "-$PID" 2>/dev/null
-  rm -f "$ROOT/.loop.lock" "$RUNLOCK" "$LEDGER" "$LEDGER.tmp" ${HOLDER:+"$HOLDER"}
+  rm -f "$ROOT/.loop.lock" "$RUNLOCK" "$LEDGER" "$LEDGER.tmp" ${HOLDERS[@]+"${HOLDERS[@]}"}
   echo "$TS $ROLE $MODEL exit=130 $(( $(date +%s) - START ))s queued=${QUEUED}s interrupted | LOOP-STATUS: INTERRUPTED — run-round was stopped by a signal; worker group $PID killed" | tee "$SUM"
   kill -KILL -- "-$PID" 2>/dev/null
   sweep
@@ -679,7 +735,7 @@ ELAPSED=$(( $(date +%s) - START ))
 sweep
 LOCK_NOTE=""
 if [ -f "$ROOT/.loop.lock" ]; then LOCK_NOTE=" lock=removed($(head -c 120 "$ROOT/.loop.lock" | tr '\n' ' '))"; rm -f "$ROOT/.loop.lock"; fi
-rm -f "$RUNLOCK" "$LEDGER" "$LEDGER.tmp" ${HOLDER:+"$HOLDER"}
+rm -f "$RUNLOCK" "$LEDGER" "$LEDGER.tmp" ${HOLDERS[@]+"${HOLDERS[@]}"}
 
 # --- summary --------------------------------------------------------------------
 if [ "$STALLED" = 1 ]; then
