@@ -144,6 +144,15 @@ perl -pi -e 's/^- 獨占：是$/- 獨占：否/' "$(sb a)/docs/progress/PLAN.md"
 want "field - 獨占：否 → shared" "[[ '$(machine_of a)' == mode:shared* ]]"
 perl -pi -e 's/^- 獨占：否$/- 獨占：是/; s/^### T-01 (.*) — TODO$/### T-01 $1 [共用] — TODO/' "$(sb a)/docs/progress/PLAN.md"
 want "heading tag wins over the field" "[[ '$(machine_of a)' == mode:shared* ]]"
+# a status word inside the ID is not the status: OPS-X-BLOCKED with `- 狀態：TODO` below is the next item
+git -C "$(sb a)" checkout -q -- docs/progress/PLAN.md
+perl -pi -e 's/^### T-01 (.*) — TODO$/### T-01-BLOCKED $1\n\n- 狀態：TODO\n- 獨占：是/' "$(sb a)/docs/progress/PLAN.md"
+want "ID ending in -BLOCKED, status line TODO: next is that item, mode from its field" "chk a | grep -q 'next=T-01-BLOCKED ' && [[ '$(machine_of a)' == mode:exclusive* ]]"
+git -C "$(sb a)" checkout -q -- docs/progress/PLAN.md
+perl -pi -e 's/^### T-01 (.*) — TODO$/### T-01-DONE $1 — TODO/' "$(sb a)/docs/progress/PLAN.md"
+want "ID ending in -DONE, heading status TODO: next is that item" "chk a | grep -q 'next=T-01-DONE '"
+perl -pi -e 's/^### T-01-DONE (.*) — TODO$/### T-01-TODO $1 — BLOCKED/' "$(sb a)/docs/progress/PLAN.md"
+want "ID ending in -TODO, heading status BLOCKED: skipped, next=T-02" "chk a | grep -q 'next=T-02 '"
 # NEEDS-USER file absent → open=[missing]; README.md in the log dir is not a slice record
 mv "$(sb a)/docs/progress/NEEDS-USER.md" "$(sb a)/docs/progress/NEEDS-USER.md.off"
 want "no NEEDS-USER file: open=[missing], no ids, resolved=0" "chk a | grep -q 'open=\[missing\] new-ids=\[\] resolved=0 '"

@@ -159,8 +159,9 @@ PARKED=$STATE/parked
 MDIR=${LOOP_MACHINE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/autoloop}
 PL=$ROOT/${LOOP_PLAN_FILE:-docs/progress/PLAN.md}
 plan_next() {  # "<ID>|<mode>|<resources>" of the topmost TODO item in PLAN (BLOCKED/DONE skipped); mode "" without a tag.
-  # The status is the last TODO/DONE/BLOCKED word in the heading, or, for a heading without one, the
-  # item's own `- 狀態：TODO` (`- status: TODO`) line below it (some repos keep the status there).
+  # The status is the last TODO/DONE/BLOCKED word in the heading after the ID (the ID itself never
+  # counts: OPS-X-BLOCKED is an ID, not a status), or, for a heading without one, the item's own
+  # `- 狀態：TODO` (`- status: TODO`) line below it (some repos keep the status there).
   # The mode is a [獨占]/[共用] tag in the heading, else the item's `- 獨占：是|否` (`- exclusive: yes|no`)
   # field (for repos whose validator treats the whole heading as the ID). Resources (comma list, sorted,
   # ASCII lowercased) are the names in [獨占:<names>] tags and in a field whose value is not 是/否
@@ -169,7 +170,7 @@ plan_next() {  # "<ID>|<mode>|<resources>" of the topmost TODO item in PLAN (BLO
     sub names { my $fm; for (grep { length } split /[\s,，、]+/, shift) { if (/^(整機|整机|machine)$/i) { $fm = "exclusive" } else { $r{lc $_} = 1 } } $fm }
     if (/^#{2,4}\s+(\S+)/) { &emit; my $i = $1; ($id, $st, $m, $fm) = ($i, "", /\[(獨占|独占|exclusive)\]/i ? "exclusive" : /\[(共用|shared)\]/i ? "shared" : "", ""); %r = ();
       while (/\[(?:獨占|独占|exclusive)\s*[:：]\s*([^\]]*)\]/gi) { my $x = names($1); $m ||= $x if $x }
-      my @w = /\b(TODO|DONE|BLOCKED)\b/g; $st = $w[-1] if @w; $hs = @w ? 1 : 0; next }
+      (my $rest = $_) =~ s/^#{2,4}\s+\S+//; my @w = $rest =~ /\b(TODO|DONE|BLOCKED)\b/g; $st = $w[-1] if @w; $hs = @w ? 1 : 0; next }
     next unless defined $id;
     $st = $1 if !$hs && /^\s*[-*]\s*(?:狀態|状态|status)\s*[:：]\s*\**(TODO|DONE|BLOCKED)\b/i;
     if (/^\s*[-*]\s*(?:獨占|独占|exclusive)\s*[:：]\s*\**(.*)/i) { my $v = $1; $v =~ s/\*+//g;
