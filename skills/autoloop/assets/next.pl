@@ -109,7 +109,7 @@ sub ctxnote { defined $ctx ? "上下文 $ctx%" : "" }
 sub stop {   # notify-and-stop, no parked marker (the cases a single decision does not fix)
   my ($why) = @_;
   title("⚠ loop $REPO · $why");
-  then("通知並停：發一則推播（使用者剛說過話也照發，在看的話工具自己會回 not sent）、在對話裡說明原因（$why）與使用者該做什麼，結束 turn；不放停靠標記。使用者說「繼續」時再跑 next。");
+  then("通知並停：set_unread true、發一則推播（使用者剛說過話也照發，在看的話工具自己會回 not sent）、在對話裡說明原因（$why）與使用者該做什麼，結束 turn；不放停靠標記。使用者說「繼續」時再跑 next。");
   emit("stop", $why);
 }
 sub park {   # stop and wait for a decision: parked marker + background wait
@@ -142,7 +142,7 @@ if (!$ctxasked && ($ENV{CLAUDE_CODE_ENTRYPOINT} // "") eq "claude-desktop") {
 if ($c{marker} eq "missing") { stop("沒有 .claude/autoloop.json，請先跑 /autoloop init") }
 if ($c{marker} ne "$c{version}/$c{build}") {
   title("⚠ loop $REPO · skill 已更新，請重跑 init");
-  then("通知並停：告訴使用者 repo 是 $c{marker}、skill 是 $c{version}/$c{build}，請重跑 /autoloop init 後開新的 run session（本 session 載的是舊協定，不再開輪）；結束 turn。");
+  then("通知並停：set_unread true、推播一則；告訴使用者 repo 是 $c{marker}、skill 是 $c{version}/$c{build}，請重跑 /autoloop init 後開新的 run session（本 session 載的是舊協定，不再開輪）；結束 turn。");
   emit("stop", "skill 已更新");
 }
 if ($c{ignored} eq "no" || $c{models} =~ /unset/) { stop("設定不完整（ignored=$c{ignored} models=[$c{models}]），請先跑 /autoloop init") }
@@ -212,7 +212,7 @@ if ($fresh) {
   my $planempty = $c{next} eq "none" && $c{stop} eq "no";
   if ($w eq "INTERRUPTED") {
     title("⚠ loop $REPO · 輪次被中斷");
-    then("是你自己 TaskStop 的 → 照使用者的指令處理；不是 → 通知並停（推播、在對話裡說明），結束 turn。");
+    then("是你自己 TaskStop 的 → 照使用者的指令處理；不是 → 通知並停（set_unread true、推播一則、在對話裡說明），結束 turn。");
     emit("interrupted", "輪次被中斷");
   }
   if ($w eq "STOPPED" && $c{stop} ne "no") {

@@ -29,14 +29,14 @@
 |---|---|
 | `start` | 背景執行 `bash $RR <role>`，結束 turn，說一句「第 n 輪（<實作\|決策>）進行中：<preview>」。工作者結束時你會被叫醒；在那之前不輪詢、不 sleep |
 | `park` | 照「停下等使用者」 |
-| `stop` | 通知並停：推播、在對話裡說明原因與使用者該做什麼，結束 turn；**不放**停靠標記 |
+| `stop` | 通知並停：標題用 `title:`（第 4 步已設；沒給，例如 `next` 自己跑不起來時，`set_session_title` 寫 `⚠ loop <repo> · <原因>`）、`set_unread` true、推播、在對話裡說明原因與使用者該做什麼，結束 turn；**不放**停靠標記 |
 | `close` | 照「使用者指令」的「收掉」 |
 | `wait-hold` | `/autoloop resolve` 在等這個空檔寫入決定：背景執行 `bash $RR wait-hold`，結束 turn |
 | `clear-hold` | resolve 沒醒來：`rm -f .autoloop/hold`，留一行摘要，再跑 `next`；不通知、不問 |
 | `parked` | 停靠標記還在：wait-parked 到期叫醒的就再背景跑一次，否則什麼都不做 |
 | `busy` | 已經有輪次在跑：什麼都不做，結束 turn |
 | `retry-later` | 等 60 秒再跑 `next` |
-| `interrupted` | 是你自己 TaskStop 的 → 照使用者的指令；否則通知並停 |
+| `interrupted` | 是你自己 TaskStop 的 → 照使用者的指令；否則通知並停，同 `stop` 列：標題（`title:`，沒給就自己寫 `⚠`）、`set_unread` true、推播、說明 |
 | `reread` | 照「上下文被壓縮之後」，再跑 `next` |
 | `need-ctx` | 在桌面 app 裡沒帶 `--ctx`：先 `get_usage`（`"self"`），照 `then:` 帶上原本的參數與 `--ctx` 重跑；這次的輸出不算 |
 
@@ -54,10 +54,11 @@
 
 ## 側欄與通知
 
-- **標題**：`next` 的 `title:`（`set_session_title`，session_id `"self"`，不需核准）：`▶` 輪次進行中、`⏳` 等 resolve 寫入、`⏸` 等你、`⚠` 停下要你看、`■` 已結束。你自己停下而 `next` 沒給標題時（例如寫入決定失敗），寫 `⚠ loop <repo> · <原因>`。
-- **藍點**：停下等使用者時 `set_unread`（`"self"`，true）；使用者回話後 false。
+- **標題**：`next` 的 `title:`（`set_session_title`，session_id `"self"`，不需核准）：`▶` 輪次進行中、`⏳` 等 resolve 寫入、`⏸` 等你、`⚠` 停下要你看、`■` 已結束。你自己停下而 `next` 沒給標題時（例如寫入決定失敗、`next` 跑不起來），寫 `⚠ loop <repo> · <原因>`。
+- **藍點**：每次停下（停靠、`stop`、`interrupted`、你自己停下）都 `set_unread`（`"self"`，true）；使用者回話後 false。
 - **推播**：`PushNotification`（status proactive），一行、200 字內、先講要做的事，例如 `[<repo>] loop 停：NU-002 AUTH 待決（建議 b 保留）· 上下文 34%，建議換 session`。停下時一定要發、一次停只發一則，等你清單有項目就在尾端加「另有 N 項待你（不擋 loop）」；`notify:` 的非停止通知一輪最多一則，例如 `[<repo>] 新增待你：目視 P3-03 髮型截圖（共 4 項，loop 繼續）`。不要自己判斷使用者在不在：在的話工具會回「not sent」，那是正常的。對話裡也寫同樣的內容。
 - **呼叫失敗**：缺參數或 `Session not found` → `session_id` 改成字串 `"self"` 重試一次；工具未載入 → 照「上下文被壓縮之後」第 2 步重新載入後重試一次。仍失敗 → 回覆裡寫一行「側欄狀態更新失敗：<工具> <錯誤訊息>」，loop 照常，**下一次狀態改變照常再呼叫**；一個工具失敗不影響其他工具。
+- **`next` 跑不起來時**：常見原因是磁碟滿（`ENOSPC`，連 Bash 都啟動不了）、權限（指令被擋、檔案不可寫）、路徑（`$RR` 指的檔案不在，例如 skill 被移除或換了安裝位置）。照「鐵律」的停下四件事做，錯誤訊息照抄給使用者。**不要自己刪檔騰空間、改權限或改路徑**：ENOSPC 時請使用者決定要清什麼。使用者處理完說「繼續」，重跑原本那一次 `next`（被輪次結束叫醒的就是原本的 `next --exit <結束碼>`，`--ctx` 重新量）。
 
 ## 沒有桌面 app 工具時（純 CLI、其他環境）
 
@@ -87,7 +88,7 @@ Claude Code 會把長對話換成摘要。壓縮後 SKILL.md 原文還在，本�
 - **「停」**：不開下一輪；有輪次在跑就讓它做完，結束後照 `next` 留摘要、寫 `state`，但不開輪，停下。
 - **「立刻停」**：對背景的 run-round 用 TaskStop（它會把工作者整組殺掉並清理），再 `bash $RR sweep`，留摘要，停下。
 - **「收掉」／「結束」**：立刻停 + sweep + `rm -f .autoloop/main.json .autoloop/parked` + 最後摘要（本次共幾輪、commit 範圍、剩餘 OPEN），標題 `■ loop <repo> · 已結束（n 輪）`。之後不再排任何輪次。
-- **「繼續」**：`rm -f .autoloop/parked`（若有），跑 `bash $RR next`。
+- **「繼續」**：`rm -f .autoloop/parked`（若有），跑 `bash $RR next`；之前是 `next` 跑不起來而停的，重跑原本那一次（見「側欄與通知」）。
 - **核准／不核准提案**（回應等你清單的 `[核准] 提案 <ID> …`，例如「核准 OPS-14」「OPS-14 不要做」「OPS-14 核准，排在 P3-02 之後」）：照上一節的時機，用「寫入使用者的決定」的「核准提案」寫法寫入；回一句「已把 <ID> 插進 PLAN（<位置>）」或「已擱置 <ID>」。
 - **插需求**（提新的工作或規則修改，不是回答既有項目；不一定用這三個字）：內容照抄，你不評估、不補規格、不改 PLAN 或指令檔。只缺位置時用 AskUserQuestion 問一題：「下一輪就做（插到最上面）」／「目前最上面那項之後」／「排最後」；改規則不用問。使用者想先評估或討論，建議另開 session 叫 `/autoloop resolve`，這裡不寫。照上一節的時機，用「使用者主動提的需求」的寫法寫進 NEEDS-USER；回一句「已插入 NU-xxx（<位置>），下一個實作輪套用」。
 - **換 session**：請使用者在新 session 執行 `/autoloop run`（它會看到 `main.json` 並接手）；本 session 做「收掉」。
@@ -95,6 +96,7 @@ Claude Code 會把長對話換成摘要。壓縮後 SKILL.md 原文還在，本�
 ## 鐵律
 
 - 下一步只照 `bash $RR next` 的輸出做，不自己套判斷；它沒涵蓋的情況停下問使用者。
+- 任何你自己決定停下的情況（`next` 無法執行、Bash 因磁碟滿或權限無法啟動、工作者失敗後 `next` 跑不起來），結束 turn 前依序做完四件事：改標題（`⚠ loop <repo> · <原因>`）、`set_unread` true、推播（一次停一則）、在對話裡說明原因與使用者該做什麼。
 - 每輪只留一行摘要；不讀整個 JSON、不讀大型歷史文件；不自己 grep 進度檔。
 - Bash 呼叫只有 `bash $RR next …`、`check`、`state …`、`<role>`、`wait-hold`、`wait-parked`、`sweep`，照字面寫、不加前綴（寫入決定、收掉時的 `rm`、TaskStop 不在此限）。
 - 不改程式碼、不跑 gates、不 push、不建立排程任務、不改任何 settings；門檻、模型、停滯時間不在對話裡臨時改。
