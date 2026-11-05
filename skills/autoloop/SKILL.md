@@ -30,7 +30,7 @@ description: 自動開發 loop（Claude Code 版）。`/autoloop init` 準備 re
 
 這個 skill 不指定模型。四個角色（init session、run 主 session、實作輪、決策輪；resolve 用決策輪的設定）各做什麼、需要什麼能力，以及選模型時怎麼對照平台官方說明，寫在 `$A/init.md` 的「角色與模型需求」，只有 init 選模型時要讀。
 
-三個長期角色的模型與強度記在 repo 的 `.claude/settings.json` 的 `env`，init 開場讓使用者選、一律明寫：`LOOP_MODEL_IMPLEMENT`／`LOOP_EFFORT_IMPLEMENT`（實作輪）、`LOOP_MODEL_DECIDE`／`LOOP_EFFORT_DECIDE`（決策輪）、`LOOP_MODEL_MAIN`／`LOOP_EFFORT_MAIN`（run 主 session）。`run-round.sh` **沒有後備預設**，工作者的值沒設就拒絕啟動；主 session 不能改自己的模型，所以 run 只拿它比對、不符時請使用者確認。init session 只用一次，不存設定，靠開場自我檢查。
+三個長期角色的模型與強度記在 repo 的 `.claude/settings.json` 的 `env`，init 開場讓使用者選、一律明寫：`LOOP_MODEL_IMPLEMENT`／`LOOP_EFFORT_IMPLEMENT`（實作輪）、`LOOP_MODEL_DECIDE`／`LOOP_EFFORT_DECIDE`（決策輪）、`LOOP_MODEL_MAIN`／`LOOP_EFFORT_MAIN`（run 主 session）。`run-round.sh` **沒有後備預設**，工作者的值沒設就拒絕啟動；主 session 不能改自己的模型，所以 run 只拿它比對、不符時請使用者確認。子代理（`.claude/agents/` 的 reviewer、decider、explorer、doc-writer）預設跟某個角色同一組，init 時可選「個別指定」，寫成選填的 `LOOP_MODEL_<子代理>`／`LOOP_EFFORT_<子代理>`（見 `$A/init.md`「角色與模型需求」）。init session 只用一次，不存設定，靠開場自我檢查。
 
 **平台**：`run-round.sh` 用 Claude Code 的 `claude -p` 啟動工作者；run 主迴圈也用到 Claude Code 的背景執行與完成喚醒、TaskStop、AskUserQuestion，以及桌面 app 的標題與推播（缺後兩者時有降級規則）。其他平台見 `$A/RUNNER.md`：它寫明執行器必須保證的行為、主迴圈需要的平台能力與替代做法、驗收清單，讓該平台的 AI 寫出自己的執行器。
 

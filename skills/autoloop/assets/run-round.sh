@@ -450,6 +450,12 @@ if [ "$ROLE" = check ]; then  # init's diagnosis: same rules as a real round, no
   fi
   K=none; [ -f "$PARKED" ] && K="$(( ( $(date +%s) - $(stat -c %Y "$PARKED" 2>/dev/null || stat -f %m "$PARKED") ) / 60 ))min-old"
   M="implement:${LOOP_MODEL_IMPLEMENT:-unset}/${LOOP_EFFORT_IMPLEMENT:-unset} decide:${LOOP_MODEL_DECIDE:-unset}/${LOOP_EFFORT_DECIDE:-unset} main:${LOOP_MODEL_MAIN:-unset}/${LOOP_EFFORT_MAIN:-unset}"
+  # Subagent overrides (optional, chosen at init): listed only when set, with the effective pair
+  # (the unset half inherits the subagent's role, same as the agents= comparison below).
+  for SA in reviewer:REVIEWER:DECIDE decider:DECIDER:DECIDE explorer:EXPLORER:IMPLEMENT doc-writer:DOCWRITER:MAIN; do
+    IFS=: read -r SN SK SR <<<"$SA"; OM=LOOP_MODEL_$SK; OE=LOOP_EFFORT_$SK; RM=LOOP_MODEL_$SR; RE=LOOP_EFFORT_$SR
+    [ -n "${!OM:-}${!OE:-}" ] && M="$M $SN:${!OM:-${!RM:-unset}}/${!OE:-${!RE:-unset}}"
+  done
   # What the main loop decides on, parsed here so it never hand-rolls grep/awk:
   #   open=[new:N waiting:N halt:N]  OPEN items in NEEDS-USER: not yet triaged by a decision round /
   #                                  waiting for the user with "- 等使用者：擋住 …" / "- 等使用者：全停 …"
@@ -514,14 +520,18 @@ if [ "$ROLE" = check ]; then  # init's diagnosis: same rules as a real round, no
         print join " ", map { "$_:$h{$_}" } sort keys %h;
       } }' 2>/dev/null || echo "?")
   # agents=ok|none|<name>:<field>=<actual>≠<expected> …: .claude/agents/*.md frontmatter model/effort
-  # against the policy init applies: each subagent equals one of the three roles exactly —
+  # against the policy init applies: by default each subagent equals one of the three roles exactly —
   # reviewer, decider = decide round; explorer = implement round; doc-writer = main session.
-  # Reported only; the main session reminds once at start-up, init realigns.
+  # LOOP_MODEL_<SUBAGENT>/LOOP_EFFORT_<SUBAGENT> (REVIEWER, DECIDER, EXPLORER, DOCWRITER), when set,
+  # replace that half of the expectation. Reported only; the main session reminds once at start-up, init realigns.
   AG=none
   if ls "$ROOT"/.claude/agents/*.md >/dev/null 2>&1; then
     AG=$(perl -CSD -Mutf8 -e '
-      my %exp = (reviewer => [$ENV{LOOP_MODEL_DECIDE}, $ENV{LOOP_EFFORT_DECIDE}], decider => [$ENV{LOOP_MODEL_DECIDE}, $ENV{LOOP_EFFORT_DECIDE}],
-                 explorer => [$ENV{LOOP_MODEL_IMPLEMENT}, $ENV{LOOP_EFFORT_IMPLEMENT}], "doc-writer" => [$ENV{LOOP_MODEL_MAIN}, $ENV{LOOP_EFFORT_MAIN}]);
+      my %exp;
+      for (["reviewer", "REVIEWER", "DECIDE"], ["decider", "DECIDER", "DECIDE"], ["explorer", "EXPLORER", "IMPLEMENT"], ["doc-writer", "DOCWRITER", "MAIN"]) {
+        my ($n, $k, $r) = @$_; my ($om, $oe) = ($ENV{"LOOP_MODEL_$k"}, $ENV{"LOOP_EFFORT_$k"});
+        $exp{$n} = [defined $om && length $om ? $om : $ENV{"LOOP_MODEL_$r"}, defined $oe && length $oe ? $oe : $ENV{"LOOP_EFFORT_$r"}];
+      }
       my @bad;
       for my $f (@ARGV) {
         (my $n = $f) =~ s{.*/}{}; $n =~ s/\.md$//; my $e = $exp{$n} or next; my ($em, $ee) = @$e;
@@ -529,7 +539,7 @@ if [ "$ROLE" = check ]; then  # init's diagnosis: same rules as a real round, no
         open my $fh, "<", $f or next; local $/; my $t = <$fh>; my ($fm) = $t =~ /\A---\r?\n(.*?)\r?\n---/s; $fm //= "";
         my ($m) = $fm =~ /^model:[ \t]*"?([^"\r\n]+?)"?[ \t]*$/m; my ($ef) = $fm =~ /^effort:[ \t]*"?([^"\r\n]+?)"?[ \t]*$/m;
         push @bad, "$n:model=" . ($m // "unset") . "≠$em" unless defined $m && (lc $m eq lc $em || index(lc $em, lc $m) >= 0);
-        push @bad, "$n:effort=" . ($ef // "unset") . "≠" . ($ee // "unset") unless defined $ef && lc $ef eq lc($ee // "");
+        push @bad, "$n:effort=" . ($ef // "unset") . "≠$ee" if defined $ee && length $ee && !(defined $ef && lc $ef eq lc $ee);
       }
       print @bad ? join(" ", @bad) : "ok"' "$ROOT"/.claude/agents/*.md 2>/dev/null || echo "?")
   fi
