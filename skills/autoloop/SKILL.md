@@ -1,6 +1,6 @@
 ---
 name: autoloop
-description: 自動開發 loop（Claude Code 版）。`/autoloop init` 準備 repo 並選模型；`/autoloop run` 讓本 session 當主迴圈，每輪開獨立的 claude -p 工作者做一個切片，要人決定的事分流、不停整個 loop；`/autoloop resolve` 在 loop 停下時講清楚狀況、把你的決定寫進 repo。
+description: 自動開發 loop（Claude Code 版）。`/autoloop init` 準備 repo 並選模型；`/autoloop run` 讓本 session 當主迴圈，每輪開獨立的 claude -p 工作者做一個切片，要人決定的事分流、不停整個 loop；`/autoloop resolve` 在 loop 停下時講清楚狀況、把你的決定寫進 repo；`/autoloop audit` 手動做架構審查，結論只寫成提案。
 ---
 
 # 用法
@@ -8,10 +8,11 @@ description: 自動開發 loop（Claude Code 版）。`/autoloop init` 準備 re
 - `/autoloop init`：每個 repo 做一次；本 skill **重新安裝後**再做一次（版號沒變也要：安裝時產生的 `BUILD` 不同，`run-round.sh` 就不開輪，正在跑的 loop 會在這輪結束後自己停）。
 - `/autoloop run`：在已 init 的 repo 啟動或接續 loop。
 - `/autoloop resolve`：loop 停下來、或等你清單有事時用。另開一個 session 叫它，它講清楚狀況、給建議，你拍板後它把決定寫進 repo，再問你要不要通知主 session 繼續。
+- `/autoloop audit`：想知道架構本身有沒有選錯時用（milestone、方向感覺不對）。另開 session 叫它，它不讀開發者的設計推理，從需求、約束、程式碼與依賴重新判斷，報告寫在 `.autoloop/audit/`；要採納的提案再帶到 `resolve`。只讀，loop 跑著也可以用。
 - **插需求**（loop 跑著時要加新工作或改規則）：想清楚了就直接在主 session 說「插需求：…」；想先評估會不會出問題、怎麼寫比較好，就另開 session 叫 `/autoloop resolve` 討論，拍板後由它寫入。兩邊寫法相同（見最後「寫入使用者的決定」），都在兩輪之間寫進 NEEDS-USER，下一個實作輪套用。
 - 沒給子指令：看 repo 有沒有 `.claude/autoloop.json`，沒有就當 `init`，有就當 `run`，並說一句你選了哪個。
 
-本 skill 的所有執行檔都在安裝目錄的 `assets/`：`init.md`／`run.md`（加上開場用的 `run-start.md`）／`resolve.md`（三個子指令的協定，見「子指令」）、`run-round.sh`（輪次啟動器）、`next.pl`（run 主 session 的下一步，`run-round.sh next` 呼叫它）、`decide.md`（決策輪 prompt）、`implement.md`（實作輪 prompt）、`ctx-usage.sh`、`VERSION`（semver）、`BUILD`（安裝時產生）、`RUNNER.md`（執行器規格，給 Claude Code 以外的平台）。skill 可以裝在 repo 層或使用者層，所以路徑要用找的，而且要以**文字形式**記住，因為允許規則是字串比對：
+本 skill 的所有執行檔都在安裝目錄的 `assets/`：`init.md`／`run.md`（加上開場用的 `run-start.md`）／`resolve.md`（三個子指令的協定，見「子指令」）、`run-round.sh`（輪次啟動器）、`next.pl`（run 主 session 的下一步，`run-round.sh next` 呼叫它）、`audit.md`（`audit` 子指令的協定）、`decide.md`（決策輪 prompt）、`implement.md`（實作輪 prompt）、`reviewer.md`（reviewer 子代理的內文範本，init 抄進 repo）、`ctx-usage.sh`、`VERSION`（semver）、`BUILD`（安裝時產生）、`RUNNER.md`（執行器規格，給 Claude Code 以外的平台）。skill 可以裝在 repo 層或使用者層，所以路徑要用找的，而且要以**文字形式**記住，因為允許規則是字串比對：
 - repo 層：`.claude/skills/autoloop/assets`（相對 repo 根目錄）
 - 使用者層：`~/.claude/skills/autoloop/assets`（**寫 `~`，不要展開成 `/Users/...`**）
 下文寫作 `$A`。`init` 把找到的那個字串寫進 `.claude/autoloop.json`，`run` 之後一律照那個字串呼叫，例如 `bash ~/.claude/skills/autoloop/assets/run-round.sh implement`。
@@ -43,6 +44,7 @@ description: 自動開發 loop（Claude Code 版）。`/autoloop init` 準備 re
 - `init` → `assets/init.md`
 - `run` → `assets/run.md`（它開頭會叫你先讀 `assets/run-start.md`）
 - `resolve` → `assets/resolve.md`
+- `audit` → `assets/audit.md`
 
 **上下文被壓縮之後**：Claude Code 會把長對話換成摘要（閒置約 1 小時、上下文達 20 萬時的閒置壓縮最常見，run 主 session 最容易遇到）。壓縮後本檔原文還在，但上面讀進來的協定只剩檔名，摘要裡的流程會漏細節。所以只要看到對話開頭是「This session is being continued from a previous conversation」的摘要，或 `check` 印出 `reread=yes`，就先停下手上的事：把你這個子指令的協定整份重讀（run 照 `run.md` 的「上下文被壓縮之後」恢復狀態），再繼續；不要照摘要裡記得的流程做。桌面 app 工具（`set_session_title`、`set_unread`、`get_session`）的 `session_id` 一律是字串 `"self"`，不是 `CLAUDE_CODE_SESSION_ID`。
 

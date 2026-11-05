@@ -69,7 +69,8 @@ case "$ROLE" in
   next) NEXT_ARGS=("$@"); set -- ;;    # read-only: check + newest summary + main.json → the main session's next step
   wait-hold|wait-parked) ;;  # block until the marker is gone (exit 0) or the wait times out (exit 1); read-only
   gates) GATES_ARGS=("$@"); set -- ;;  # the worker's gate ledger (.autoloop/gates.log); not options
-  *) echo "usage: run-round.sh <implement|decide|sweep|check> [--model ID] [--effort L] [--stall SEC] [--budget USD] [--prompt FILE] | run-round.sh state <key>=<value>... | run-round.sh next [--start] [--exit N] [--hold-timeout] [--ctx PCT] | run-round.sh wait-hold|wait-parked [--idle SEC] [--max SEC] [--poll SEC] | run-round.sh gates [run <tier> [--covered-by T,...] [--note X] -- <command...>]" >&2; exit 2 ;;
+  review-package) RP_ARGS=("$@"); set -- ;;  # the reviewer's diff file (.autoloop/review/); not options
+  *) echo "usage: run-round.sh <implement|decide|sweep|check> [--model ID] [--effort L] [--stall SEC] [--budget USD] [--prompt FILE] | run-round.sh state <key>=<value>... | run-round.sh next [--start] [--exit N] [--hold-timeout] [--ctx PCT] | run-round.sh wait-hold|wait-parked [--idle SEC] [--max SEC] [--poll SEC] | run-round.sh gates [run <tier> [--covered-by T,...] [--note X] -- <command...>] | run-round.sh review-package [--since <tree>]" >&2; exit 2 ;;
 esac
 # wait-hold / wait-parked knobs. The protocol fixes them (run.md): a hold counts as abandoned when
 # max(marker mtime, start of the wait) is HOLD_IDLE seconds ago, and the wait gives up after
@@ -111,8 +112,8 @@ while [ $# -gt 0 ]; do
   esac
 done
 CLAUDE=${CLAUDE_BIN:-$HOME/.local/bin/claude}
-case "$ROLE" in check|state|next|wait-*|gates) ;; *) [ -x "$CLAUDE" ] || { echo "claude CLI not found at $CLAUDE" >&2; exit 2; } ;; esac
-case "$ROLE" in sweep|check|state|next|wait-*|gates) ;; *)
+case "$ROLE" in check|state|next|wait-*|gates|review-package) ;; *) [ -x "$CLAUDE" ] || { echo "claude CLI not found at $CLAUDE" >&2; exit 2; } ;; esac
+case "$ROLE" in sweep|check|state|next|wait-*|gates|review-package) ;; *)
   [ -f "$PROMPT" ] || { echo "prompt file not found: $PROMPT" >&2; exit 2; }
   R=$(echo "$ROLE" | tr a-z A-Z)
   [ -n "$MODEL" ] && [ -n "$EFFORT" ] || { echo "LOOP_MODEL_$R / LOOP_EFFORT_$R not set (and no --model/--effort): run /autoloop init to choose them" >&2; exit 2; } ;;
@@ -287,7 +288,7 @@ fi
 #          and only a gate that really passed is ever recorded.
 # Which tier covers which is the repo's instruction file's business; this only records and matches.
 # Needs no marker match, no hold check and no claude CLI.
-code_tree() {
+snapshot_tree() {  # snapshot_tree <pathspecs to leave out>: hash of the working tree as `git add -A` sees it
   local idx real rc p
   idx=$(mktemp "${TMPDIR:-/tmp}/autoloop-index.XXXXXX") || return 1
   real=$(git rev-parse --git-path index) && [ -f "$real" ] && cp "$real" "$idx" || rm -f "$idx"
@@ -295,11 +296,12 @@ code_tree() {
     export GIT_INDEX_FILE=$idx
     [ -f "$idx" ] || git read-tree --empty || exit 1
     git add -A -- . >/dev/null 2>&1 || exit 1
-    for p in ${LOOP_GATE_IGNORE:-docs} STOP .loop.lock; do git rm -r -q --cached --ignore-unmatch -- "$p" >/dev/null 2>&1 || exit 1; done
+    for p in $1; do git rm -r -q --cached --ignore-unmatch -- "$p" >/dev/null 2>&1 || exit 1; done
     git write-tree
   )
   rc=$?; rm -f "$idx"; return $rc
 }
+code_tree() { snapshot_tree "${LOOP_GATE_IGNORE:-docs} STOP .loop.lock"; }
 gate_passes() {  # gate_passes <tree> [<tier>,…]: "<tier> <ISO> <age min> <note>" per tier, newest first
   [ -f "$GLOG" ] || return 0
   perl -e 'my ($tree, $want, $max, $now) = splice @ARGV, 0, 4; my %ok = map { $_ => 1 } grep { length } split /,/, $want; my %last;
@@ -351,6 +353,44 @@ if [ "$ROLE" = gates ]; then
   GN=$(echo "$GNOTE" | tr '\n' ' ' | sed 's/ *$//')
   echo "$TREE $TIER $(date +%s) $(date -u +%FT%TZ) ${GN:+$GN }| $CMDTXT" >> "$GLOG" || exit 2
   echo "gates: recorded $TIER tree=$TREE"; exit 0
+fi
+# review-package [--since <tree>]: the reviewer's view of the slice as one file, made by a script so
+# the writer hands over a path and never a description of its own change (the writer's summary is
+# exactly what an independent review must not lean on). The working tree is hashed like code_tree
+# but keeps the docs (the reviewer checks the slice record and PLAN too); only STOP and .loop.lock
+# are left out. The package is the stat and `git diff -U10` from HEAD to that tree, so untracked
+# files show up as additions and nothing is missed; with --since <tree> (a tree an earlier package
+# printed) it is only what changed since that review: the fix, for the scoped re-review.
+# Prints `review-package: wrote <path> from=<rev> tree=<hash> files=<n> bytes=<n>`; exit 3 when
+# there is nothing to review. Writes only .autoloop/review/; the index, HEAD and the tree are untouched.
+if [ "$ROLE" = review-package ]; then
+  RUSAGE="usage: run-round.sh review-package [--since <tree>]"
+  FROM=HEAD
+  case "${#RP_ARGS[@]}" in
+    0) ;;
+    2) [ "${RP_ARGS[0]}" = --since ] || { echo "$RUSAGE" >&2; exit 2; }
+       [ "$(git cat-file -t "${RP_ARGS[1]}" 2>/dev/null)" = tree ] || { echo "review-package: --since takes a tree hash printed by an earlier review-package: ${RP_ARGS[1]}" >&2; exit 2; }
+       FROM=${RP_ARGS[1]} ;;
+    *) echo "$RUSAGE" >&2; exit 2 ;;
+  esac
+  git rev-parse --verify -q HEAD >/dev/null || { echo "review-package: no commit yet in $ROOT" >&2; exit 2; }
+  RTREE=$(snapshot_tree "STOP .loop.lock") && [ -n "$RTREE" ] || { echo "review-package: cannot hash the working tree in $ROOT" >&2; exit 2; }
+  NF=$(git diff --name-only "$FROM" "$RTREE" | wc -l | tr -d ' ')
+  [ "$NF" -gt 0 ] || { echo "review-package: nothing to review — the working tree is the same as $FROM"; exit 3; }
+  mkdir -p "$STATE/review" || exit 2
+  case "$FROM" in HEAD) TAG=head-$(git rev-parse --short HEAD) ;; *) TAG=since-$(echo "$FROM" | cut -c1-7) ;; esac
+  RPF=$STATE/review/$TAG-$(echo "$RTREE" | cut -c1-7).diff
+  {
+    echo "# Review package: $FROM → working tree $RTREE"
+    echo "# HEAD $(git log -1 --format='%h %s' HEAD)"
+    [ "$FROM" = HEAD ] && echo "# Whole slice: every change since HEAD, untracked files included as additions." \
+                       || echo "# Fix only: what changed since the review that saw tree $FROM."
+    echo; echo "## Files"; git diff --name-status "$FROM" "$RTREE"
+    echo; echo "## Stat"; git diff --stat "$FROM" "$RTREE"
+    echo; echo "## Diff"; git diff -U10 "$FROM" "$RTREE"
+  } > "$RPF" || exit 2
+  echo "review-package: wrote $RPF from=$FROM tree=$RTREE files=$NF bytes=$(wc -c < "$RPF" | tr -d ' ')"
+  exit 0
 fi
 # next: the run main session's decision table, in next.pl so it is code (testable, immune to context
 # compaction) rather than prose the model has to re-apply every round. It reads this script's own

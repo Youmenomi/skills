@@ -29,6 +29,7 @@ git clone https://github.com/Youmenomi/skills.git && cd skills && ./install.sh
 | `/autoloop init` | 把 repo 準備好：新 repo 從零建 harness（指令檔、PLAN/STATUS/NEEDS-USER、驗收清單、子代理、settings）；已有 harness 的瘦身指令檔。再寫允許規則、ignore 與版本標記 `.claude/autoloop.json`。每個 repo 做一次，skill 升版後再做一次 |
 | `/autoloop run` | 本 session 當主迴圈：每輪直接呼叫 skill 的 `run-round.sh` 開一個獨立的 `claude -p` 工作者（NEEDS-USER 有 OPEN 就開決策輪，否則開實作輪），清理、留一行摘要、再開下一輪；要人決定的事由決策輪分流（標出擋住哪些項目），loop 先做不受影響的項目，等你的事顯示在標題與通知；只有全部被擋、有未提交的半成品或上下文超標時才停下 |
 | `/autoloop resolve` | loop 停下或有事等你時，另開 session 叫它：講清楚為什麼停、要決定什麼、每個選項的後果與建議；你拍板後，等兩輪之間的空檔（期間主 session 不開新的一輪）照 supervisor 流程把決定寫進 repo，主 session 隨即自己繼續。只寫純文件；模型比對決策輪的設定 |
+| `/autoloop audit` | 想知道架構本身有沒有選錯時（milestone、方向感覺不對）手動叫：不讀開發者的設計推理，從需求、約束、程式碼與依賴重新判斷，報告寫在 `.autoloop/audit/`，結論只寫成提案，要採納的再帶到 `resolve`。只讀；模型比對決策輪的設定 |
 
 兩條讓 loop 不跑偏的規則（autoloop 與 claudeloop 共用）：**代理發現的新工作只能提案**，寫進切片記錄與等你清單的 `[核准]` 行，你核准才進 PLAN（放太久自動擱置；init 時可改成不需核准）；**提議要可證偽**，驗收條件、方案、提案都附「達成判準／沒達到長什麼樣」與「最可能錯在哪」，寫不出「沒達到」的只能當記錄。主 session 摘要帶最近切片的產品／非產品比例，連續三個非產品切片會提醒一次。
 
