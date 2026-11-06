@@ -212,6 +212,30 @@ OUT=$(CLAUDE_CODE_ENTRYPOINT=claude-desktop bash $RR next --exit 0 --ctx none 2>
 want "--ctx none (get_usage unavailable) → judged normally, ctx unknown" "has 'summary:' && has 'ctx=?'"
 reset
 
+echo "82 next: keywords count only where the format puts them, not anywhere in the line"
+ck() { git -c user.name=t -c user.email=t@l commit -qam fixture >/dev/null 2>&1; OUT=$(bash $RR check 2>&1); }
+opn() { has "open=[$1] new-ids=[$2]"; }
+reset; nu NU-001 OPEN '- 等使用者：擋住 T-01（T-01 已 BLOCKED。不全停：T-02 可做）'; ck
+want "擋住 … with 不全停 in the note → waiting" "opn 'new:0 waiting:1 halt:0' ''"
+reset; nu NU-001 OPEN '- 等使用者：全停（工作樹有半成品）'; ck
+want "全停（ right against the bracket → halt" "opn 'new:0 waiting:0 halt:1' ''"
+reset; nu NU-001 OPEN '- 等使用者:全停 T-01'; ck
+want "half-width colon, no space → halt" "opn 'new:0 waiting:0 halt:1' ''"
+reset; nu NU-001 OPEN '- 等使用者：**全停**（粗體）'; ck
+want "bold 全停 → halt" "opn 'new:0 waiting:0 halt:1' ''"
+reset; nu NU-001 OPEN '- 等使用者：擋住 T-01'; ck
+want "plain 擋住 → waiting" "opn 'new:0 waiting:1 halt:0' ''"
+reset; nu NU-001 OPEN '- 等使用者：看情況，可能全停'; ck
+want "first word neither → new (the next decision round rewrites it)" "opn 'new:1 waiting:0 halt:0' 'NU-001'"
+reset; printf '\n### NU-001 需求：OPEN API 文件 — RESOLVED — AUTH\n\n### NU-002 改 RESOLVED 的顯示 — APPLIED — TECH\n\n### NU-003 舊項目 — OPEN（原 RESOLVED）— AUTH\n' >> docs/progress/NEEDS-USER.md; ck
+want "status is the heading's last OPEN/RESOLVED/APPLIED outside brackets, not a word in the title" "opn 'new:1 waiting:0 halt:0' 'NU-003' && has 'resolved=1 '"
+reset; perl -pi -e 's/^### T-01 (.*) — TODO$/### T-01 $1 — TODO（原 BLOCKED，NU-001 已決）/' docs/progress/PLAN.md; ck
+want "PLAN: a status word in a bracketed note after the status is not the status" "has 'next=T-01 '"
+reset; echo "20990101-000001 implement m exit=0 48s queued=0s turns=3 cost=\$0.11 is_error=false denials=0 subagents=[spawned:0 bg:0 killed:0] dirty=no killed=[123(sh -c a | b exit=7 dirty=yes)] | LOOP-STATUS: CONTINUE — fake round" \
+  > .autoloop/logs/20990101-000001-implement.summary; nx
+want "summary: a killed command with ' | ' and exit=/dirty= does not shift the fields" "has 'worker: CONTINUE — fake round' && has 'action=start role=implement'"
+reset
+
 echo
 echo "passed=$PASS failed=$FAIL   (sandbox $SB; tests/loop/sandbox.sh --clean removes it)"
 [ "$FAIL" = 0 ]

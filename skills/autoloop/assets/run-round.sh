@@ -162,7 +162,8 @@ PL=$ROOT/${LOOP_PLAN_FILE:-docs/progress/PLAN.md}
 plan_next() {  # "<ID>|<mode>|<resources>" of the topmost TODO item in PLAN (BLOCKED/DONE skipped); mode "" without a tag.
   # The status is the last TODO/DONE/BLOCKED word in the heading after the ID (the ID itself never
   # counts: OPS-X-BLOCKED is an ID, not a status), or, for a heading without one, the item's own
-  # `- 狀態：TODO` (`- status: TODO`) line below it (some repos keep the status there).
+  # `- 狀態：TODO` (`- status: TODO`) line below it (some repos keep the status there). A word inside
+  # （…）/(…) is a note, not the status: `— TODO（原 BLOCKED）` is TODO.
   # The mode is a [獨占]/[共用] tag in the heading, else the item's `- 獨占：是|否` (`- exclusive: yes|no`)
   # field (for repos whose validator treats the whole heading as the ID). Resources (comma list, sorted,
   # ASCII lowercased) are the names in [獨占:<names>] tags and in a field whose value is not 是/否
@@ -171,7 +172,7 @@ plan_next() {  # "<ID>|<mode>|<resources>" of the topmost TODO item in PLAN (BLO
     sub names { my $fm; for (grep { length } split /[\s,，、]+/, shift) { if (/^(整機|整机|machine)$/i) { $fm = "exclusive" } else { $r{lc $_} = 1 } } $fm }
     if (/^#{2,4}\s+(\S+)/) { &emit; my $i = $1; ($id, $st, $m, $fm) = ($i, "", /\[(獨占|独占|exclusive)\]/i ? "exclusive" : /\[(共用|shared)\]/i ? "shared" : "", ""); %r = ();
       while (/\[(?:獨占|独占|exclusive)\s*[:：]\s*([^\]]*)\]/gi) { my $x = names($1); $m ||= $x if $x }
-      (my $rest = $_) =~ s/^#{2,4}\s+\S+//; my @w = $rest =~ /\b(TODO|DONE|BLOCKED)\b/g; $st = $w[-1] if @w; $hs = @w ? 1 : 0; next }
+      (my $rest = $_) =~ s/^#{2,4}\s+\S+//; $rest =~ s/（[^）]*）|\([^)]*\)//g; my @w = $rest =~ /\b(TODO|DONE|BLOCKED)\b/g; $st = $w[-1] if @w; $hs = @w ? 1 : 0; next }
     next unless defined $id;
     $st = $1 if !$hs && /^\s*[-*]\s*(?:狀態|状态|status)\s*[:：]\s*\**(TODO|DONE|BLOCKED)\b/i;
     if (/^\s*[-*]\s*(?:獨占|独占|exclusive)\s*[:：]\s*\**(.*)/i) { my $v = $1; $v =~ s/\*+//g;
@@ -499,6 +500,10 @@ if [ "$ROLE" = check ]; then  # init's diagnosis: same rules as a real round, no
   # What the main loop decides on, parsed here so it never hand-rolls grep/awk:
   #   open=[new:N waiting:N halt:N]  OPEN items in NEEDS-USER: not yet triaged by a decision round /
   #                                  waiting for the user with "- 等使用者：擋住 …" / "- 等使用者：全停 …"
+  #                                  (judged by the first word after the colon, so "擋住 X（不全停）" waits;
+  #                                  a line starting with anything else counts as new: the next decision
+  #                                  round rewrites it). An item's status is the last OPEN/RESOLVED/APPLIED
+  #                                  word of its heading outside （…）/(…), so a title saying OPEN is not one.
   #   new-ids=[NU-010 NU-011]        the IDs behind open's new: (what a decision round is about to triage)
   #   resolved=N  RESOLVED items in NEEDS-USER (an implement round applies them first)
   #   next=<ID>|none  the topmost TODO item in PLAN (BLOCKED skipped; status from the heading or the
@@ -511,9 +516,10 @@ if [ "$ROLE" = check ]; then  # init's diagnosis: same rules as a real round, no
   NU=$ROOT/${LOOP_NEEDS_USER:-docs/progress/NEEDS-USER.md}; ST=$ROOT/${LOOP_STATUS_FILE:-docs/progress/STATUS.md}
   if [ ! -f "$NU" ]; then O=missing; NI=""; RS=0; else   # open=[missing]: no NEEDS-USER file (fine where the protocol drops an empty file; otherwise LOOP_NEEDS_USER is wrong)
   O=$(perl -CSD -Mutf8 -ne '
-    if (my ($id) = /^#{2,4}\s+(NU-\d+)/) { push @i, {id => $id, open => (/\bOPEN\b/ ? 1 : 0), res => (/\bRESOLVED\b/ ? 1 : 0), w => ""}; next }
+    if (my ($id) = /^#{2,4}\s+(NU-\d+)/) { (my $h = $_) =~ s/^#{2,4}\s+NU-\d+//; $h =~ s/（[^）]*）|\([^)]*\)//g;
+      my $s = ($h =~ /\b(OPEN|RESOLVED|APPLIED)\b/g)[-1] // ""; push @i, {id => $id, open => $s eq "OPEN", res => $s eq "RESOLVED", w => ""}; next }
     if (@i && /^#{1,4}\s/) { push @i, {id => "", open => 0, res => 0, w => ""}; next }
-    $i[-1]{w} = /全停/ ? "halt" : "wait" if @i && /^-\s*等使用者[：:]/;
+    if (@i && /^-\s*等使用者[：:]\s*[*`]*(\S{2})/) { $i[-1]{w} = $1 eq "全停" ? "halt" : $1 eq "擋住" ? "wait" : "" }
     END { my %n = (new => 0, waiting => 0, halt => 0); my @new;
           for (grep { $_->{open} } @i) { my $k = $_->{w} eq "halt" ? "halt" : $_->{w} eq "wait" ? "waiting" : "new"; $n{$k}++; push @new, $_->{id} if $k eq "new" }
           my $r = grep { $_->{res} } @i;

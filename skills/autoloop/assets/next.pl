@@ -72,10 +72,12 @@ my $fresh = $newest ne "" && !$opt{start} && ($m->{lastSummary} // "") ne $newes
 my %s;
 if ($fresh && open my $fh, "<:encoding(UTF-8)", $newest) {
   my $t = <$fh> // ""; chomp $t;
-  my ($head, $status) = split / \| /, $t, 2; $status //= "";
+  # killed=[<pid>(<cmd>)] and lock=removed(<lock text>) quote arbitrary text: split at the status line
+  # itself, not at the first " | ", and keep the first occurrence of each field
+  my ($head, $status) = split / \| (?=LOOP-STATUS:)/, $t, 2; $status //= "";
   my @h = split ' ', $head // "";
   %s = (ts => $h[0] // "", role => $h[1] // "", status => $status);
-  $s{$1} = $2 while ($head // "") =~ /(?:^|\s)(exit|queued|cost|denials|dirty)=(\S+)/g;
+  $s{$1} //= $2 while ($head // "") =~ /(?:^|\s)(exit|queued|cost|denials|dirty)=(\S+)/g;
   ($s{elapsed}) = ($head // "") =~ /exit=\S+ (\d+s)/;
   ($s{killed}) = ($head // "") =~ /subagents=\[[^\]]*killed:(\d+)/;
   ($s{word}) = $status =~ /LOOP-STATUS:\s*([A-Z_]+)/;
