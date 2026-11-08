@@ -42,10 +42,11 @@ REAL_HOME=$HOME
 # sum <WORD> [key=value…]: a fake summary of the next round (names sort by time, so N keeps them ordered)
 sum() {
   local w=$1; shift; N=$(( N + 1 ))
-  local exit=0 dirty=no denials=0 queued=0s killed=0 role=implement kv
+  local exit=0 dirty=no denials=0 queued=0s killed=0 role=implement item=T-01 tail=0 kv
   for kv in "$@"; do eval "local ${kv%%=*}=\"${kv#*=}\""; done
-  echo "20990101-0000$(printf %02d $N) $role m exit=$exit 48s queued=$queued turns=3 cost=\$0.11 is_error=false denials=$denials subagents=[spawned:0 bg:0 killed:$killed] dirty=$dirty killed=[] | LOOP-STATUS: $w — fake round $N" \
+  echo "20990101-0000$(printf %02d $N) $role m exit=$exit 48s queued=$queued turns=3 cost=\$0.11 is_error=false denials=$denials subagents=[spawned:0 bg:0 killed:$killed] dirty=$dirty item=$item killed=[] | LOOP-STATUS: $w — fake round $N" \
     > ".autoloop/logs/20990101-0000$(printf %02d $N)-$role.summary"
+  [ "$tail" = 1 ] && echo "stalled: fake" > ".autoloop/logs/20990101-0000$(printf %02d $N)-$role.tail.txt"
 }
 nu() { printf '\n### %s fake item — %s — AUTH\n%s\n' "$1" "$2" "${3:-}" >> docs/progress/NEEDS-USER.md; }
 # nx: run next; fixture edits to tracked files are committed first, as the rounds would have (dirty= is then
@@ -117,6 +118,40 @@ reset; sum CONTINUE exit=1; nx
 want "exit≠0 counts as an error" "line state | grep -q 'errStreak=1'"
 reset; sum INTERRUPTED exit=130; nx
 want "INTERRUPTED → interrupted" "has 'action=interrupted'"
+
+echo "98 next: an implement round killed as stalled with a half-done tree"
+reset; dirty; sum STALLED dirty=yes tail=1; nx
+want "first stall on T-01 → decide round with --stalled <that round>" "has 'next: action=start role=decide round=1 preview=停滯案 T-01' && line then | grep -qF 'bash \$RR decide --stalled 20990101-000001-implement，'"
+want "… records stallItem and counts the error" "line state | grep -q 'stallItem=T-01' && line state | grep -q 'errStreak=1'"
+want "… title says 停滯案" "has 'title: ▶ loop $NAME · 第1輪 決策 停滯案 T-01 進行中'"
+apply; sum CONTINUE role=decide item=-; nx
+want "the decision round's CONTINUE keeps stallItem and resumes T-01" "has 'action=start role=implement' && ! line state | grep -q 'stallItem='"
+apply; sum STALLED dirty=yes tail=1; nx
+want "second stall on the same item → park" "has 'action=park reason=T-01 連續兩次停滯被殺，工作樹留著半成品'"
+reset; dirty; sum STALLED dirty=yes tail=1; nx; apply; sum CONTINUE role=decide item=-; nx; apply; sum STALLED dirty=yes tail=1 item=T-02; nx
+want "a stall on another item → decide again" "has 'role=decide' && line state | grep -q 'stallItem=T-02'"
+reset; dirty; sum STALLED dirty=yes tail=1; nx; apply; sum CONTINUE; nx
+want "an implement round that is not STALLED clears stallItem" "line state | grep -q 'stallItem= '"
+reset; dirty; sum STALLED dirty=yes; nx
+want "no tail file → park as before" "has 'action=park reason=工作者沒交代就結束，工作樹留著半成品'"
+reset; sum STALLED tail=1; nx
+want "STALLED with a clean tree → just an error, implement again" "has 'role=implement' && ! line state | grep -q stallItem"
+reset; dirty; sum STALLED dirty=yes tail=1 role=decide item=-; nx
+want "a stalled decision round is not a stall case" "has 'action=park reason=工作者沒交代就結束'"
+reset; nu NU-001 OPEN '- 等使用者：擋住 T-02'; dirty; sum STALLED dirty=yes tail=1; nx
+want "items waiting for the user do not park a stall case" "has 'role=decide' && has 'preview=停滯案 T-01'"
+apply; sum CONTINUE role=decide item=- dirty=yes; nx
+want "… nor the implement round after the decision round said resumable" "has 'action=start role=implement'"
+apply; sum ERROR dirty=yes; nx
+want "… but waiting + dirty after an ordinary round still parks" "has 'action=park reason=工作樹有半成品，等你決定'"
+reset; nu NU-001 OPEN; nu NU-002 OPEN; dirty; sum STALLED dirty=yes tail=1; nx
+want "new OPEN items ride along in the same decision round" "has 'preview=停滯案 T-01，並分流 NU-001、NU-002'"
+reset; OUT=$(LOOP_LOAD_WAIT=1800 bash $RR next --start 2>&1)
+want "--start: waits: line when a wait limit reaches the stall window" "has 'waits: LOOP_LOAD_WAIT=1800≥stall:1800'"
+reset; nx --start
+want "--start: no waits: line otherwise" "! has 'waits:'"
+reset; dirty; sum STALLED dirty=yes tail=1; nx; apply; nx --start
+want "--start clears stallItem" "line state | grep -q 'stallItem= '"
 
 echo "82 next: STOPPED and an empty PLAN"
 reset; touch STOP; sum STOPPED; nx

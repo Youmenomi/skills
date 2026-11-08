@@ -27,7 +27,7 @@
 
 | action | 做什麼 |
 |---|---|
-| `start` | 背景執行 `bash $RR <role>`，結束 turn，說一句「第 n 輪（<實作\|決策>）進行中：<preview>」。工作者結束時你會被叫醒；在那之前不輪詢、不 sleep |
+| `start` | 背景執行 `bash $RR <role>`（`then:` 寫了參數就照抄，例如停滯案的 `decide --stalled <輪>`），結束 turn，說一句「第 n 輪（<實作\|決策>）進行中：<preview>」。工作者結束時你會被叫醒；在那之前不輪詢、不 sleep |
 | `park` | 照「停下等使用者」 |
 | `stop` | 通知並停：標題用 `title:`（第 4 步已設；沒給，例如 `next` 自己跑不起來時，`set_session_title` 寫 `⚠ loop <repo> · <原因>`）、`set_unread` true、推播、在對話裡說明原因與使用者該做什麼，結束 turn；**不放**停靠標記 |
 | `close` | 照「使用者指令」的「收掉」 |

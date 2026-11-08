@@ -24,7 +24,7 @@
 - 主 session：`.autoloop/parked`（停著等決定時一定有，`session` 是它的 CLI id、`app` 是桌面 app 的 id）與 `.autoloop/main.json`（`sessionId` 是 `CLAUDE_CODE_SESSION_ID`、`appSessionId` 是桌面 app 的 id、`updatedAt`、`round`）；桌面 app 有 `appSessionId` 就 `get_session` 它，確認還在、記下標題；沒有（舊版 run）才用 `list_sessions` 找 cwd 是這個 repo、標題以 `▶`／`⏸`／`⚠`／`■` `loop` 開頭、最近活動的那個，記下它的 session id 與標題。
 - 最近三輪的 `.autoloop/logs/*.summary`；需要時讀停下那輪 `.json` 的 `.result` 前段（不讀整個 JSON）。
 - NEEDS-USER 的 OPEN 項目（`grep -nE '^#{2,4} +NU-[0-9]+'` 列出標題，狀態是標題裡括號以外最後一個 OPEN／RESOLVED／APPLIED，標題文字裡的 OPEN 不算；數量應和 `check` 的 `open=` 合計相同），逐項讀全文；STATUS 的停止記錄與等你清單；項目提到的切片記錄、證據檔，必要時看截圖。
-- 歸類狀態：**輪次進行中**（可能同時有項目在等你：loop 照常跑沒被擋的項目）、**停下等決定**（`halt` > 0、上一輪 ASK_USER，或有等使用者的項目而工作樹有半成品）、**出錯停下**（ERROR／STALLED 連續兩次、STOPPED）、**使用者暫停**、**上下文超標待換 session**、**沒有要處理的**。
+- 歸類狀態：**輪次進行中**（可能同時有項目在等你：loop 照常跑沒被擋的項目）、**停下等決定**（`halt` > 0、上一輪 ASK_USER，或有等使用者的項目而工作樹有半成品）、**出錯停下**（ERROR／STALLED 連續兩次、同一項目連續兩次停滯被殺而留下半成品、STOPPED；停滯的輪次先讀 `.autoloop/logs/<輪>.tail.txt`：被殺時在跑什麼、跑了多久、負載與槽位）、**使用者暫停**、**上下文超標待換 session**、**沒有要處理的**。
 
 ## 講清楚
 

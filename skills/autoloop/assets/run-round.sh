@@ -5,7 +5,7 @@
 #
 #   run-round.sh <implement|decide|sweep|check> [--model ID] [--effort L] [--stall SEC]
 #                                   [--budget USD] [--prompt FILE] [--mode exclusive|shared|off]
-#                                   [--res NAME,…]
+#                                   [--res NAME,…] [--wait-max SEC] [--stalled <round>]
 #   run-round.sh state <key>=<value>...   merge keys into .autoloop/main.json (the run main session's)
 #   run-round.sh next [--start] [--exit N] [--hold-timeout] [--ctx PCT]   the main session's next step (next.pl)
 #   run-round.sh wait-hold [--idle SEC] [--max SEC] [--poll SEC]     block until .autoloop/hold is gone
@@ -23,7 +23,8 @@
 #             77 mismatch: the repo's .claude/autoloop.json version/build differs from this skill's
 #                VERSION/BUILD (the skill was reinstalled): run /autoloop init, then a new /autoloop run
 #             130 the round was interrupted (TaskStop, Ctrl-C, kill)
-#             124 the worker stalled (no progress for the stall window) and was killed
+#             124 the worker stalled (no progress for the stall window, or only wait heartbeats for
+#                 LOOP_WAIT_MAX) and was killed; .autoloop/logs/<ts>-<role>.tail.txt says where it was
 #             2 bad usage / missing files / .autoloop/ not gitignored
 #
 # What it guarantees, whoever the worker is:
@@ -32,7 +33,8 @@
 #     other round shares the machine with the other repos' shared rounds; a round whose item is
 #     tagged [獨占:<名稱>] also holds that named resource (a phone) alone, while still sharing the machine
 #   - the worker runs in its own process group; there is no wall-clock limit: only a worker that
-#     makes no progress for LOOP_STALL seconds is killed (whole group), however long the round runs
+#     makes no progress for LOOP_STALL seconds is killed (whole group), however long the round runs;
+#     a repo script that waits on purpose (load, a device, a lock) writes $LOOP_WAIT_BEAT to say so
 #   - after the worker exits, leftover processes whose cwd is inside this repo are killed
 #     (the app's own processes and this script's ancestors are never touched)
 #   - a .loop.lock left behind by a dead worker is removed
@@ -70,7 +72,7 @@ case "$ROLE" in
   wait-hold|wait-parked) ;;  # block until the marker is gone (exit 0) or the wait times out (exit 1); read-only
   gates) GATES_ARGS=("$@"); set -- ;;  # the worker's gate ledger (.autoloop/gates.log); not options
   review-package) RP_ARGS=("$@"); set -- ;;  # the reviewer's diff file (.autoloop/review/); not options
-  *) echo "usage: run-round.sh <implement|decide|sweep|check> [--model ID] [--effort L] [--stall SEC] [--budget USD] [--prompt FILE] | run-round.sh state <key>=<value>... | run-round.sh next [--start] [--exit N] [--hold-timeout] [--ctx PCT] | run-round.sh wait-hold|wait-parked [--idle SEC] [--max SEC] [--poll SEC] | run-round.sh gates [run <tier> [--covered-by T,...] [--note X] -- <command...>] | run-round.sh review-package [--since <tree>]" >&2; exit 2 ;;
+  *) echo "usage: run-round.sh <implement|decide|sweep|check> [--model ID] [--effort L] [--stall SEC] [--wait-max SEC] [--budget USD] [--prompt FILE] [--stalled <round>] | run-round.sh state <key>=<value>... | run-round.sh next [--start] [--exit N] [--hold-timeout] [--ctx PCT] | run-round.sh wait-hold|wait-parked [--idle SEC] [--max SEC] [--poll SEC] | run-round.sh gates [run <tier> [--covered-by T,...] [--note X] -- <command...>] | run-round.sh review-package [--since <tree>]" >&2; exit 2 ;;
 esac
 # wait-hold / wait-parked knobs. The protocol fixes them (run.md): a hold counts as abandoned when
 # max(marker mtime, start of the wait) is HOLD_IDLE seconds ago, and the wait gives up after
@@ -83,7 +85,13 @@ HOLD_IDLE=600; HOLD_MAX=3600; PARKED_MAX=86400; POLL=
 # (Bash, gates, builds) used CPU. LOOP_BUDGET caps the cost of a worker that is busy but never ends;
 # LOOP_BASH_MAX caps one Bash call, so a gate spinning forever still hands control back to the worker.
 # Override per repo in .claude/settings.json "env".
+# A wait uses no CPU and writes no transcript (web-games: the gate's wait for the load to drop sat in
+# `sleep` for 1800 s and the round was killed as stalled). A script that waits on purpose writes one
+# line saying what it waits for into $LOOP_WAIT_BEAT now and then; a fresh beat counts as progress, but
+# only for LOOP_WAIT_MAX seconds after the last real progress, so a wedged loop that keeps beating is
+# still killed. LOOP_WAIT_MAX below LOOP_STALL is raised to it.
 STALL=${LOOP_STALL:-1800}
+WAIT_MAX=${LOOP_WAIT_MAX:-7200}
 BUDGET=${LOOP_BUDGET:-20}
 BASH_MAX=${LOOP_BASH_MAX:-7200}
 # Workers get no background tasks: a `claude -p` worker that backgrounds a subagent (or a command)
@@ -101,6 +109,8 @@ while [ $# -gt 0 ]; do
     --model) MODEL=$2; shift 2 ;;
     --effort) EFFORT=$2; shift 2 ;;
     --stall) STALL=$2; shift 2 ;;
+    --wait-max) WAIT_MAX=$2; shift 2 ;;
+    --stalled) STALLED_CASE=$2; shift 2 ;;
     --budget) BUDGET=$2; shift 2 ;;
     --prompt) PROMPT=$2; shift 2 ;;
     --mode) QMODE_OPT=$2; shift 2 ;;
@@ -122,6 +132,20 @@ esac
 STATE=$ROOT/.autoloop
 RUNLOCK=$STATE/round.pid
 LEDGER=$STATE/cpu.$$   # this round's CPU ledger for the stall check (see progress())
+BEAT=$STATE/wait-beat.$$   # this round's wait heartbeat (LOOP_WAIT_BEAT; see WAIT_MAX)
+case "$ROLE" in implement|decide)
+  case "$STALL$WAIT_MAX" in *[!0-9]*) echo "--stall / --wait-max (LOOP_STALL / LOOP_WAIT_MAX) must be whole seconds" >&2; exit 2 ;; esac
+  [ "$WAIT_MAX" -ge "$STALL" ] || WAIT_MAX=$STALL ;;
+esac
+# --stalled <round>: a decision round that also judges the implement round <round> (its log base name,
+# e.g. 20261108-020301-implement) killed as stalled with a half-done tree; next.pl passes it, decide.md
+# says what to do. The prompt gets a last line `STALLED-CASE: <path of that round's tail file>`.
+STALLED_TAIL=""
+if [ -n "${STALLED_CASE:-}" ]; then
+  [ "$ROLE" = decide ] || { echo "--stalled is for decide rounds only" >&2; exit 2; }
+  STALLED_TAIL=$STATE/logs/${STALLED_CASE%.tail.txt}.tail.txt
+  [ -f "$STALLED_TAIL" ] || { echo "--stalled: no tail file $STALLED_TAIL" >&2; exit 2; }
+fi
 # Hold: /autoloop resolve sets it (one line with its session id) once it has every decision in
 # hand, so no new round starts while it waits for the current one to end. Only its owner removes
 # it after writing; the main session removes an abandoned one (hold still there minutes after a
@@ -589,9 +613,28 @@ if [ "$ROLE" = check ]; then  # init's diagnosis: same rules as a real round, no
       }
       print @bad ? join(" ", @bad) : "ok"' "$ROOT"/.claude/agents/*.md 2>/dev/null || echo "?")
   fi
+  # waits=ok|<NAME>=<sec>≥<stall|wait-max>… : the repo's wait limits (env keys with a WAIT word, e.g.
+  # LOOP_LOAD_WAIT; *_MS in milliseconds) that reach LOOP_STALL (a script that waits that long without
+  # writing $LOOP_WAIT_BEAT is killed as stalled) or LOOP_WAIT_MAX (killed even with the heartbeat).
+  # Values from .claude/settings.local.json, then .claude/settings.json "env", then this process's env.
+  WT=$(perl -MJSON::PP -e '
+    my %v;
+    for my $f (reverse @ARGV) { open my $in, "<", $f or next; local $/; my $j = eval { decode_json(<$in>) } or next;
+      my $e = ref $j->{env} eq "HASH" ? $j->{env} : {}; $v{$_} = $e->{$_} for keys %$e }   # local (first arg) wins
+    for (keys %ENV) { $v{$_} //= $ENV{$_} }
+    my $num = sub { my $x = shift; defined $x && $x =~ /^\s*(\d+)\s*$/ ? $1 : undef };
+    my $stall = $num->($v{LOOP_STALL}) // 1800; my $max = $num->($v{LOOP_WAIT_MAX}) // 7200; $max = $stall if $max < $stall;
+    my @w;
+    for my $k (sort keys %v) {
+      next unless $k =~ /(^|_)WAIT(_|$)/i && $k ne "LOOP_WAIT_MAX" && $k ne "LOOP_WAIT_BEAT";
+      my $n = $num->($v{$k}) // next; $n = int($n / 1000) if $k =~ /_MS$/i;
+      push @w, "$k=$n≥" . ($n >= $max ? "wait-max:$max" : "stall:$stall") if $n >= $stall;
+    }
+    print @w ? join(" ", @w) : "ok"' "$ROOT/.claude/settings.local.json" "$ROOT/.claude/settings.json" 2>/dev/null || echo "?")
   sweep dry
   MK=missing; [ -f "$MARKER" ] && MK="${MV:-none}/$MB"
-  echo "check: version=$VERSION build=$BUILD marker=$MK root=$ROOT perl=$P claude=$C bgtasks=$BGTASKS round-running=$B loop-lock=$L stop=$S hold=$H hold-session=$HS parked=$K ignored=$IGN models=[$M] agents=[$AG] open=[$O] new-ids=[$NI] resolved=$RS next=$NX pending=$PN recent=[$RC] dirty=$D ctx=$CX compacted=$CC reread=$RD machine=[mode:$QM $MS] res=[$QRV] would-kill=[${KILLED# }]"
+  echo "check: version=$VERSION build=$BUILD marker=$MK root=$ROOT perl=$P claude=$C bgtasks=$BGTASKS round-running=$B loop-lock=$L stop=$S hold=$H hold-session=$HS parked=$K ignored=$IGN models=[$M] agents=[$AG] waits=[$WT] open=[$O] new-ids=[$NI] resolved=$RS next=$NX pending=$PN recent=[$RC] dirty=$D ctx=$CX compacted=$CC reread=$RD machine=[mode:$QM $MS] res=[$QRV] would-kill=[${KILLED# }]"
+  [ "$WT" = ok ] || [ "$WT" = '?' ] || echo "warn: wait limit at or above the stall window: $WT — a repo script waiting that long without writing \$LOOP_WAIT_BEAT is killed as stalled (LOOP_STALL); past LOOP_WAIT_MAX it is killed even with the heartbeat. Make the script write the heartbeat while it waits, or lower its limit."
   [ "$RD" = yes ] && echo "reread: this session was compacted (compacted=$CC, main.json records $RC0). Before anything else: Read $LOOP_HOME/run.md in full and follow its section 上下文被壓縮之後 (reload the desktop-app tools, restore heldDecision/errStreak/ctxNotified from .autoloop/main.json, then record compacted=$CC with the state subcommand)."
   exit 0
 fi
@@ -697,24 +740,32 @@ export BASH_MAX_TIMEOUT_MS=${BASH_MAX_TIMEOUT_MS:-$(( BASH_MAX * 1000 ))} BASH_D
 # A known session id tells us where the worker's transcript is (progress signal for the stall check).
 SID=$(uuidgen 2>/dev/null || cat /proc/sys/kernel/random/uuid 2>/dev/null); SID=$(echo "$SID" | tr A-Z a-z)
 SID_ARGS=(); [ -n "$SID" ] && SID_ARGS=(--session-id "$SID")
+# The PLAN item this round is about (what an implement round will do; the summary's item=, which
+# next.pl uses to tell a second stall on the same item from a first).
+ITEM=-; if [ "$ROLE" = implement ]; then ITEM=$(plan_next | cut -d'|' -f1); [ -n "$ITEM" ] || ITEM=none; fi
+PROMPT_TEXT=$(cat "$PROMPT")
+[ -n "$STALLED_TAIL" ] && PROMPT_TEXT="$PROMPT_TEXT
+
+STALLED-CASE: $STALLED_TAIL"
+rm -f "$BEAT"
 # fd 9 (the slot) and 10–17 (resources) are closed for the worker: a leftover child must not carry a
 # lock after this process is gone. LOOP_MACHINE_SLOT and LOOP_MACHINE_RES tell the repo's harness
 # what the slot guarantees this round and which resources it holds;
-# LOOP_RUNNER is this script, for the worker's `gates` calls.
-LOOP_MACHINE_SLOT=$QMODE LOOP_MACHINE_RES=$QRES LOOP_RUNNER=$LOOP_HOME/run-round.sh perl -e 'setpgrp(0,0); exec @ARGV or die "exec: $!"' -- \
-  "$CLAUDE" -p "$(cat "$PROMPT")" ${SID_ARGS[@]+"${SID_ARGS[@]}"} \
+# LOOP_RUNNER is this script, for the worker's `gates` calls; LOOP_WAIT_BEAT is the wait heartbeat.
+LOOP_WAIT_BEAT=$BEAT LOOP_MACHINE_SLOT=$QMODE LOOP_MACHINE_RES=$QRES LOOP_RUNNER=$LOOP_HOME/run-round.sh perl -e 'setpgrp(0,0); exec @ARGV or die "exec: $!"' -- \
+  "$CLAUDE" -p "$PROMPT_TEXT" ${SID_ARGS[@]+"${SID_ARGS[@]}"} \
   --permission-mode auto --permission-prompts none \
   --model "$MODEL" --effort "$EFFORT" --max-budget-usd "$BUDGET" \
   --output-format json > "$OUT" 2> "$ERR" < /dev/null 9>&- 10>&- 11>&- 12>&- 13>&- 14>&- 15>&- 16>&- 17>&- &
 PID=$!
-echo "round started: role=$ROLE model=$MODEL effort=$EFFORT pid=$PID stall=${STALL}s budget=\$$BUDGET bgtasks=$BGTASKS bash-max=$(( BASH_MAX_TIMEOUT_MS / 1000 ))s slot=$QMODE queued=${QUEUED}s res=${QRES:-none} session=${SID:-unknown} log=$OUT"
+echo "round started: role=$ROLE model=$MODEL effort=$EFFORT pid=$PID item=$ITEM stall=${STALL}s wait-max=${WAIT_MAX}s budget=\$$BUDGET bgtasks=$BGTASKS bash-max=$(( BASH_MAX_TIMEOUT_MS / 1000 ))s slot=$QMODE queued=${QUEUED}s res=${QRES:-none} session=${SID:-unknown} log=$OUT"
 # If this script is stopped (TaskStop, Ctrl-C, kill), take the worker group down with it.
 # The stopper (TaskStop) may SIGKILL this script moments after the TERM, so do the
 # cheap, important things first: free the locks and write the summary; sweep last.
 on_signal() {
   trap - TERM INT HUP
   kill -TERM -- "-$PID" 2>/dev/null
-  rm -f "$ROOT/.loop.lock" "$RUNLOCK" "$LEDGER" "$LEDGER.tmp" ${HOLDERS[@]+"${HOLDERS[@]}"}
+  rm -f "$ROOT/.loop.lock" "$RUNLOCK" "$LEDGER" "$LEDGER.tmp" "$BEAT" ${HOLDERS[@]+"${HOLDERS[@]}"}
   echo "$TS $ROLE $MODEL exit=130 $(( $(date +%s) - START ))s queued=${QUEUED}s interrupted | LOOP-STATUS: INTERRUPTED — run-round was stopped by a signal; worker group $PID killed" | tee "$SUM"
   kill -KILL -- "-$PID" 2>/dev/null
   sweep
@@ -763,19 +814,39 @@ progress() {  # `progress sample` only updates the ledger; plain `progress` also
     }
     printf "%d %.2f\n", $m, $total;' "$PID" "$CFG" "${SID:-}" "$LEDGER" "${1:-}"
 }
+# What the machine looked like at a kill, for the tail file: the worker's process tree (pid, elapsed,
+# CPU, command) and the load averages.
+proc_tree() {
+  ps -axo pid=,ppid=,etime=,time=,command= 2>/dev/null | perl -e '
+    my $root = shift; my (%kids, %line);
+    while (<STDIN>) { my ($p, $pp, $e, $t, $c) = /^\s*(\d+)\s+(\d+)\s+(\S+)\s+(\S+)\s+(.*)$/ or next; push @{ $kids{$pp} }, $p; $line{$p} = "$p elapsed=$e cpu=$t " . substr($c, 0, 160) }
+    my @q = ([$root, 0]); my $n = 0;
+    while (@q && $n < 25) { my ($p, $d) = @{ shift @q }; next unless $line{$p}; print "  ", "  " x $d, $line{$p}, "\n"; $n++; unshift @q, map { [$_, $d + 1] } @{ $kids{$p} // [] } }' "$1"
+}
+loadavg() { { cut -d' ' -f1-3 /proc/loadavg 2>/dev/null || sysctl -n vm.loadavg 2>/dev/null; } | tr -d '{}' | awk '{print $1, $2, $3}'; }
 rm -f "$LEDGER"
-STALLED=0; LAST_MOVE=$START; LAST_M=0; LAST_CPU=0; N=0
+# LAST_MOVE: last progress of any kind (a fresh wait beat included); LAST_REAL: last transcript write or CPU.
+STALLED=0; WHY=""; LAST_MOVE=$START; LAST_REAL=$START; LAST_M=0; LAST_CPU=0; LAST_B=0; N=0
 while kill -0 "$PID" 2>/dev/null; do
   N=$(( N + 1 ))
   if [ $(( N % 15 )) -eq 0 ]; then   # every ~30 s
     read -r M CPU <<< "$(progress)"
     NOW=$(date +%s)
+    B=0; [ -f "$BEAT" ] && B=$(mtime "$BEAT")
     if [ "${M:-0}" -gt "$LAST_M" ] || perl -e 'exit !($ARGV[0] - $ARGV[1] >= 1)' "${CPU:-0}" "$LAST_CPU"; then
+      LAST_MOVE=$NOW; LAST_REAL=$NOW
+    elif [ "$B" -gt "$LAST_B" ]; then
       LAST_MOVE=$NOW
     fi
-    LAST_M=${M:-0}; LAST_CPU=${CPU:-0}
-    if [ $(( NOW - LAST_MOVE )) -ge "$STALL" ]; then
-      echo "STALLED: no transcript write and no CPU in the worker's descendants for ${STALL}s: killing process group $PID" >&2
+    LAST_M=${M:-0}; LAST_CPU=${CPU:-0}; LAST_B=$B
+    if [ $(( NOW - LAST_MOVE )) -ge "$STALL" ]; then WHY="no progress for ${STALL}s"
+    elif [ $(( NOW - LAST_REAL )) -ge "$WAIT_MAX" ]; then WHY="no progress for ${WAIT_MAX}s, only wait heartbeats (LOOP_WAIT_MAX)"
+    fi
+    if [ -n "$WHY" ]; then
+      echo "STALLED: $WHY (no transcript write, no CPU in the worker's descendants): killing process group $PID" >&2
+      KILL_AT=$NOW; KILL_SINCE=$(( NOW - LAST_REAL )); KILL_LOAD=$(loadavg); KILL_TREE=$(proc_tree "$PID")
+      KILL_MACHINE="slot=$QMODE"; case "$QMODE" in exclusive|shared) KILL_MACHINE="$KILL_MACHINE $(queue_state "$MDIR")" ;; esac
+      KILL_BEAT=none; [ "$B" -gt 0 ] && KILL_BEAT="$(( NOW - B ))s ago: $(head -c 200 "$BEAT" 2>/dev/null | tr '\n' ' ')"
       kill -TERM -- "-$PID" 2>/dev/null; sleep 5; kill -KILL -- "-$PID" 2>/dev/null
       STALLED=1; break
     fi
@@ -792,11 +863,69 @@ ELAPSED=$(( $(date +%s) - START ))
 sweep
 LOCK_NOTE=""
 if [ -f "$ROOT/.loop.lock" ]; then LOCK_NOTE=" lock=removed($(head -c 120 "$ROOT/.loop.lock" | tr '\n' ' '))"; rm -f "$ROOT/.loop.lock"; fi
-rm -f "$RUNLOCK" "$LEDGER" "$LEDGER.tmp" ${HOLDERS[@]+"${HOLDERS[@]}"}
+rm -f "$RUNLOCK" "$LEDGER" "$LEDGER.tmp" "$BEAT" ${HOLDERS[@]+"${HOLDERS[@]}"}
+
+# --- tail file: where a stalled worker was ---------------------------------------
+# The killed worker printed no JSON, so the summary alone said only STALLED (web-games UI-2c: the
+# answer was in the transcript). The transcript path is known from the start (--session-id), so
+# take its last tool calls, main and subagents: when each started, what it ran, whether it returned.
+# Prints the tail's tool section; its first line is "LAST <one-line description>" for the summary.
+tool_tail() {
+  perl -MJSON::PP -MTime::Local=timegm -e '
+    my ($cfg, $sid, $killat) = @ARGV; my (@uses, %done);
+    my @todo = (glob("$cfg/projects/*/$sid.jsonl"), glob("$cfg/projects/*/$sid"));
+    my @files;
+    while (@todo) { my $f = shift @todo; if (-d $f) { opendir my $dh, $f or next; push @todo, map { "$f/$_" } grep { !/^\.\.?$/ } readdir $dh } elsif ($f =~ /\.jsonl$/) { push @files, $f } }
+    for my $f (@files) {
+      (my $src = $f) =~ s{.*/}{}; $src =~ s/\.jsonl$//; $src = "main" if $src eq $sid;
+      open my $in, "<", $f or next;
+      while (<$in>) {
+        my $j = eval { decode_json($_) } or next; my $c = ref $j->{message} eq "HASH" ? $j->{message}{content} : undef;
+        next unless ref $c eq "ARRAY";
+        for my $b (@$c) {
+          next unless ref $b eq "HASH";
+          if (($b->{type} // "") eq "tool_use") {
+            my $i = ref $b->{input} eq "HASH" ? $b->{input} : {};
+            my ($what) = grep { defined && !ref && length } @$i{qw(command file_path pattern description prompt url)};
+            $what //= ""; $what =~ s/\s+/ /g; $what = substr($what, 0, 200);
+            push @uses, { ts => $j->{timestamp} // "", id => $b->{id} // "", name => $b->{name} // "?", what => $what, src => $src };
+          } elsif (($b->{type} // "") eq "tool_result") { $done{ $b->{tool_use_id} // "" } = 1 }
+        }
+      }
+    }
+    sub epoch { my ($y, $mo, $d, $h, $mi, $s) = (shift // "") =~ /^(\d+)-(\d+)-(\d+)T(\d+):(\d+):(\d+)/ or return; timegm($s, $mi, $h, $d, $mo - 1, $y) }
+    @uses = sort { $a->{ts} cmp $b->{ts} } @uses;
+    unless (@uses) { print "LAST no tool call in the transcript", (@files ? "" : " (no transcript found)"), "\n"; exit }
+    my ($last) = grep { !$done{ $_->{id} } } reverse @uses; $last //= $uses[-1];
+    my $st = sub { my $u = shift; my $t = epoch($u->{ts}); $done{ $u->{id} } ? "returned" : "no result, running " . (defined $t ? $killat - $t : "?") . "s at the kill" };
+    (my $short = $last->{what}) =~ s/^(.{100}).+/$1…/;
+    print "LAST $last->{name} \"$short\" (" . $st->($last) . ($last->{src} eq "main" ? "" : ", in $last->{src}") . ")\n";
+    my @show = @uses > 10 ? @uses[-10 .. -1] : @uses;
+    print "  $_->{ts} [$_->{src}] $_->{name}: $_->{what} — " . $st->($_) . "\n" for @show;' "$CFG" "${SID:-none}" "$1"
+}
+TAIL=""
+if [ "$STALLED" = 1 ]; then
+  TAIL=$LOGDIR/$TS-$ROLE.tail.txt
+  TT=$(tool_tail "$KILL_AT"); LAST=$(sed -n '1s/^LAST //p' <<< "$TT")
+  {
+    echo "stalled: $WHY; killed after $(( KILL_AT - START ))s; last transcript write or CPU ${KILL_SINCE}s before the kill"
+    echo "item: $ITEM"
+    echo "load (1m 5m 15m) at the kill: ${KILL_LOAD:-?}"
+    echo "machine at the kill: $KILL_MACHINE${QRES:+ res=$QRES}"
+    echo "wait heartbeat (LOOP_WAIT_BEAT): $KILL_BEAT"
+    echo "last tool call: $LAST"
+    echo "tool calls (oldest first, main transcript and subagents; time is when the call started):"
+    sed '1d' <<< "$TT"
+    echo "worker processes at the kill (pid, elapsed, CPU, command):"
+    echo "${KILL_TREE:-  (none)}"
+    echo "git status --porcelain after the kill:"
+    git -C "$ROOT" status --porcelain 2>/dev/null | sed 's/^/  /'
+  } > "$TAIL"
+fi
 
 # --- summary --------------------------------------------------------------------
 if [ "$STALLED" = 1 ]; then
-  STATUS="LOOP-STATUS: STALLED (no progress for ${STALL}s; killed after ${ELAPSED}s)"
+  STATUS="LOOP-STATUS: STALLED ($WHY; killed after ${ELAPSED}s; last: ${LAST:-?}; load=${KILL_LOAD%% *}; tail=${TAIL#"$ROOT"/})"
   IS_ERR=true; DENIALS=0; COST=0; TURNS=0; SUBAGENTS=none
 elif PARSED=$(perl -MJSON::PP -0777 -ne '   # perl core module: no jq needed
     my $j = eval { JSON::PP->new->utf8->decode($_) }; ref $j eq "HASH" or exit 1;
@@ -823,7 +952,7 @@ fi
 # dirty=yes|no: the worker left uncommitted changes (a half-done slice nobody recorded, or the
 # protocol's own stop record alongside its leftovers; the main loop tells them apart via check's open=).
 DIRTY=no; [ -n "$(git -C "$ROOT" status --porcelain 2>/dev/null)" ] && DIRTY=yes
-SUMMARY="$TS $ROLE $MODEL exit=$EXIT ${ELAPSED}s queued=${QUEUED}s turns=$TURNS cost=\$$COST is_error=$IS_ERR denials=$DENIALS subagents=[$SUBAGENTS] dirty=$DIRTY killed=[${KILLED# }]$LOCK_NOTE | $STATUS"
+SUMMARY="$TS $ROLE $MODEL exit=$EXIT ${ELAPSED}s queued=${QUEUED}s turns=$TURNS cost=\$$COST is_error=$IS_ERR denials=$DENIALS subagents=[$SUBAGENTS] dirty=$DIRTY item=$ITEM killed=[${KILLED# }]$LOCK_NOTE | $STATUS"
 echo "$SUMMARY" | tee "$SUM"
 [ "$STALLED" = 1 ] && exit 124
 exit 0

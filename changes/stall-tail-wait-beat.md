@@ -1,0 +1,6 @@
+---
+type: minor
+tested: 94–97（stall-cases.sh 新增，28 項全過）；82、98（next-cases.sh 100 項全過）；74–78、89（slot-cases.sh 80 項全過）；86（gates-cases.sh 45 項全過）；2、18、30、43、45、49、50（手動，check 多了 `waits=` 欄位，其餘輸出不變）；99（Sonnet 5.5 medium，每輪約 $0.25：髒檔在 T-01 範圍內 → NU-001 RESOLVED 續做、只 commit 文件、STOP 已移除、CONTINUE；多一個 T-04 範圍的檔 → OPEN 全停、STATUS 等你清單加一行、ASK_USER）
+untested: 實作輪真的在 RESOLVED 停滯案上續做（工作者層，下次在真 repo 遇到停滯時看）；session 層的 init 列出等待上限、run 開場的 `waits:` 提醒、resolve 讀 tail 檔
+---
+停滯被殺不再只剩一個 STALLED（web-games UI-2c：gate 等負載的 `sleep` 被當停滯殺掉，loop 停靠空等 10 小時）。(1) **線索**：`run-round.sh` 殺工作者前記下程序樹、負載、整機槽位、等待心跳，殺掉後從工作者 transcript（含子代理）取最後 10 個工具呼叫，連同 `git status --porcelain` 寫進 `.autoloop/logs/<輪>.tail.txt`；摘要的 STALLED 帶最後那個工具呼叫（有沒有結果、跑了多久）、1 分鐘負載與 tail 檔路徑；摘要多 `item=<PLAN ID>`（實作輪開始時的 `next=`）。(2) **等待心跳**：工作者環境多 `LOOP_WAIT_BEAT`，腳本等待時寫一行說明在等什麼；心跳算進展，但只撐到上次真正進展後 `LOOP_WAIT_MAX`（預設 7200 秒，`--wait-max`）秒，卡死的迴圈一直寫心跳也照樣被殺。`check` 新增 `waits=`：repo 設定裡名稱含 WAIT 的上限 ≥ `LOOP_STALL`（或 ≥ `LOOP_WAIT_MAX`）就列出並印 `warn:`；run 開場提醒一次，init 列成需同意（等待迴圈改寫心跳）。(3) **停滯案交決策輪**：實作輪停滯被殺、工作樹有半成品時，`next` 第一次改開 `decide --stalled <輪>`（prompt 最後加 `STALLED-CASE: <tail 檔>`），決策輪照 `decide.md`「停滯案」判斷：被殺時在跑 gate／建置／等待、髒檔都在該 PLAN 項目範圍內且和 tail 檔一致、沒有人交代過 → 寫停止項並 RESOLVED 續做，實作輪在半成品上從被殺的那一步接著做；任一條不成立 → 全停等使用者。同一項目連續兩次停滯才停靠（`main.json` 的 `stallItem`）。gate 級獨占（只在某個 gate 期間把共用槽位轉成獨占）先不做，等真的因負載逾時再說。

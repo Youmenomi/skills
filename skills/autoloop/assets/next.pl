@@ -15,6 +15,7 @@
 #   worker:  the last round's LOOP-STATUS text (after a round)
 #   summary: the round's one-line summary; {一句} is for the main session to fill in (after a round)
 #   notify:  new-pending <n> | streak <n> | denials <n>   (non-stop notifications, `;`-separated)
+#   agents:, waits:  check's agents=/waits= when not ok (--start only; run-start.md says what to tell the user)
 #   title:   the session title to set (session_id "self")
 #   parked:  the line to write into .autoloop/parked (action=park)
 #   state:   key=value… to pass to `run-round.sh state`, before anything else
@@ -52,7 +53,7 @@ my ($line) = $ck =~ /^(check:.*)$/m;
 die "next: no check line\n" unless defined $line;
 sub f { my $k = shift; return $1 if $line =~ /(?:^|\s)\Q$k\E=\[([^\]]*)\]/; return $1 if $line =~ /(?:^|\s)\Q$k\E=(\S+)/; return "" }
 my %c = map { $_ => f($_) } qw(version build marker round-running stop hold hold-session parked ignored models
-  agents open new-ids resolved next pending recent dirty ctx compacted reread);
+  agents waits open new-ids resolved next pending recent dirty ctx compacted reread);
 my %open = (new => 0, waiting => 0, halt => 0);
 $open{$1} = $2 while $c{open} =~ /(new|waiting|halt):(\d+)/g;
 my $opentotal = $open{new} + $open{waiting} + $open{halt};
@@ -77,7 +78,7 @@ if ($fresh && open my $fh, "<:encoding(UTF-8)", $newest) {
   my ($head, $status) = split / \| (?=LOOP-STATUS:)/, $t, 2; $status //= "";
   my @h = split ' ', $head // "";
   %s = (ts => $h[0] // "", role => $h[1] // "", status => $status);
-  $s{$1} //= $2 while ($head // "") =~ /(?:^|\s)(exit|queued|cost|denials|dirty)=(\S+)/g;
+  $s{$1} //= $2 while ($head // "") =~ /(?:^|\s)(exit|queued|cost|denials|dirty|item)=(\S+)/g;
   ($s{elapsed}) = ($head // "") =~ /exit=\S+ (\d+s)/;
   ($s{killed}) = ($head // "") =~ /subagents=\[[^\]]*killed:(\d+)/;
   ($s{word}) = $status =~ /LOOP-STATUS:\s*([A-Z_]+)/;
@@ -96,7 +97,7 @@ sub emit {
   # the summary line gets dropped when it is only mentioned in run.md: say it where the action is
   $out{then} = "先在對話裡寫出 summary: 那一整行（只把 {一句} 換成你的一句話，其他欄位照抄）；然後" . $out{then} if defined $out{summary};
   print "next: @parts\n";
-  for my $k (qw(worker summary agents)) { print "$k: $out{$k}\n" if defined $out{$k} }
+  for my $k (qw(worker summary agents waits)) { print "$k: $out{$k}\n" if defined $out{$k} }
   print "notify: ", join("; ", @notify), "\n" if @notify;
   print "title: $out{title}\n" if defined $out{title};
   print "parked: $out{parked}\n" if defined $out{parked};
@@ -166,16 +167,18 @@ if ($opt{holdtimeout}) {
 if ($opt{start}) {
   st("sessionId=$sid") if $sid ne "";
   st("lastSummary=$newestbase") if $newestbase ne "";
-  st("pending=$pending", "ctxNotified=", "errStreak=", "denStreak=", "decideRetry=");
-  delete @$m{qw(ctxNotified errStreak denStreak decideRetry)};
+  st("pending=$pending", "ctxNotified=", "errStreak=", "denStreak=", "decideRetry=", "stallItem=");
+  delete @$m{qw(ctxNotified errStreak denStreak decideRetry stallItem)};
   # main.json may carry the previous session's compaction count; this session counts from its own transcript
   my $cc = $c{compacted} =~ /^\d+$/ ? $c{compacted} : "";
   st("compacted=$cc", "notedCompacted=$cc");
   $m->{compacted} = $m->{notedCompacted} = $cc;
   $out{agents} = $c{agents} if $c{agents} ne "ok" && $c{agents} ne "none" && $c{agents} ne "";
+  $out{waits} = $c{waits} if $c{waits} ne "ok" && $c{waits} ne "?" && $c{waits} ne "";
 }
 
 # --- after a round: judge its summary --------------------------------------------------
+my $stallcase = "";   # log base of a stalled implement round a decision round should judge (see below)
 if ($fresh) {
   st("lastSummary=$newestbase");
   my $w = $s{word};
@@ -229,8 +232,20 @@ if ($fresh) {
   }
   st("decideRetry=") if $m->{decideRetry};
   if ($w eq "ASK_USER" || $open{halt} > 0) { park($open{halt} > 0 ? "有全停的項目" : "工作者要你決定") }
-  if ($open{waiting} > 0 && $dirty) { park("工作樹有半成品，等你決定") }
-  if (($w eq "ERROR" || $w eq "STALLED") && $dirty && $open{new} == 0) { park("工作者沒交代就結束，工作樹留著半成品") }
+  # An implement round killed as stalled leaves its half-done work without a stop record. The first
+  # time for an item, a decision round judges from the runner's tail file whether the next round can
+  # pick it up (killed in a gate, build or wait; the dirty paths inside the item); the second stall
+  # in a row on the same item waits for the user (web-games UI-2c sat parked 10 h on the first one).
+  if ($w eq "STALLED" && $s{role} eq "implement" && $dirty) {
+    my $item = $s{item} // "?";
+    (my $base = $newestbase) =~ s/\.summary$//;
+    if (($m->{stallItem} // "") eq $item) { park("$item 連續兩次停滯被殺，工作樹留著半成品") }
+    if (-f "$STATE/logs/$base.tail.txt") { st("stallItem=$item"); $stallcase = $base }
+  } elsif ($s{role} eq "implement" && $w ne "STALLED" && $m->{stallItem}) { st("stallItem=") }
+  # the decision round that judged it resumable: the half-done work now has a RESOLVED stop record
+  my $resume = $s{role} eq "decide" && $w eq "CONTINUE" && $m->{stallItem};
+  if ($open{waiting} > 0 && $dirty && !$stallcase && !$resume) { park("工作樹有半成品，等你決定") }
+  if (($w eq "ERROR" || $w eq "STALLED") && $dirty && $open{new} == 0 && !$stallcase) { park("工作者沒交代就結束，工作樹留著半成品") }
   if (($w eq "STOPPED" || $w eq "ERROR") && $planempty) {
     park("PLAN 沒有可做的項目") if $open{waiting} + $open{halt} > 0;
     st("errStreak=");
@@ -259,7 +274,7 @@ if (-e "$STATE/parked") {
 }
 if ($open{new} == 0 && $open{halt} > 0) { park("有全停的項目") }
 # nothing for an implement round to do: no TODO and no RESOLVED item to apply (applying one may add work)
-if ($open{new} == 0 && $c{next} eq "none" && !(($c{resolved} // 0) =~ /^\d+$/ && $c{resolved} > 0)) {
+if ($open{new} == 0 && $c{next} eq "none" && !$stallcase && !(($c{resolved} // 0) =~ /^\d+$/ && $c{resolved} > 0)) {
   park("PLAN 沒有可做的項目") if $open{waiting} > 0;
   stop("PLAN 做完了");
 }
@@ -268,6 +283,14 @@ my $n = $round + 1;
 st("sessionId=$sid") if $sid ne "" && !$opt{start};
 st("round=$n");
 my $person = $pending > 0 ? " · 👤$pending" : "";
+if ($stallcase) {
+  my $item = $s{item} // "?";
+  my $more = $open{new} > 0 ? "，並分流 " . join("、", @newids[0 .. ($#newids < 2 ? $#newids : 2)]) : "";
+  my $preview = "停滯案 $item$more";
+  title("▶ loop $REPO · 第${n}輪 決策 停滯案 $item 進行中$person");
+  then("背景執行 bash \$RR decide --stalled $stallcase，結束 turn，說一句「第 $n 輪（決策）進行中：$preview」。");
+  emit("start", "$item 停滯被殺、工作樹有半成品：交決策輪判斷能否續做", role => "decide", round => $n, preview => $preview);
+}
 if ($open{new} > 0) {
   my @ids = @newids[0 .. ($#newids < 2 ? $#newids : 2)];
   my $more = @newids > 3 ? "等 " . scalar(@newids) . " 項" : "";
