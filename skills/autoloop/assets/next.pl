@@ -10,7 +10,7 @@
 # Called twice on the same files it gives the same answer, so a repeated call is harmless.
 #
 # Output, one key per line (only `next:` and `then:` always appear):
-#   next:    action=<reread|stop|close|busy|wait-hold|clear-hold|parked|park|retry-later|interrupted|start>
+#   next:    action=<reread|stop|close|busy|queued|wait-hold|clear-hold|parked|park|retry-later|interrupted|start>
 #            [role=implement|decide round=<n> preview=<…>] reason=<…>
 #   worker:  the last round's LOOP-STATUS text (after a round)
 #   summary: the round's one-line summary; {一句} is for the main session to fill in (after a round)
@@ -52,7 +52,7 @@ utf8::decode($ck);
 my ($line) = $ck =~ /^(check:.*)$/m;
 die "next: no check line\n" unless defined $line;
 sub f { my $k = shift; return $1 if $line =~ /(?:^|\s)\Q$k\E=\[([^\]]*)\]/; return $1 if $line =~ /(?:^|\s)\Q$k\E=(\S+)/; return "" }
-my %c = map { $_ => f($_) } qw(version build marker round-running stop hold hold-session parked ignored models
+my %c = map { $_ => f($_) } qw(version build marker round-running round-phase machine res stop hold hold-session parked ignored models
   agents waits open new-ids resolved next pending recent dirty ctx compacted reread);
 my %open = (new => 0, waiting => 0, halt => 0);
 $open{$1} = $2 while $c{open} =~ /(new|waiting|halt):(\d+)/g;
@@ -60,6 +60,36 @@ my $opentotal = $open{new} + $open{waiting} + $open{halt};
 my @newids = split ' ', $c{"new-ids"};
 my $ctx = defined $opt{ctx} ? $opt{ctx} : $c{ctx} =~ /^\d+$/ ? $c{ctx} : undef;
 my $pending = $c{pending} =~ /^\d+$/ ? $c{pending} : 0;
+my $person = $pending > 0 ? " · 👤$pending" : "";
+# An implement round's slot as the titles show it: [獨占] / [共用] / [獨占:手機] / [獨占:整機,手機]; ""
+# when it takes none (a decision round, mode off). The mode and resources come from check: machine=/res=
+# before the round (the same PLAN parse the runner uses), round-phase= (the runner's own record) during it.
+sub slotlabel {
+  my ($mode, $res) = @_; $res //= ""; $res = "" if $res eq "none" || $res =~ /^invalid/;
+  return "" unless ($mode // "") =~ /^(exclusive|shared)$/;
+  return $mode eq "exclusive" ? "[獨占]" : "[共用]" if $res eq "";
+  return "[獨占:" . ($mode eq "exclusive" ? "整機," : "") . "$res]";
+}
+my ($nextmode) = $c{machine} =~ /mode:(\S+)/;
+my $nextres = $c{res} eq "none" || $c{res} =~ /^invalid/ ? "" : join ",", map { (split " ")[0] // () } split /\s*\|\s*/, $c{res};
+my $nextlabel = slotlabel($nextmode, $nextres);
+# round-phase=[queued <role> mode: res: for: <N>min ahead: held:<repo>/<mode>/<age> … waiting:] or [running <role> mode: res: item: <N>min queued:<sec>s]
+my ($phase, %ph) = ("");
+if ($c{"round-phase"} =~ /^(queued|running)\s+(\S+)/) {
+  ($phase, $ph{role}) = ($1, $2);
+  $ph{$1} = $2 while $c{"round-phase"} =~ /(?:^|\s)(mode|res|for|item|ahead|queued):(\S+)/g;
+  ($ph{min}) = $c{"round-phase"} =~ /\s(\d+)min(?:\s|$)/;
+  ($ph{held}) = $c{"round-phase"} =~ /held:(.*?)\s+waiting:/;
+}
+sub waitfor {   # what a queued round waits for, for the title and the one sentence: 等 web-games 獨占 12m，前面 1 輪
+  my @h = map { my ($r, $md, $a) = split m{/}; [$r, $md eq "exclusive" ? "獨占" : "共用", ($a // "") =~ s/min$/m/r] }
+    grep { length && $_ ne "none" } split " ", $ph{held} // "";
+  my $f = $ph{for} // "machine"; my $t;
+  if ($f eq "machine") { $t = @h ? "等 " . join("、", map { "$_->[0] $_->[1] $_->[2]" } @h) : "等整機槽位" }
+  else { $t = "等$f" . (@h ? "（" . join("、", map { "$_->[0] 在用 $_->[2]" } @h) . "）" : "") }
+  $t .= "，前面 $ph{ahead} 輪" if ($ph{ahead} // 0) =~ /^\d+$/ && $ph{ahead} > 0;
+  $t
+}
 
 my $m = {};
 if (open my $fh, "<", "$STATE/main.json") { local $/; my $t = <$fh>; $m = eval { JSON::PP->new->utf8->decode($t) } // {}; $m = {} unless ref $m eq "HASH" }
@@ -78,7 +108,7 @@ if ($fresh && open my $fh, "<:encoding(UTF-8)", $newest) {
   my ($head, $status) = split / \| (?=LOOP-STATUS:)/, $t, 2; $status //= "";
   my @h = split ' ', $head // "";
   %s = (ts => $h[0] // "", role => $h[1] // "", status => $status);
-  $s{$1} //= $2 while ($head // "") =~ /(?:^|\s)(exit|queued|cost|denials|dirty|item)=(\S+)/g;
+  $s{$1} //= $2 while ($head // "") =~ /(?:^|\s)(exit|queued|slot|res|cost|denials|dirty|item)=(\S+)/g;
   ($s{elapsed}) = ($head // "") =~ /exit=\S+ (\d+s)/;
   ($s{killed}) = ($head // "") =~ /subagents=\[[^\]]*killed:(\d+)/;
   ($s{word}) = $status =~ /LOOP-STATUS:\s*([A-Z_]+)/;
@@ -109,9 +139,9 @@ sub then { $out{then} = shift }
 my $ctxover = defined $ctx && $ctx >= $THRESH;
 sub ctxnote { defined $ctx ? "上下文 $ctx%" : "" }
 
-sub stop {   # notify-and-stop, no parked marker (the cases a single decision does not fix)
-  my ($why) = @_;
-  title("⚠ loop $REPO · $why");
+sub stop {   # notify-and-stop, no parked marker (the cases a single decision does not fix); $mark ✓ for a normal finish
+  my ($why, $mark) = @_;
+  title(($mark // "⚠") . " loop $REPO · $why");
   then("通知並停：set_unread true、發一則推播（使用者剛說過話也照發，在看的話工具自己會回 not sent）、在對話裡說明原因（$why）與使用者該做什麼，結束 turn；不放停靠標記。使用者說「繼續」時再跑 next。");
   emit("stop", $why);
 }
@@ -150,6 +180,22 @@ if ($c{marker} ne "$c{version}/$c{build}") {
 }
 if ($c{ignored} eq "no" || $c{models} =~ /unset/) { stop("設定不完整（ignored=$c{ignored} models=[$c{models}]），請先跑 /autoloop init") }
 if ($c{"round-running"} ne "no" || (defined $opt{exit} && $opt{exit} == 75)) {
+  # An implement round still in the machine queue: the sidebar says what it waits for, and a background
+  # wait-queue wakes the main session when the worker starts, so the title can turn to 進行中.
+  if ($phase eq "queued") {
+    my $lab = slotlabel($ph{mode}, $ph{res}); my $w = waitfor();
+    my $tag = $lab ne "" ? " $lab" : "";
+    title("🚦 loop $REPO · 第${round}輪 實作" . ($c{next} ne "none" ? " $c{next}" : "") . "$tag 排隊：$w$person");
+    then("輪次還在排隊：背景執行 bash \$RR wait-queue（背景已經有一個 wait-queue 在跑就不要再開），結束 turn，說一句「第 $round 輪（實作$tag）排隊中：$w」。wait-queue 結束碼 0 → 再跑 next；結束碼 3 → 什麼都不做（輪次結束時會叫醒你）。");
+    emit("queued", "輪次在排隊（已 " . ($ph{min} // "?") . " 分）");
+  }
+  if ($phase eq "running" && $ph{role} eq "implement") {
+    my $lab = slotlabel($ph{mode}, $ph{res});
+    my ($qs) = ($ph{queued} // "") =~ /^(\d+)s$/; my $qm = int((($qs // 0) + 59) / 60);
+    title("▶ loop $REPO · 第${round}輪 實作" . (($ph{item} // "none") !~ /^(none|-)$/ ? " $ph{item}" : "") . ($lab ne "" ? " $lab" : "") . " 進行中$person");
+    then("輪次進行中（已 " . ($ph{min} // "?") . " 分）：照 title: 改標題，不做別的，結束 turn；它結束時你會被叫醒。是 wait-queue 叫醒你的，說一句「第 $round 輪開始執行（排了 $qm 分）」。");
+    emit("busy", "輪次進行中");
+  }
   then("已經有輪次在跑（round-running=$c{'round-running'}）：不做任何事，結束 turn；它結束時你會被叫醒。");
   emit("busy", "輪次進行中");
 }
@@ -200,8 +246,9 @@ if ($fresh) {
   my $cn = $m->{compacted} // ""; my $noted = $m->{notedCompacted} // 0;
   if ($cn =~ /^\d+$/ && $cn > ($noted =~ /^\d+$/ ? $noted : 0)) { push @notes, "上下文被壓縮過（第 $cn 次），已重讀協定"; st("notedCompacted=$cn") }
   my $note = @notes ? "（" . join("、", @notes) . "）" : "";
-  $out{summary} = sprintf "#%d %s %s%s US＄%s %s — {一句}%s | OPEN=%d 待你=%d %s ctx=%s",
-    $round, $s{role}, $s{elapsed} // "?", $q, $cost, $w, $note, $opentotal, $pending, $r5, defined $ctx ? "$ctx%" : "?";
+  my $lab = slotlabel($s{slot}, $s{res});
+  $out{summary} = sprintf "#%d %s%s %s%s US＄%s %s — {一句}%s | OPEN=%d 待你=%d %s ctx=%s",
+    $round, $s{role}, $lab ne "" ? " $lab" : "", $s{elapsed} // "?", $q, $cost, $w, $note, $opentotal, $pending, $r5, defined $ctx ? "$ctx%" : "?";
 
   # non-stop notifications and counters
   my $prevpending = $m->{pending} // 0; $prevpending = 0 unless $prevpending =~ /^\d+$/;
@@ -249,7 +296,7 @@ if ($fresh) {
   if (($w eq "STOPPED" || $w eq "ERROR") && $planempty) {
     park("PLAN 沒有可做的項目") if $open{waiting} + $open{halt} > 0;
     st("errStreak=");
-    stop("PLAN 做完了");
+    stop("PLAN 做完了（$round 輪）", "✓");
   }
   if ($err) {
     my $n = ($m->{errStreak} // 0) + 1;
@@ -276,13 +323,12 @@ if ($open{new} == 0 && $open{halt} > 0) { park("有全停的項目") }
 # nothing for an implement round to do: no TODO and no RESOLVED item to apply (applying one may add work)
 if ($open{new} == 0 && $c{next} eq "none" && !$stallcase && !(($c{resolved} // 0) =~ /^\d+$/ && $c{resolved} > 0)) {
   park("PLAN 沒有可做的項目") if $open{waiting} > 0;
-  stop("PLAN 做完了");
+  stop("PLAN 做完了（$round 輪）", "✓");
 }
 
 my $n = $round + 1;
 st("sessionId=$sid") if $sid ne "" && !$opt{start};
 st("round=$n");
-my $person = $pending > 0 ? " · 👤$pending" : "";
 if ($stallcase) {
   my $item = $s{item} // "?";
   my $more = $open{new} > 0 ? "，並分流 " . join("、", @newids[0 .. ($#newids < 2 ? $#newids : 2)]) : "";
@@ -303,6 +349,12 @@ if ($open{new} > 0) {
 my $preview = $c{next} eq "none" ? "PLAN 沒有可做的 TODO" : $c{next};
 $preview = "先套用 $c{resolved} 項 RESOLVED，$preview" if ($c{resolved} // 0) =~ /^\d+$/ && $c{resolved} > 0;
 my $tid = $c{next} eq "none" ? "" : " $c{next}";
-title("▶ loop $REPO · 第${n}輪 實作$tid 進行中$person");
-then("背景執行 bash \$RR implement，結束 turn，說一句「第 $n 輪（實作）進行中：$preview」。");
+my $tag = $nextlabel ne "" ? " $nextlabel" : "";
+title("▶ loop $REPO · 第${n}輪 實作$tid$tag 進行中$person");
+# A round that takes the machine slot may queue: the title waits until it is known whether it does.
+if ($tag ne "") {
+  then("背景執行 bash \$RR implement，接著前景跑 bash \$RR wait-queue --max 20，等它結束才改標題：結束碼 0 → 照 title: 改標題，結束 turn，說一句「第 $n 輪（實作$tag）進行中：$preview」；結束碼 1（還在排隊）→ 跑 next，照它的 queued 做（標題換成排隊中）；結束碼 3 → 結束 turn（輪次已結束或沒開成，會叫醒你）。");
+} else {
+  then("背景執行 bash \$RR implement，結束 turn，說一句「第 $n 輪（實作）進行中：$preview」。");
+}
 emit("start", $open{waiting} > 0 ? "有 $open{waiting} 項等使用者但不擋" : "照 PLAN", role => "implement", round => $n, preview => $preview);

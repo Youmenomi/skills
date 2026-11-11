@@ -10,12 +10,13 @@
 #   run-round.sh next [--start] [--exit N] [--hold-timeout] [--ctx PCT]   the main session's next step (next.pl)
 #   run-round.sh wait-hold [--idle SEC] [--max SEC] [--poll SEC]     block until .autoloop/hold is gone
 #   run-round.sh wait-parked [--max SEC] [--poll SEC]                block until .autoloop/parked is gone
+#   run-round.sh wait-queue [--max SEC] [--poll SEC]                 block until this repo's round is past the queue
 #   run-round.sh gates [run <tier> [--covered-by T,…] [--note X] -- <cmd…>]   the worker's gate ledger
 #
 # The repo's allow rule is `Bash(bash <assets>/run-round.sh *)`: Claude Code matches Bash rules as a
 # prefix of the whole command string, so it must start with `bash ` exactly like every call does.
-# `state`, `wait-hold` and `wait-parked` exist so every per-round command of the main session (and
-# the two long background waits) goes through the same rule instead of the auto-mode classifier.
+# `state`, `wait-hold`, `wait-parked` and `wait-queue` exist so every per-round command of the main session (and
+# its long background waits) goes through the same rule instead of the auto-mode classifier.
 #
 # Exit codes: 0 round process finished (read the summary for its outcome)
 #             75 another round is already running in this repo
@@ -40,7 +41,7 @@
 #   - a .loop.lock left behind by a dead worker is removed
 #   - the worker's JSON goes to .autoloop/logs/<ts>-<role>.json, a one-line summary next to it
 #
-# Everything autoloop itself keeps in the repo lives in .autoloop/ (gitignored): round.pid, hold,
+# Everything autoloop itself keeps in the repo lives in .autoloop/ (gitignored): round.pid, phase, hold,
 # parked, main.json (the main session's), gates.log (the workers'), logs/. STOP and .loop.lock stay at the root: the repo's own
 # harness (start script, instruction file, gate heartbeat) uses them. The harness only tests whether
 # STOP exists; autoloop writers put one line in it (`by=resolve|run|decide session=<id> at=<ISO> ...`)
@@ -70,15 +71,17 @@ case "$ROLE" in
   state) STATE_ARGS=("$@"); set -- ;;  # write .autoloop/main.json only; key=value pairs, not options
   next) NEXT_ARGS=("$@"); set -- ;;    # read-only: check + newest summary + main.json → the main session's next step
   wait-hold|wait-parked) ;;  # block until the marker is gone (exit 0) or the wait times out (exit 1); read-only
+  wait-queue) ;;  # block until this repo's implement round is past the machine queue (exit 0); read-only
   gates) GATES_ARGS=("$@"); set -- ;;  # the worker's gate ledger (.autoloop/gates.log); not options
   review-package) RP_ARGS=("$@"); set -- ;;  # the reviewer's diff file (.autoloop/review/); not options
-  *) echo "usage: run-round.sh <implement|decide|sweep|check> [--model ID] [--effort L] [--stall SEC] [--wait-max SEC] [--budget USD] [--prompt FILE] [--stalled <round>] | run-round.sh state <key>=<value>... | run-round.sh next [--start] [--exit N] [--hold-timeout] [--ctx PCT] | run-round.sh wait-hold|wait-parked [--idle SEC] [--max SEC] [--poll SEC] | run-round.sh gates [run <tier> [--covered-by T,...] [--note X] -- <command...>] | run-round.sh review-package [--since <tree>]" >&2; exit 2 ;;
+  *) echo "usage: run-round.sh <implement|decide|sweep|check> [--model ID] [--effort L] [--stall SEC] [--wait-max SEC] [--budget USD] [--prompt FILE] [--stalled <round>] | run-round.sh state <key>=<value>... | run-round.sh next [--start] [--exit N] [--hold-timeout] [--ctx PCT] | run-round.sh wait-hold|wait-parked [--idle SEC] [--max SEC] [--poll SEC] | run-round.sh wait-queue [--max SEC] [--poll SEC] | run-round.sh gates [run <tier> [--covered-by T,...] [--note X] -- <command...>] | run-round.sh review-package [--since <tree>]" >&2; exit 2 ;;
 esac
 # wait-hold / wait-parked knobs. The protocol fixes them (run.md): a hold counts as abandoned when
 # max(marker mtime, start of the wait) is HOLD_IDLE seconds ago, and the wait gives up after
 # HOLD_MAX seconds in all; a parked wait gives up after PARKED_MAX seconds. The options only exist so
 # the sandbox cases can run them in seconds.
 HOLD_IDLE=600; HOLD_MAX=3600; PARKED_MAX=86400; POLL=
+QWAIT_MAX=0   # wait-queue: give up after this many seconds still queued (0 = wait as long as the round queues)
 # No wall-clock timeout: a round that keeps working may take hours (cloudtick: 3–4 h with five full
 # gate runs), and killing it throws that work away. A worker is killed only when it STALLS: for
 # LOOP_STALL seconds neither its transcript (main or subagents) was written nor its descendants
@@ -116,7 +119,7 @@ while [ $# -gt 0 ]; do
     --mode) QMODE_OPT=$2; shift 2 ;;
     --res) QRES_OPT=$2; shift 2 ;;
     --idle) HOLD_IDLE=$2; shift 2 ;;
-    --max) HOLD_MAX=$2; PARKED_MAX=$2; shift 2 ;;
+    --max) HOLD_MAX=$2; PARKED_MAX=$2; QWAIT_MAX=$2; shift 2 ;;
     --poll) POLL=$2; shift 2 ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
@@ -131,6 +134,15 @@ esac
 
 STATE=$ROOT/.autoloop
 RUNLOCK=$STATE/round.pid
+# Phase of this repo's round, for whoever has to tell a queued round from a running one (check's
+# round-phase=, wait-queue, next's titles): one line `queued pid=<runner> role= since= mode= res= for=`
+# while an implement round waits in a line (for=machine or the resource), `running pid= role= since=
+# mode= res= item=` once the worker is up. It counts only while its pid is the live round.pid, so a
+# file left by a killed runner is never believed; the runner removes it with round.pid.
+PHASE=$STATE/phase
+set_phase() {  # set_phase queued|running <since epoch> <key=value>…: the whole line, written to a temp file and renamed
+  printf '%s pid=%s role=%s since=%s %s\n' "$1" "$$" "$ROLE" "$2" "${*:3}" > "$PHASE.tmp" && mv -f "$PHASE.tmp" "$PHASE"
+}
 LEDGER=$STATE/cpu.$$   # this round's CPU ledger for the stall check (see progress())
 BEAT=$STATE/wait-beat.$$   # this round's wait heartbeat (LOOP_WAIT_BEAT; see WAIT_MAX)
 case "$ROLE" in implement|decide)
@@ -239,6 +251,37 @@ oldest_ticket() {  # oldest_ticket <queue dir>: pid of the oldest live ticket in
     print $t[0][1] if @t' "$1/waiting"
 }
 drop_dead_records() { local f; for f in "$MDIR"/holders/* "$MDIR"/waiting/* "$MDIR"/res/*/holders/* "$MDIR"/res/*/waiting/*; do [ -f "$f" ] && ! live_runner "${f##*/}" && rm -f "$f"; done; }
+tickets_ahead() {  # tickets_ahead <queue dir> <pid>: live tickets in that line older than <pid>'s (read-only)
+  local q=$1 me=$2 mine s f n=0
+  mine=$(sed -n 's/^since=//p' "$q/waiting/$me" 2>/dev/null); [ -n "$mine" ] || { echo 0; return; }
+  for f in "$q"/waiting/*; do
+    [ -f "$f" ] && [ "${f##*/}" != "$me" ] && live_runner "${f##*/}" || continue
+    s=$(sed -n 's/^since=//p' "$f"); awk -v a="$s" -v b="$mine" 'BEGIN { exit !(a + 0 < b + 0) }' && n=$(( n + 1 ))
+  done
+  echo $n
+}
+round_phase() {  # none | starting | the phase line, for this repo's round (see PHASE)
+  local pid ph; pid=$(cat "$RUNLOCK" 2>/dev/null)
+  [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null || { echo none; return; }
+  ph=$(head -1 "$PHASE" 2>/dev/null)
+  case "$ph" in "queued pid=$pid "*|"running pid=$pid "*) echo "$ph" ;; *) echo starting ;; esac
+}
+# phase_view: check's round-phase= — none | starting (round.pid is up, the phase not yet written) |
+# queued <role> mode:<m> res:<r> for:<machine|resource> <N>min ahead:<n> held:<repo>/<mode>/<age> … waiting:<n> |
+# running <role> mode:<m|none> res:<r> item:<ID> <N>min queued:<sec>s. ahead is the live tickets older than
+# this round's in the line it waits in; waiting counts every ticket in it, this round's own included.
+phase_view() {
+  local ph w q; ph=$(round_phase); w=${ph%% *}
+  case "$w" in queued|running) ;; *) echo "$w"; return ;; esac
+  pf() { sed -nE "s/.*(^| )$1=([^ ]*).*/\\2/p" <<< "$ph"; }
+  local age=$(( ( $(date +%s) - $(pf since) ) / 60 ))
+  if [ "$w" = queued ]; then
+    q=$MDIR; [ "$(pf for)" = machine ] || q=$MDIR/res/$(pf for)
+    echo "queued $(pf role) mode:$(pf mode) res:$(pf res) for:$(pf for) ${age}min ahead:$(tickets_ahead "$q" "$(pf pid)") $(queue_state "$q")"
+  else
+    echo "running $(pf role) mode:$(pf mode) res:$(pf res) item:$(pf item) ${age}min queued:$(pf queued)"
+  fi
+}
 # .autoloop/ must be gitignored, or it would make the tree look dirty to every check.
 IGN=yes; git -C "$ROOT" check-ignore -q .autoloop/ 2>/dev/null || IGN=no
 case "$ROLE" in check|wait-*) ;; *)
@@ -269,6 +312,24 @@ if [ "$ROLE" = wait-parked ]; then
   while [ -f "$PARKED" ] && [ $(( $(date +%s) - T0 )) -lt "$PARKED_MAX" ]; do sleep "$P"; done
   if [ -f "$PARKED" ]; then echo "wait-parked: timeout — parked still present after ${PARKED_MAX}s"; exit 1; fi
   echo "wait-parked: parked gone after $(( $(date +%s) - T0 ))s"; exit 0
+fi
+# wait-queue: the main session's wait for its implement round to get past the machine queue, so the
+# sidebar can say 排隊中 while the round waits and 進行中 once the worker runs (run.md "每一輪").
+# Exit 0 once the worker has started; 1 when it is still queued after --max seconds (0 = no limit);
+# 3 when no round of this repo is running (it ended or never started: its own exit wakes the main
+# session). The first 10 s count a missing round as starting: the main session calls this right after
+# putting the round in the background, before the runner may have written round.pid.
+if [ "$ROLE" = wait-queue ]; then
+  T0=$(date +%s); P=${POLL:-2}
+  while :; do
+    PH=$(round_phase); E=$(( $(date +%s) - T0 ))
+    case "${PH%% *}" in
+      running) echo "wait-queue: started after ${E}s — $(phase_view)"; exit 0 ;;
+      none) [ "$E" -lt 10 ] || { echo "wait-queue: no round running"; exit 3; } ;;
+    esac
+    if [ "$QWAIT_MAX" -gt 0 ] && [ "$E" -ge "$QWAIT_MAX" ]; then echo "wait-queue: still $(phase_view)"; exit 1; fi
+    sleep "$P"
+  done
 fi
 # state: the main session's own record (.autoloop/main.json). Each key=value is merged in: digits
 # become numbers, true/false booleans, `key=` deletes the key, anything else is a string; updatedAt is
@@ -447,7 +508,7 @@ if [ -f "$RUNLOCK" ]; then
   fi
   # The previous round's runner is dead, so no round is running: its .loop.lock is stale
   # whatever its mtime says (the 30-minute heartbeat rule is for rounds we don't own).
-  echo "stale $RUNLOCK (pid $OLD dead) removed" >&2; rm -f "$RUNLOCK" "$ROOT/.loop.lock"
+  echo "stale $RUNLOCK (pid $OLD dead) removed" >&2; rm -f "$RUNLOCK" "$PHASE" "$ROOT/.loop.lock"
 fi
 echo $$ > "$RUNLOCK"
 fi
@@ -633,7 +694,7 @@ if [ "$ROLE" = check ]; then  # init's diagnosis: same rules as a real round, no
     print @w ? join(" ", @w) : "ok"' "$ROOT/.claude/settings.local.json" "$ROOT/.claude/settings.json" 2>/dev/null || echo "?")
   sweep dry
   MK=missing; [ -f "$MARKER" ] && MK="${MV:-none}/$MB"
-  echo "check: version=$VERSION build=$BUILD marker=$MK root=$ROOT perl=$P claude=$C bgtasks=$BGTASKS round-running=$B loop-lock=$L stop=$S hold=$H hold-session=$HS parked=$K ignored=$IGN models=[$M] agents=[$AG] waits=[$WT] open=[$O] new-ids=[$NI] resolved=$RS next=$NX pending=$PN recent=[$RC] dirty=$D ctx=$CX compacted=$CC reread=$RD machine=[mode:$QM $MS] res=[$QRV] would-kill=[${KILLED# }]"
+  echo "check: version=$VERSION build=$BUILD marker=$MK root=$ROOT perl=$P claude=$C bgtasks=$BGTASKS round-running=$B round-phase=[$(phase_view)] loop-lock=$L stop=$S hold=$H hold-session=$HS parked=$K ignored=$IGN models=[$M] agents=[$AG] waits=[$WT] open=[$O] new-ids=[$NI] resolved=$RS next=$NX pending=$PN recent=[$RC] dirty=$D ctx=$CX compacted=$CC reread=$RD machine=[mode:$QM $MS] res=[$QRV] would-kill=[${KILLED# }]"
   [ "$WT" = ok ] || [ "$WT" = '?' ] || echo "warn: wait limit at or above the stall window: $WT — a repo script waiting that long without writing \$LOOP_WAIT_BEAT is killed as stalled (LOOP_STALL); past LOOP_WAIT_MAX it is killed even with the heartbeat. Make the script write the heartbeat while it waits, or lower its limit."
   [ "$RD" = yes ] && echo "reread: this session was compacted (compacted=$CC, main.json records $RC0). Before anything else: Read $LOOP_HOME/run.md in full and follow its section 上下文被壓縮之後 (reload the desktop-app tools, restore heldDecision/errStreak/ctxNotified from .autoloop/main.json, then record compacted=$CC with the state subcommand)."
   exit 0
@@ -643,7 +704,7 @@ if [ "$ROLE" = sweep ]; then
   sweep; NOTE=""
   drop_dead_records
   if [ -f "$ROOT/.loop.lock" ]; then NOTE=" lock=removed($(head -c 120 "$ROOT/.loop.lock" | tr '\n' ' '))"; rm -f "$ROOT/.loop.lock"; fi
-  rm -f "$RUNLOCK"
+  rm -f "$RUNLOCK" "$PHASE"
   echo "sweep: killed=[${KILLED# }]$NOTE"; exit 0
 fi
 
@@ -651,10 +712,10 @@ fi
 QMODE=none; QRES=""; QUEUED=0; HOLDERS=()
 if [ "$ROLE" = implement ]; then
   QMODE=$(queue_mode)
-  case "$QMODE" in exclusive|shared|off) ;; *) echo "bad queue mode '$QMODE' (--mode, PLAN tag or LOOP_QUEUE_MODE): exclusive, shared or off" >&2; rm -f "$RUNLOCK"; exit 2 ;; esac
+  case "$QMODE" in exclusive|shared|off) ;; *) echo "bad queue mode '$QMODE' (--mode, PLAN tag or LOOP_QUEUE_MODE): exclusive, shared or off" >&2; rm -f "$RUNLOCK" "$PHASE"; exit 2 ;; esac
   [ "$QMODE" = off ] || QRES=$(queue_res)
   BADR=$(bad_res "$QRES")
-  [ -z "$BADR" ] || { echo "bad resource name '$BADR' ([獨占:<名稱>] tag, - 獨占： field, --res or LOOP_QUEUE_RES): letters, digits, _ . - (not first), at most 8 names" >&2; rm -f "$RUNLOCK"; exit 2; }
+  [ -z "$BADR" ] || { echo "bad resource name '$BADR' ([獨占:<名稱>] tag, - 獨占： field, --res or LOOP_QUEUE_RES): letters, digits, _ . - (not first), at most 8 names" >&2; rm -f "$RUNLOCK" "$PHASE"; exit 2; }
 fi
 if [ "$ROLE" = implement ] && [ "$QMODE" != off ]; then
   IFS=, read -ra RL <<< "$QRES"
@@ -662,12 +723,12 @@ if [ "$ROLE" = implement ] && [ "$QMODE" != off ]; then
   QDIRS=("$MDIR"); for r in ${RL[@]+"${RL[@]}"}; do QDIRS+=("$MDIR/res/$r"); done
   for q in "${QDIRS[@]}"; do
     if ! mkdir -p "$q/holders" "$q/waiting" 2>/dev/null || ! touch "$q/slot" 2>/dev/null; then
-      echo "machine slot dir not usable: $q (set LOOP_MACHINE_DIR, or LOOP_QUEUE_MODE=off)" >&2; rm -f "$RUNLOCK"; exit 2
+      echo "machine slot dir not usable: $q (set LOOP_MACHINE_DIR, or LOOP_QUEUE_MODE=off)" >&2; rm -f "$RUNLOCK" "$PHASE"; exit 2
     fi
   done
   T0=$(date +%s); TICKET=""; WAITFOR="the machine slot"
   on_wait_signal() {   # TaskStop / kill while waiting: nothing was started, leave nothing behind
-    trap - TERM INT HUP; kill "${SP:-}" 2>/dev/null; wait "${SP:-}" 2>/dev/null; rm -f "$RUNLOCK" ${TICKET:+"$TICKET"} ${HOLDERS[@]+"${HOLDERS[@]}"}
+    trap - TERM INT HUP; kill "${SP:-}" 2>/dev/null; wait "${SP:-}" 2>/dev/null; rm -f "$RUNLOCK" "$PHASE" ${TICKET:+"$TICKET"} ${HOLDERS[@]+"${HOLDERS[@]}"}
     echo "$TS $ROLE $MODEL exit=130 0s queued=$(( $(date +%s) - T0 ))s interrupted | LOOP-STATUS: INTERRUPTED — run-round was stopped while waiting for $WAITFOR; no worker started" | tee "$SUM"
     exit 130
   }
@@ -691,6 +752,8 @@ if [ "$ROLE" = implement ] && [ "$QMODE" != off ]; then
     while ! { [ "$(oldest_ticket "$q")" = "$$" ] && try_lock "$fd" "$m"; }; do
       if [ -z "$said" ]; then
         if [ "$q" = "$MDIR" ]; then echo "QUEUED: waiting for the machine slot (mode=$m; $(queue_state "$q"))"; else echo "QUEUED: waiting for $WAITFOR ($(queue_state "$q"))"; fi
+        local f=machine; [ "$q" = "$MDIR" ] || f=${q#"$MDIR/res/"}
+        set_phase queued "$T0" mode=$QMODE res=${QRES:-none} for=$f
         said=1
       fi
       # STOP appeared (the user, or a new main session taking over): the worker would only report
@@ -718,18 +781,18 @@ if [ "$ROLE" = implement ] && [ "$QMODE" != off ]; then
   QUEUED=$(( $(date +%s) - T0 ))
   if [ "$ABORT" = hold ]; then
     echo "HOLD: $(head -c 200 "$HOLD" | tr '\n' ' ') — not starting a round (waited ${QUEUED}s for $WAITFOR)" >&2
-    rm -f "$RUNLOCK" ${HOLDERS[@]+"${HOLDERS[@]}"}; exit 76
+    rm -f "$RUNLOCK" "$PHASE" ${HOLDERS[@]+"${HOLDERS[@]}"}; exit 76
   elif [ "$ABORT" = stop ]; then
     BY=$(sed -nE 's/.*(^|[[:space:]])by=([A-Za-z]+).*/\2/p' "$ROOT/STOP" 2>/dev/null | head -1); [ -n "$BY" ] || BY=user
     D=no; [ -n "$(git -C "$ROOT" status --porcelain 2>/dev/null)" ] && D=yes
     echo "$TS $ROLE $MODEL exit=0 0s queued=${QUEUED}s turns=0 cost=\$0 is_error=false denials=0 subagents=[none] dirty=$D killed=[] | LOOP-STATUS: STOPPED — STOP (by=$BY) appeared while waiting for $WAITFOR; worker not started" | tee "$SUM"
-    rm -f "$RUNLOCK" ${HOLDERS[@]+"${HOLDERS[@]}"}; exit 0
+    rm -f "$RUNLOCK" "$PHASE" ${HOLDERS[@]+"${HOLDERS[@]}"}; exit 0
   fi
   drop_dead_records   # records of runners that died without cleaning up (kill -9)
   # The slot may have been won between the last hold check and now: honour a hold placed meanwhile.
   if [ -f "$HOLD" ]; then
     echo "HOLD: $(head -c 200 "$HOLD" | tr '\n' ' ') — not starting a round (waited ${QUEUED}s for the machine slot${QRES:+ and $QRES})" >&2
-    rm -f "$RUNLOCK" ${HOLDERS[@]+"${HOLDERS[@]}"}; exit 76
+    rm -f "$RUNLOCK" "$PHASE" ${HOLDERS[@]+"${HOLDERS[@]}"}; exit 76
   fi
 fi
 
@@ -758,6 +821,7 @@ LOOP_WAIT_BEAT=$BEAT LOOP_MACHINE_SLOT=$QMODE LOOP_MACHINE_RES=$QRES LOOP_RUNNER
   --model "$MODEL" --effort "$EFFORT" --max-budget-usd "$BUDGET" \
   --output-format json > "$OUT" 2> "$ERR" < /dev/null 9>&- 10>&- 11>&- 12>&- 13>&- 14>&- 15>&- 16>&- 17>&- &
 PID=$!
+set_phase running "$START" mode=$QMODE res=${QRES:-none} item=$ITEM queued=${QUEUED}s
 echo "round started: role=$ROLE model=$MODEL effort=$EFFORT pid=$PID item=$ITEM stall=${STALL}s wait-max=${WAIT_MAX}s budget=\$$BUDGET bgtasks=$BGTASKS bash-max=$(( BASH_MAX_TIMEOUT_MS / 1000 ))s slot=$QMODE queued=${QUEUED}s res=${QRES:-none} session=${SID:-unknown} log=$OUT"
 # If this script is stopped (TaskStop, Ctrl-C, kill), take the worker group down with it.
 # The stopper (TaskStop) may SIGKILL this script moments after the TERM, so do the
@@ -765,7 +829,7 @@ echo "round started: role=$ROLE model=$MODEL effort=$EFFORT pid=$PID item=$ITEM 
 on_signal() {
   trap - TERM INT HUP
   kill -TERM -- "-$PID" 2>/dev/null
-  rm -f "$ROOT/.loop.lock" "$RUNLOCK" "$LEDGER" "$LEDGER.tmp" "$BEAT" ${HOLDERS[@]+"${HOLDERS[@]}"}
+  rm -f "$ROOT/.loop.lock" "$RUNLOCK" "$PHASE" "$LEDGER" "$LEDGER.tmp" "$BEAT" ${HOLDERS[@]+"${HOLDERS[@]}"}
   echo "$TS $ROLE $MODEL exit=130 $(( $(date +%s) - START ))s queued=${QUEUED}s interrupted | LOOP-STATUS: INTERRUPTED — run-round was stopped by a signal; worker group $PID killed" | tee "$SUM"
   kill -KILL -- "-$PID" 2>/dev/null
   sweep
@@ -863,7 +927,7 @@ ELAPSED=$(( $(date +%s) - START ))
 sweep
 LOCK_NOTE=""
 if [ -f "$ROOT/.loop.lock" ]; then LOCK_NOTE=" lock=removed($(head -c 120 "$ROOT/.loop.lock" | tr '\n' ' '))"; rm -f "$ROOT/.loop.lock"; fi
-rm -f "$RUNLOCK" "$LEDGER" "$LEDGER.tmp" "$BEAT" ${HOLDERS[@]+"${HOLDERS[@]}"}
+rm -f "$RUNLOCK" "$PHASE" "$LEDGER" "$LEDGER.tmp" "$BEAT" ${HOLDERS[@]+"${HOLDERS[@]}"}
 
 # --- tail file: where a stalled worker was ---------------------------------------
 # The killed worker printed no JSON, so the summary alone said only STALLED (web-games UI-2c: the
@@ -952,7 +1016,7 @@ fi
 # dirty=yes|no: the worker left uncommitted changes (a half-done slice nobody recorded, or the
 # protocol's own stop record alongside its leftovers; the main loop tells them apart via check's open=).
 DIRTY=no; [ -n "$(git -C "$ROOT" status --porcelain 2>/dev/null)" ] && DIRTY=yes
-SUMMARY="$TS $ROLE $MODEL exit=$EXIT ${ELAPSED}s queued=${QUEUED}s turns=$TURNS cost=\$$COST is_error=$IS_ERR denials=$DENIALS subagents=[$SUBAGENTS] dirty=$DIRTY item=$ITEM killed=[${KILLED# }]$LOCK_NOTE | $STATUS"
+SUMMARY="$TS $ROLE $MODEL exit=$EXIT ${ELAPSED}s queued=${QUEUED}s slot=$QMODE res=${QRES:-none} turns=$TURNS cost=\$$COST is_error=$IS_ERR denials=$DENIALS subagents=[$SUBAGENTS] dirty=$DIRTY item=$ITEM killed=[${KILLED# }]$LOCK_NOTE | $STATUS"
 echo "$SUMMARY" | tee "$SUM"
 [ "$STALLED" = 1 ] && exit 124
 exit 0

@@ -17,24 +17,26 @@
 - 背景的 `bash $RR <role>` 結束、你被叫醒：`bash $RR next --exit <結束碼>`。
 - `wait-hold` 結束：結束碼 0 → `bash $RR next`；1 → `bash $RR next --hold-timeout`。
 - `wait-parked` 結束、寫完使用者的決定、使用者說「繼續」：`bash $RR next`。
+- 背景的 `wait-queue` 結束：結束碼 0 → `bash $RR next`；3 → 什麼都不做。前景的 `wait-queue --max 20` 照 `start` 的 `then:`。
 
 **輸出怎麼用**，依序：
 1. `state:` → 先 `bash $RR state <那一行的內容>`，照抄不改（輪次、處理過的摘要、各種計數都靠它記住）。
 2. `summary:` → 上一輪的一行摘要。把 `{一句}` 換成你對 `worker:` 的一句話（做完的 ID 與 commit、或失敗原因，40 字內），其他欄位不改，寫在對話裡；每輪只留這一行，不複述工作者的回報。需要細節時最多讀該輪 `.autoloop/logs/<ts>-<role>.json` 的 `.result` 前 20 行，不要把整個 JSON 讀進上下文。
 3. `notify:` → 非停止通知，loop 照常：`new-pending N` → 讀 STATUS 的等你清單，在摘要下列出新增的項目（標題「新增等你的事」）並推播一則；`streak N` → 推播 `[<repo>] 連續 N 個非產品切片，看一下 PLAN 順序`；`denials N` → 連續 N 輪有指令被擋，讀該輪 `.json` 的 `permission_denials` 抄幾條給使用者看（唯讀指令被擋多半是 repo 自己的 hook），**不要建議改任何 settings**。
-4. `title:` → `set_session_title`（`"self"`）。
+4. `title:` → `set_session_title`（`"self"`）；`then:` 說等 `wait-queue` 結束才改的，照它的時機改。
 5. 照 `then:` 做。各動作：
 
 | action | 做什麼 |
 |---|---|
-| `start` | 背景執行 `bash $RR <role>`（`then:` 寫了參數就照抄，例如停滯案的 `decide --stalled <輪>`），結束 turn，說一句「第 n 輪（<實作\|決策>）進行中：<preview>」。工作者結束時你會被叫醒；在那之前不輪詢、不 sleep |
+| `start` | 背景執行 `bash $RR <role>`（`then:` 寫了參數就照抄，例如停滯案的 `decide --stalled <輪>`），結束 turn，說一句「第 n 輪（<實作\|決策>）進行中：<preview>」。工作者結束時你會被叫醒；在那之前不輪詢、不 sleep。會拿整機槽位的實作輪（標題帶 `[獨占]`／`[共用]`／`[獨占:…]`）另外前景跑 `bash $RR wait-queue --max 20` 看它有沒有在排隊，照 `then:` 決定標題 |
 | `park` | 照「停下等使用者」 |
 | `stop` | 通知並停：標題用 `title:`（第 4 步已設；沒給，例如 `next` 自己跑不起來時，`set_session_title` 寫 `⚠ loop <repo> · <原因>`）、`set_unread` true、推播、在對話裡說明原因與使用者該做什麼，結束 turn；**不放**停靠標記 |
 | `close` | 照「使用者指令」的「收掉」 |
 | `wait-hold` | `/autoloop resolve` 在等這個空檔寫入決定：背景執行 `bash $RR wait-hold`，結束 turn |
 | `clear-hold` | resolve 沒醒來：`rm -f .autoloop/hold`，留一行摘要，再跑 `next`；不通知、不問 |
 | `parked` | 停靠標記還在：wait-parked 到期叫醒的就再背景跑一次，否則什麼都不做 |
-| `busy` | 已經有輪次在跑：什麼都不做，結束 turn |
+| `busy` | 已經有輪次在跑：有 `title:` 就照改（實作輪從排隊進入執行），其他什麼都不做，結束 turn |
+| `queued` | 實作輪還在排整機槽位或資源：照 `title:` 改成 `🚦` 標題，背景執行 `bash $RR wait-queue`（背景已經有一個就不再開），結束 turn，說一句排隊在等誰 |
 | `retry-later` | 等 60 秒再跑 `next` |
 | `interrupted` | 是你自己 TaskStop 的 → 照使用者的指令；否則通知並停，同 `stop` 列：標題（`title:`，沒給就自己寫 `⚠`）、`set_unread` true、推播、說明 |
 | `reread` | 照「上下文被壓縮之後」，再跑 `next` |
@@ -54,7 +56,7 @@
 
 ## 側欄與通知
 
-- **標題**：`next` 的 `title:`（`set_session_title`，session_id `"self"`，不需核准）：`▶` 輪次進行中、`⏳` 等 resolve 寫入、`⏸` 等你、`⚠` 停下要你看、`■` 已結束。你自己停下而 `next` 沒給標題時（例如寫入決定失敗、`next` 跑不起來），寫 `⚠ loop <repo> · <原因>`。
+- **標題**：`next` 的 `title:`（`set_session_title`，session_id `"self"`，不需核准）：`▶` 輪次進行中、`🚦` 實作輪在排隊（等整機槽位或裝置）、`⏳` 等 resolve 寫入、`⏸` 等你、`⚠` 停下要你看、`✓` PLAN 做完了、`■` 已結束。實作輪的標題帶槽位標記：`[共用]`、`[獨占]`（整機只有它）、`[獨占:手機]`（只鎖那個裝置，整機共用）、`[獨占:整機,手機]`；決策輪不拿槽位，不帶標記。你自己停下而 `next` 沒給標題時（例如寫入決定失敗、`next` 跑不起來），寫 `⚠ loop <repo> · <原因>`。
 - **藍點**：每次停下（停靠、`stop`、`interrupted`、你自己停下）都 `set_unread`（`"self"`，true）；使用者回話後 false。
 - **推播**：`PushNotification`（status proactive），一行、200 字內、先講要做的事，例如 `[<repo>] loop 停：NU-002 AUTH 待決（建議 b 保留）· 上下文 34%，建議換 session`。停下時一定要發、一次停只發一則，等你清單有項目就在尾端加「另有 N 項待你（不擋 loop）」；`notify:` 的非停止通知一輪最多一則，例如 `[<repo>] 新增待你：目視 P3-03 髮型截圖（共 4 項，loop 繼續）`。不要自己判斷使用者在不在：在的話工具會回「not sent」，那是正常的。對話裡也寫同樣的內容。
 - **呼叫失敗**：缺參數或 `Session not found` → `session_id` 改成字串 `"self"` 重試一次；工具未載入 → 照「上下文被壓縮之後」第 2 步重新載入後重試一次。仍失敗 → 回覆裡寫一行「側欄狀態更新失敗：<工具> <錯誤訊息>」，loop 照常，**下一次狀態改變照常再呼叫**；一個工具失敗不影響其他工具。
@@ -85,6 +87,7 @@ Claude Code 會把長對話換成摘要。壓縮後 SKILL.md 原文還在，本�
 
 使用者說的任何話，處理前都先跑 `bash $RR check`（理由同上）。
 
+- **問狀況**（「現在在做什麼」「跑到哪了」）：用 `check` 的 `round-phase=` 回答：`queued` → 排隊中、等誰（`held:`）、前面幾輪（`ahead:`）、已等幾分；`running` → 第幾輪、哪一項（`item:`）、獨占或共用（`mode:`、`res:`）、跑了幾分；`none` → 沒有輪次在跑。
 - **「停」**：不開下一輪；有輪次在跑就讓它做完，結束後照 `next` 留摘要、寫 `state`，但不開輪，停下。
 - **「立刻停」**：對背景的 run-round 用 TaskStop（它會把工作者整組殺掉並清理），再 `bash $RR sweep`，留摘要，停下。
 - **「收掉」／「結束」**：立刻停 + sweep + `rm -f .autoloop/main.json .autoloop/parked` + 最後摘要（本次共幾輪、commit 範圍、剩餘 OPEN），標題 `■ loop <repo> · 已結束（n 輪）`。之後不再排任何輪次。
@@ -98,7 +101,7 @@ Claude Code 會把長對話換成摘要。壓縮後 SKILL.md 原文還在，本�
 - 下一步只照 `bash $RR next` 的輸出做，不自己套判斷；它沒涵蓋的情況停下問使用者。
 - 任何你自己決定停下的情況（`next` 無法執行、Bash 因磁碟滿或權限無法啟動、工作者失敗後 `next` 跑不起來），結束 turn 前依序做完四件事：改標題（`⚠ loop <repo> · <原因>`）、`set_unread` true、推播（一次停一則）、在對話裡說明原因與使用者該做什麼。
 - 每輪只留一行摘要；不讀整個 JSON、不讀大型歷史文件；不自己 grep 進度檔。
-- Bash 呼叫只有 `bash $RR next …`、`check`、`state …`、`<role>`、`wait-hold`、`wait-parked`、`sweep`，照字面寫、不加前綴（寫入決定、收掉時的 `rm`、TaskStop 不在此限）。
+- Bash 呼叫只有 `bash $RR next …`、`check`、`state …`、`<role>`、`wait-hold`、`wait-parked`、`wait-queue …`、`sweep`，照字面寫、不加前綴（寫入決定、收掉時的 `rm`、TaskStop 不在此限）。
 - 不改程式碼、不跑 gates、不 push、不建立排程任務、不改任何 settings；門檻、模型、停滯時間不在對話裡臨時改。
 - 不替使用者做 AUTH 決定；提案要使用者核准才進 PLAN；不因為「看起來很明顯」就跳過通知。
 - 一個 repo 同時只有一個主 session、一個工作者；`round.pid` 回 BUSY 就等，不強殺。暫停標記只在 `next` 回 `clear-hold` 時清，從不清 STOP、不刪別人的標記。

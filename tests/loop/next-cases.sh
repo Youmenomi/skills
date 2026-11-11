@@ -42,9 +42,9 @@ REAL_HOME=$HOME
 # sum <WORD> [key=value…]: a fake summary of the next round (names sort by time, so N keeps them ordered)
 sum() {
   local w=$1; shift; N=$(( N + 1 ))
-  local exit=0 dirty=no denials=0 queued=0s killed=0 role=implement item=T-01 tail=0 kv
+  local exit=0 dirty=no denials=0 queued=0s killed=0 role=implement item=T-01 tail=0 slot= res=none kv
   for kv in "$@"; do eval "local ${kv%%=*}=\"${kv#*=}\""; done
-  echo "20990101-0000$(printf %02d $N) $role m exit=$exit 48s queued=$queued turns=3 cost=\$0.11 is_error=false denials=$denials subagents=[spawned:0 bg:0 killed:$killed] dirty=$dirty item=$item killed=[] | LOOP-STATUS: $w — fake round $N" \
+  echo "20990101-0000$(printf %02d $N) $role m exit=$exit 48s queued=$queued${slot:+ slot=$slot res=$res} turns=3 cost=\$0.11 is_error=false denials=$denials subagents=[spawned:0 bg:0 killed:$killed] dirty=$dirty item=$item killed=[] | LOOP-STATUS: $w — fake round $N" \
     > ".autoloop/logs/20990101-0000$(printf %02d $N)-$role.summary"
   [ "$tail" = 1 ] && echo "stalled: fake" > ".autoloop/logs/20990101-0000$(printf %02d $N)-$role.tail.txt"
 }
@@ -59,7 +59,8 @@ echo "82 next: opening, rounds, idempotence"
 reset
 nx --start
 want "opening starts an implement round 1 on T-01" "has 'next: action=start role=implement round=1 preview=T-01'"
-want "title ▶ with round and ID" "has 'title: ▶ loop $NAME · 第1輪 實作 T-01 進行中'"
+want "title ▶ with round, ID and the slot (shared by default)" "has 'title: ▶ loop $NAME · 第1輪 實作 T-01 [共用] 進行中'"
+want "a round that takes the slot: wait-queue --max 20 before the title" "line then | grep -q 'wait-queue --max 20'"
 want "opening clears the counters" "has 'ctxNotified= errStreak= denStreak= decideRetry='"
 apply; sum CONTINUE
 nx; A=$OUT; nx
@@ -269,6 +270,52 @@ want "PLAN: a status word in a bracketed note after the status is not the status
 reset; echo "20990101-000001 implement m exit=0 48s queued=0s turns=3 cost=\$0.11 is_error=false denials=0 subagents=[spawned:0 bg:0 killed:0] dirty=no killed=[123(sh -c a | b exit=7 dirty=yes)] | LOOP-STATUS: CONTINUE — fake round" \
   > .autoloop/logs/20990101-000001-implement.summary; nx
 want "summary: a killed command with ' | ' and exit=/dirty= does not shift the fields" "has 'worker: CONTINUE — fake round' && has 'action=start role=implement'"
+
+echo "100 next: queued vs running, exclusive vs shared"
+# Fake runners: a script whose path contains run-round.sh, so check's liveness test (pid alive and its
+# command a run-round.sh) believes it; a private machine dir so nothing real is in the line.
+FAKE=$REPO/.sandbox/$NAME-fake; MD=$REPO/.sandbox/$NAME-mdir; mkdir -p "$FAKE" "$MD/holders" "$MD/waiting"
+printf '#!/bin/bash\nsleep 120\n' > "$FAKE/run-round.sh"; chmod +x "$FAKE/run-round.sh"
+fake() { "$FAKE/run-round.sh" >/dev/null 2>&1 & echo $!; }   # (no stdout: $(fake) would wait for it)
+export LOOP_MACHINE_DIR=$MD
+reset; perl -pi -e 's/^(### T-01 .*) — TODO$/$1 [獨占] — TODO/' docs/progress/PLAN.md; nx
+want "PLAN [獨占] → the start title says [獨占]" "has '第1輪 實作 T-01 [獨占] 進行中'"
+reset; perl -pi -e 's/^(### T-01 .*) — TODO$/$1 [獨占:手機] — TODO/' docs/progress/PLAN.md; nx
+want "[獨占:手機] → only the phone, the machine shared" "has '實作 T-01 [獨占:手機] 進行中'"
+reset; (export LOOP_QUEUE_MODE=off; OUT=$(bash $RR next 2>&1); grep -q '第1輪 實作 T-01 進行中' <<< "$OUT" && ! grep -q 'wait-queue' <<< "$OUT") && ok "mode off → no tag, no wait-queue" || bad "mode off → no tag, no wait-queue"
+reset; nu NU-001 OPEN; nx
+want "a decision round takes no slot: no tag" "has '決策 NU-001 進行中' && ! has '[共用]'"
+reset; perl -pi -e 's/ — TODO$/ — DONE/' docs/progress/PLAN.md; nx
+want "PLAN done → ✓ title, not ⚠" "has 'title: ✓ loop $NAME · PLAN 做完了（0 輪）'"
+reset; sum CONTINUE slot=exclusive res=手機; nx
+want "summary line carries the slot tag" "has 'summary: #0 implement [獨占:整機,手機] 48s'"
+# queued: this repo's runner A waits for the machine; B's ticket is older, C (repo other) holds it exclusive for 12 min
+reset; A=$(fake); B=$(fake); C=$(fake); NOW=$(date +%s)
+echo "$A" > .autoloop/round.pid; bash $RR state round=3 >/dev/null
+echo "queued pid=$A role=implement since=$(( NOW - 300 )) mode=exclusive res=none for=machine" > .autoloop/phase
+printf 'repo=/x/web-games\nmode=exclusive\npid=%s\nsince=%s\n' "$C" "$(( NOW - 720 ))" > "$MD/holders/$C"
+printf 'since=%s.000001\n' "$(( NOW - 400 ))" > "$MD/waiting/$B"; printf 'since=%s.000001\n' "$(( NOW - 300 ))" > "$MD/waiting/$A"
+OUT=$(bash $RR check 2>&1)
+want "check: round-phase queued, who holds, one ahead" "has 'round-phase=[queued implement mode:exclusive res:none for:machine 5min ahead:1 held:web-games/exclusive/12min waiting:2]'"
+nx
+want "queued → action=queued, 🚦 title with what it waits for" "has 'action=queued' && has 'title: 🚦 loop $NAME · 第3輪 實作 T-01 [獨占] 排隊：等 web-games 獨占 12m，前面 1 輪'"
+want "… then: background wait-queue" "line then | grep -q 'bash \$RR wait-queue（'"
+OUT=$(bash $RR wait-queue --max 3 --poll 1 2>&1); RC=$?
+want "wait-queue --max: still queued → exit 1" "[ $RC = 1 ] && has 'wait-queue: still queued'"
+echo "queued pid=$A role=implement since=$(( NOW - 300 )) mode=shared res=手機 for=手機" > .autoloop/phase
+mkdir -p "$MD/res/手機/holders"; printf 'repo=/x/app-x\nmode=exclusive\npid=%s\nsince=%s\n' "$C" "$(( NOW - 300 ))" > "$MD/res/手機/holders/$C"; nx
+want "waiting for a resource → 等手機（app-x 在用 5m）" "has '實作 T-01 [獨占:手機] 排隊：等手機（app-x 在用 5m）'"
+echo "running pid=$A role=implement since=$(( NOW - 180 )) mode=exclusive res=none item=T-01 queued=840s" > .autoloop/phase
+OUT=$(bash $RR wait-queue --max 3 --poll 1 2>&1); RC=$?
+want "wait-queue: running → exit 0" "[ $RC = 0 ] && has 'wait-queue: started'"
+nx
+want "running → busy with ▶ title and how long it queued" "has 'action=busy' && has 'title: ▶ loop $NAME · 第3輪 實作 T-01 [獨占] 進行中' && line then | grep -q '排了 14 分'"
+echo "queued pid=$B role=implement since=$NOW mode=shared res=none for=machine" > .autoloop/phase; nx
+want "a phase file of another pid is not believed" "has 'action=busy' && ! has 'title:'"
+kill $A $B $C 2>/dev/null; wait $A $B $C 2>/dev/null
+OUT=$(bash $RR wait-queue --max 30 --poll 1 2>&1); RC=$?
+want "wait-queue with no round → exit 3 after the 10 s grace" "[ $RC = 3 ] && has 'no round running'"
+unset LOOP_MACHINE_DIR; rm -rf "$FAKE" "$MD"
 reset
 
 echo
