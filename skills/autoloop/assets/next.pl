@@ -278,7 +278,12 @@ if ($fresh) {
     stop("STOP（$c{stop}）別人寫到一半");
   }
   st("decideRetry=") if $m->{decideRetry};
-  if ($w eq "ASK_USER" || $open{halt} > 0) { park($open{halt} > 0 ? "有全停的項目" : "工作者要你決定") }
+  # An implement round that stops for the user leaves its items untriaged, and nobody has checked its
+  # reading of them. A decision round looks first (decide.md: verify the stated cause; a measurement fix
+  # is settled there and the next round resumes) and only what it leaves as 全停 parks. web-games NU-054:
+  # a wrong cause and a criterion that could not fail went straight to the user, parked 50 minutes.
+  my $triage = $w eq "ASK_USER" && $s{role} eq "implement" && $open{new} > 0 && $open{halt} == 0;
+  if (($w eq "ASK_USER" && !$triage) || $open{halt} > 0) { park($open{halt} > 0 ? "有全停的項目" : "工作者要你決定") }
   # An implement round killed as stalled leaves its half-done work without a stop record. The first
   # time for an item, a decision round judges from the runner's tail file whether the next round can
   # pick it up (killed in a gate, build or wait; the dirty paths inside the item); the second stall
@@ -291,7 +296,7 @@ if ($fresh) {
   } elsif ($s{role} eq "implement" && $w ne "STALLED" && $m->{stallItem}) { st("stallItem=") }
   # the decision round that judged it resumable: the half-done work now has a RESOLVED stop record
   my $resume = $s{role} eq "decide" && $w eq "CONTINUE" && $m->{stallItem};
-  if ($open{waiting} > 0 && $dirty && !$stallcase && !$resume) { park("工作樹有半成品，等你決定") }
+  if ($open{waiting} > 0 && $dirty && !$stallcase && !$resume && !$triage) { park("工作樹有半成品，等你決定") }
   if (($w eq "ERROR" || $w eq "STALLED") && $dirty && $open{new} == 0 && !$stallcase) { park("工作者沒交代就結束，工作樹留著半成品") }
   if (($w eq "STOPPED" || $w eq "ERROR") && $planempty) {
     park("PLAN 沒有可做的項目") if $open{waiting} + $open{halt} > 0;

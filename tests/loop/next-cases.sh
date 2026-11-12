@@ -102,6 +102,18 @@ want "pending shows as 👤N in the title" "has '進行中 · 👤2'"
 echo "82 next: judging a round"
 reset; sum ASK_USER; nx
 want "ASK_USER → park" "has 'action=park reason=工作者要你決定'"
+reset; dirty; nu NU-001 OPEN; sum ASK_USER dirty=yes; nx
+want "implement ASK_USER + untriaged OPEN → a decision round looks first" "has 'action=start role=decide' && has 'preview=分流 NU-001'"
+reset; dirty; nu NU-001 OPEN '- 等使用者：擋住 T-02'; nu NU-002 OPEN; sum ASK_USER dirty=yes; nx
+want "…also with an older waiting item and the half-done tree" "has 'action=start role=decide' && has 'preview=分流 NU-002'"
+reset; dirty; nu NU-001 OPEN; nu NU-002 OPEN '- 等使用者：全停（x）'; sum ASK_USER dirty=yes; nx
+want "…but a 全停 item parks as before" "has 'action=park reason=有全停的項目'"
+reset; dirty; nu NU-001 OPEN; sum ASK_USER role=decide dirty=yes; nx
+want "decision round ASK_USER with an item still untriaged → park (no second decision round)" "has 'action=park reason=工作者要你決定'"
+reset; dirty; nu NU-001 OPEN '- 等使用者：擋住 T-01'; sum CONTINUE role=decide dirty=yes; nx
+want "decision round left it waiting on the half-done tree → park" "has 'action=park reason=工作樹有半成品，等你決定'"
+reset; dirty; nu NU-001 RESOLVED; sum CONTINUE role=decide dirty=yes; nx
+want "decision round settled it (RESOLVED) → implement resumes" "has 'action=start role=implement' && has '先套用 1 項 RESOLVED'"
 reset; nu NU-001 OPEN '- 等使用者：擋住 T-02'; dirty; sum CONTINUE dirty=yes; nx
 want "waiting + dirty tree → park" "has 'action=park reason=工作樹有半成品，等你決定'"
 reset; dirty; sum ERROR dirty=yes killed=1; nx
