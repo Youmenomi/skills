@@ -12,7 +12,7 @@ RR=$REPO/skills/autoloop/assets/run-round.sh
 export CLAUDE_BIN=$REPO/tests/loop/fake-claude.sh
 TS=$(date +%Y%m%d-%H%M%S)
 export LOOP_MACHINE_DIR=$REPO/.sandbox/slot-$TS-machine
-unset CLAUDE_CODE_SESSION_ID LOOP_QUEUE_MODE   # check would call ctx-usage.sh / mode must come from the case
+unset CLAUDE_CODE_SESSION_ID LOOP_QUEUE_MODE LOOP_GATE_EXCLUSIVE   # check would call ctx-usage.sh / mode must come from the case
 OUT=$LOOP_MACHINE_DIR/out; mkdir -p "$OUT"
 FAIL=0; PASS=0
 ok()   { PASS=$(( PASS + 1 )); echo "  ok   $1"; }
@@ -52,7 +52,7 @@ ended_at() { summary "$1" | cut -d' ' -f1; }
 fin() { local l i; for l in "$@"; do for i in $(seq 50); do grep -q ' LOOP-STATUS:' "$OUT/$l.out" 2>/dev/null && break; sleep 0.1; done; done; }
 leftover() { ls -A "$LOOP_MACHINE_DIR/holders" "$LOOP_MACHINE_DIR/waiting" | grep -v '^$' | grep -v ':$' | grep -v '^total'; }   # empty = nothing left
 sum_ok() { summary "$1" | grep -q "LOOP-STATUS: CONTINUE"; }
-machine_of() { chk "$1" | sed -nE 's/.*machine=\[([^]]*)\].*/\1/p'; }
+machine_of() { chk "$1" | sed -nE 's/.*machine=\[([^]]*)\].*/\1/p' | sed -E 's/ gate:[^ ]*//'; }   # (the gate: field is case 103's, in gates-cases.sh)
 alive_holders() { local f c=0; for f in "$LOOP_MACHINE_DIR"/holders/*; do [ -f "$f" ] && kill -0 "${f##*/}" 2>/dev/null && c=$(( c + 1 )); done; echo $c; }
 pkill_fake() { pkill -9 -f "fake-claude.sh" 2>/dev/null; }   # stray fake workers (an orphan from a kill -9 case)
 # no_wait <label>: the round took the slot at once — no QUEUED line, and queued= at most 1 s (the perl spawns between T0 and the

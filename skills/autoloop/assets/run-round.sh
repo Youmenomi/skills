@@ -217,7 +217,15 @@ plan_next() {  # "<ID>|<mode>|<resources>" of the topmost TODO item in PLAN (BLO
     END { &emit } sub emit { if (defined $id && $st eq "TODO") { print "$id|" . ($m ne "" ? $m : $fm) . "|" . join(",", sort keys %r); undef $id; exit } }' "$PL" 2>/dev/null
 }
 queue_mode() {  # resolved mode (may be an invalid value: the caller reports it)
-  local m=${QMODE_OPT:-}; [ -n "$m" ] || m=$(plan_next | cut -d'|' -f2); [ -n "$m" ] || m=${LOOP_QUEUE_MODE:-shared}; echo "$m"
+  # --mode decides alone. Otherwise the PLAN item's tag, else LOOP_QUEUE_MODE, else shared — and then
+  # a due load-sensitive gate tier (gate_due, below) raises it to exclusive, even over an explicit
+  # [共用]: what the gate needs has nothing to do with what the item needs. `off` is never raised
+  # (that repo is not in the queue at all).
+  local m=${QMODE_OPT:-}
+  if [ -n "$m" ]; then echo "$m"; return; fi
+  m=$(plan_next | cut -d'|' -f2); [ -n "$m" ] || m=${LOOP_QUEUE_MODE:-shared}
+  case "$m" in exclusive|off) ;; *) [ -z "$(gate_due)" ] || m=exclusive ;; esac
+  echo "$m"
 }
 queue_res() {  # resources of the next implement round, comma list sorted ("" = none): --res, else the PLAN item's, else LOOP_QUEUE_RES
   local r=${QRES_OPT:-}; [ -n "$r" ] || r=$(plan_next | cut -d'|' -f3); [ -n "$r" ] || r=${LOOP_QUEUE_RES:-}
@@ -388,6 +396,7 @@ snapshot_tree() {  # snapshot_tree <pathspecs to leave out>: hash of the working
   rc=$?; rm -f "$idx"; return $rc
 }
 code_tree() { snapshot_tree "${LOOP_GATE_IGNORE:-docs} STOP .loop.lock"; }
+GLOG=$STATE/gates.log; MAXH=${LOOP_GATE_REUSE_MAX:-24}   # the gate ledger, shared with queue_mode's gate_due (the value is checked in the gates role)
 gate_passes() {  # gate_passes <tree> [<tier>,…]: "<tier> <ISO> <age min> <note>" per tier, newest first
   [ -f "$GLOG" ] || return 0
   perl -e 'my ($tree, $want, $max, $now) = splice @ARGV, 0, 4; my %ok = map { $_ => 1 } grep { length } split /,/, $want; my %last;
@@ -397,8 +406,62 @@ gate_passes() {  # gate_passes <tree> [<tier>,…]: "<tier> <ISO> <age min> <not
     printf "%s %s %d %s\n", $_, $last{$_}[1], ($now - $last{$_}[0]) / 60, $last{$_}[2] for sort { $last{$b}[0] <=> $last{$a}[0] } keys %last' \
     "$1" "${2:-}" "$MAXH" "$(date +%s)" "$GLOG"
 }
+# gate_due: the gate tier this round would run that needs the machine to itself ("" = none). A
+# periodic full check is not a PLAN item, so it cannot carry a [獨占] tag: its slot used to follow
+# whichever PLAN item happened to be on top, so it ran alone only by luck (cloudtick: Miri's 900 s
+# timeout failed next to another repo's build). What needs the machine alone is a load-sensitive
+# tier (a performance measurement, a test with a timeout), not a long one, and that is per repo: a
+# full CI that is only lint + tests does not care. So the repo declares which tiers need it in
+# LOOP_GATE_EXCLUSIVE, each as `<tier>[:<hours>h][:<slices>]` (space or comma separated), e.g.
+# `full:24h:5` — the same thresholds its instruction file gives for the periodic check. The tier
+# name may itself contain ':' (slice:lint), so only trailing `<n>h` / `<n>` parts are thresholds.
+# Evaluated live, right before the round starts, exactly like a PLAN item's tag:
+#   - this tier already passed on this very code tree inside LOOP_GATE_REUSE_MAX → `gates run` will
+#     reuse it, so no gate will really run: not due.
+#   - never recorded → due; the last pass of it (on any tree) is <hours> old → due; <slices> or more
+#     commits landed since that pass → due (one commit per slice).
+#   - no thresholds given → <hours> defaults to LOOP_GATE_REUSE_MAX.
+# Prints `<tier> <why>` (never, age=<h>h, slices=<n>) for the first due tier. Being late by a round
+# costs a wait nobody needed; being early costs nothing but that wait, so the test is deliberately
+# generous.
+gate_due() {
+  local spec=${LOOP_GATE_EXCLUSIVE:-} tree
+  [ -n "$spec" ] || return 0
+  tree=$(cd "$ROOT" && code_tree) || return 0
+  perl -e '
+    my ($spec, $tree, $glog, $maxh, $now, $root) = @ARGV;
+    $maxh = 24 unless $maxh =~ /^\d+$/;
+    my (%last, %fresh);
+    if (open my $in, "<", $glog) {
+      while (<$in>) { chomp; my ($t, $tier, $ep) = split / /, $_, 4;
+        next unless defined $ep && $ep =~ /^\d+$/;
+        $last{$tier} = $ep if !defined $last{$tier} || $ep > $last{$tier};
+        $fresh{$tier} = 1 if $t eq $tree && $now - $ep < $maxh * 3600 }
+      close $in;
+    }
+    for my $item (grep { length } split /[\s,]+/, $spec) {
+      my @p = split /:/, $item; my ($hours, $slices);
+      while (@p > 1) {
+        if ($p[-1] =~ /^(\d+)h$/i) { $hours = $1; pop @p }
+        elsif ($p[-1] =~ /^(\d+)$/) { $slices = $1; pop @p }
+        else { last }
+      }
+      my $tier = join ":", @p; next unless length $tier;
+      $hours = $maxh unless defined $hours or defined $slices;
+      next if $fresh{$tier};
+      unless (defined $last{$tier}) { print "$tier never\n"; exit }
+      my $age = $now - $last{$tier};
+      if (defined $hours && $age >= $hours * 3600) { printf "%s age=%dh\n", $tier, $age / 3600; exit }
+      if (defined $slices) {
+        my @cmd = ("git", "-C", $root, "rev-list", "--count", "--since=\@" . $last{$tier}, "HEAD");
+        my $pid = open my $out, "-|"; next unless defined $pid;
+        unless ($pid) { open STDERR, ">", "/dev/null"; exec @cmd; exit 127 }
+        my $n = <$out>; close $out; chomp $n if defined $n;
+        if (defined $n && $n =~ /^\d+$/ && $n >= $slices) { print "$tier slices=$n\n"; exit }
+      }
+    }' "$spec" "$tree" "$GLOG" "$MAXH" "$(date +%s)" "$ROOT"
+}
 if [ "$ROLE" = gates ]; then
-  GLOG=$STATE/gates.log; MAXH=${LOOP_GATE_REUSE_MAX:-24}
   case "$MAXH" in ''|*[!0-9]*) echo "LOOP_GATE_REUSE_MAX must be whole hours: $MAXH" >&2; exit 2 ;; esac
   GUSAGE="usage: run-round.sh gates | run-round.sh gates run <tier> [--covered-by <tier>,...] [--note TEXT] -- <command...>"
   if [ ${#GATES_ARGS[@]} -gt 0 ]; then   # parse before hashing: a bad call changes nothing
@@ -616,6 +679,7 @@ if [ "$ROLE" = check ]; then  # init's diagnosis: same rules as a real round, no
   # res=[none | <name> held:<repo>/exclusive/<age> waiting:<n> | …]: the named resources this repo's next
   # implement round would lock, each with its own holders and line; none under mode off.
   QM=$(queue_mode); case "$QM" in exclusive|shared|off) ;; *) QM="invalid($QM)" ;; esac
+  QG=none; [ "$QM" = off ] || QG=$(gate_due); QG=${QG:-none}; QG=${QG// /:}   # the due load-sensitive gate tier, if any
   MS=$(machine_state)
   QRV=none; QR=""; [ "$QM" = off ] || QR=$(queue_res); BR=$(bad_res "$QR")
   if [ -n "$BR" ]; then QRV="invalid($BR)"; elif [ -n "$QR" ]; then
@@ -694,7 +758,7 @@ if [ "$ROLE" = check ]; then  # init's diagnosis: same rules as a real round, no
     print @w ? join(" ", @w) : "ok"' "$ROOT/.claude/settings.local.json" "$ROOT/.claude/settings.json" 2>/dev/null || echo "?")
   sweep dry
   MK=missing; [ -f "$MARKER" ] && MK="${MV:-none}/$MB"
-  echo "check: version=$VERSION build=$BUILD marker=$MK root=$ROOT perl=$P claude=$C bgtasks=$BGTASKS round-running=$B round-phase=[$(phase_view)] loop-lock=$L stop=$S hold=$H hold-session=$HS parked=$K ignored=$IGN models=[$M] agents=[$AG] waits=[$WT] open=[$O] new-ids=[$NI] resolved=$RS next=$NX pending=$PN recent=[$RC] dirty=$D ctx=$CX compacted=$CC reread=$RD machine=[mode:$QM $MS] res=[$QRV] would-kill=[${KILLED# }]"
+  echo "check: version=$VERSION build=$BUILD marker=$MK root=$ROOT perl=$P claude=$C bgtasks=$BGTASKS round-running=$B round-phase=[$(phase_view)] loop-lock=$L stop=$S hold=$H hold-session=$HS parked=$K ignored=$IGN models=[$M] agents=[$AG] waits=[$WT] open=[$O] new-ids=[$NI] resolved=$RS next=$NX pending=$PN recent=[$RC] dirty=$D ctx=$CX compacted=$CC reread=$RD machine=[mode:$QM gate:$QG $MS] res=[$QRV] would-kill=[${KILLED# }]"
   [ "$WT" = ok ] || [ "$WT" = '?' ] || echo "warn: wait limit at or above the stall window: $WT — a repo script waiting that long without writing \$LOOP_WAIT_BEAT is killed as stalled (LOOP_STALL); past LOOP_WAIT_MAX it is killed even with the heartbeat. Make the script write the heartbeat while it waits, or lower its limit."
   [ "$RD" = yes ] && echo "reread: this session was compacted (compacted=$CC, main.json records $RC0). Before anything else: Read $LOOP_HOME/run.md in full and follow its section 上下文被壓縮之後 (reload the desktop-app tools, restore heldDecision/errStreak/ctxNotified from .autoloop/main.json, then record compacted=$CC with the state subcommand)."
   exit 0

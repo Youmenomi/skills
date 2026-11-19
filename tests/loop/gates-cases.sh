@@ -1,5 +1,6 @@
 #!/bin/bash
-# gates-cases.sh — script-layer case 86 of tests/loop/CASES.md (`run-round.sh gates`), automated.
+# gates-cases.sh — script-layer cases 86 and 103 of tests/loop/CASES.md (`run-round.sh gates`, and the
+# machine slot a due load-sensitive gate tier takes), automated.
 # Builds throwaway git repos under .sandbox/gates-<ts>/ (no skill install needed: `gates` needs no
 # marker), records and queries passes, and checks the tree hash ignores what it should and nothing
 # else; `gates run` runs a gate only when this code tree has no pass for it. Never calls claude. Exit 0 = all passed.
@@ -11,7 +12,7 @@ REPO=$(cd "$(dirname "$0")/../.." && pwd)
 RR=$REPO/skills/autoloop/assets/run-round.sh
 TS=$(date +%Y%m%d-%H%M%S)
 BASE=$REPO/.sandbox/gates-$TS
-unset LOOP_GATE_IGNORE LOOP_GATE_REUSE_MAX
+unset LOOP_GATE_IGNORE LOOP_GATE_REUSE_MAX LOOP_GATE_EXCLUSIVE LOOP_QUEUE_MODE CLAUDE_CODE_SESSION_ID
 FAIL=0; PASS=0
 ok()   { PASS=$(( PASS + 1 )); echo "  ok   $1"; }
 bad()  { FAIL=$(( FAIL + 1 )); echo "  FAIL $1"; }
@@ -105,6 +106,34 @@ mkrepo b; git rm -q --cached .gitignore; rm .gitignore
 want ".autoloop/ not ignored: exit 2" "bash \"$RR\" gates >/dev/null 2>&1; [ \$? -eq 2 ]"
 mkdir -p "$BASE/c" && cd "$BASE/c" && git init -q && echo .autoloop/ > .gitignore && echo a > a
 want "repo without commits: works" "bash \"$RR\" gates | head -1 | grep -qE '^gates: tree=[0-9a-f]{40} '"
+
+echo "== 103 a due load-sensitive gate tier takes the machine alone"
+mkrepo d
+# mode comes from queue_mode: no PLAN file here, so it is LOOP_QUEUE_MODE/shared plus gate_due
+mode() { LOOP_ROOT=$PWD bash "$RR" check 2>/dev/null | sed -nE 's/.*machine=\[mode:([^ ]*) gate:([^ ]*).*/\1 \2/p'; }
+want "no declaration: shared, no gate" "[ \"\$(mode)\" = 'shared none' ]"
+want "declared but never run: exclusive" "[ \"\$(LOOP_GATE_EXCLUSIVE=full mode)\" = 'exclusive full:never' ]"
+want "a tier nobody declared is ignored" "[ \"\$(LOOP_GATE_EXCLUSIVE=other mode)\" = 'exclusive other:never' ] && [ \"\$(mode)\" = 'shared none' ]"
+bash "$RR" gates run full -- true >/dev/null
+want "passed on this tree: shared again (gates would reuse)" "[ \"\$(LOOP_GATE_EXCLUSIVE=full mode)\" = 'shared none' ]"
+want "LOOP_QUEUE_MODE=off is never raised" "[ \"\$(LOOP_GATE_EXCLUSIVE=full LOOP_QUEUE_MODE=off mode)\" = 'off none' ]"
+EP=$(( $(date +%s) - 30 * 3600 ))   # the same pass, 30 h ago: too old to reuse, so the gate would run
+perl -pi -e "s/^(\S+ full) \d+ /\$1 $EP /" .autoloop/gates.log
+want "30 h old pass: due by age, exclusive" "[ \"\$(LOOP_GATE_EXCLUSIVE=full mode)\" = 'exclusive full:age=30h' ]"
+want "a wider window of its own keeps it shared" "[ \"\$(LOOP_GATE_EXCLUSIVE=full:48h mode)\" = 'shared none' ]"
+want "LOOP_GATE_REUSE_MAX is the default window" "[ \"\$(LOOP_GATE_EXCLUSIVE=full LOOP_GATE_REUSE_MAX=48 mode)\" = 'shared none' ]"
+# slices: commits since that pass, with an age threshold that is not reached
+perl -pi -e "s/^(\S+ full) \d+ /\$1 $(date +%s) /" .autoloop/gates.log
+echo b > src/b; git add -A; git -c user.name=t -c user.email=t@l commit -qm s1
+want "1 commit since, threshold 2: shared" "[ \"\$(LOOP_GATE_EXCLUSIVE=full:999h:2 mode)\" = 'shared none' ]"
+echo c > src/c; git add -A; git -c user.name=t -c user.email=t@l commit -qm s2
+want "2 commits since, threshold 2: due by slices" "[ \"\$(LOOP_GATE_EXCLUSIVE=full:999h:2 mode)\" = 'exclusive full:slices=2' ]"
+want "thresholds in either order" "[ \"\$(LOOP_GATE_EXCLUSIVE=full:2:999h mode)\" = 'exclusive full:slices=2' ]"
+bash "$RR" gates run slice:lint -- true >/dev/null
+echo z > src/z; git add -A; git -c user.name=t -c user.email=t@l commit -qm s3
+want "a tier name with a colon still parses" "[ \"\$(LOOP_GATE_EXCLUSIVE=slice:lint:999h:2 mode)\" = 'shared none' ] && [ \"\$(LOOP_GATE_EXCLUSIVE=slice:lint:999h:1 mode)\" = 'exclusive slice:lint:slices=1' ]"
+want "several tiers: the first due one is named" "[ \"\$(LOOP_GATE_EXCLUSIVE='full:48h other' mode)\" = 'exclusive other:never' ]"
+want "no gates.log at all: declared tier is due" "rm -f .autoloop/gates.log; [ \"\$(LOOP_GATE_EXCLUSIVE=full mode)\" = 'exclusive full:never' ]"
 
 echo "$PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]
