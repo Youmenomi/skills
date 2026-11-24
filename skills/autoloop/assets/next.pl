@@ -52,7 +52,7 @@ utf8::decode($ck);
 my ($line) = $ck =~ /^(check:.*)$/m;
 die "next: no check line\n" unless defined $line;
 sub f { my $k = shift; return $1 if $line =~ /(?:^|\s)\Q$k\E=\[([^\]]*)\]/; return $1 if $line =~ /(?:^|\s)\Q$k\E=(\S+)/; return "" }
-my %c = map { $_ => f($_) } qw(version build marker round-running round-phase machine res stop hold hold-session parked ignored models
+my %c = map { $_ => f($_) } qw(version build marker round-running round-phase machine res stop hold hold-session parked ignored models profile
   agents waits open new-ids resolved next accept pending answered recent dirty ctx compacted reread);
 my %open = (new => 0, waiting => 0, halt => 0);
 $open{$1} = $2 while $c{open} =~ /(new|waiting|halt):(\d+)/g;
@@ -180,6 +180,7 @@ if ($c{marker} ne "$c{version}/$c{build}") {
   emit("stop", "skill 已更新");
 }
 if ($c{ignored} eq "no" || $c{models} =~ /unset/) { stop("設定不完整（ignored=$c{ignored} models=[$c{models}]），請先跑 /autoloop init") }
+if (($c{profile} // "strict") =~ /^invalid/) { stop("LOOP_PROFILE 的值不對（$c{profile}），要是 strict 或 explore：請重跑 /autoloop init") }
 if ($c{"round-running"} ne "no" || (defined $opt{exit} && $opt{exit} == 75)) {
   # An implement round still in the machine queue: the sidebar says what it waits for, and a background
   # wait-queue wakes the main session when the worker starts, so the title can turn to 進行中.

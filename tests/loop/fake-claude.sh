@@ -5,7 +5,7 @@
 # FAKE_CLAUDE_FDS=<file>: also write the open fds and LOOP_MACHINE_RES there (a worker must not inherit the lock fds).
 # FAKE_CLAUDE_PROMPT=<file>: write the -p prompt there.
 # FAKE_CLAUDE_ENV=<file>: write LOOP_ROUND_START and LOOP_ROUND_SOFT there, and on a second line
-#   LOOP_CTX_WINDOW and LOOP_WORKER_CTX.
+#   LOOP_CTX_WINDOW and LOOP_WORKER_CTX, and on a third LOOP_PROFILE.
 # FAKE_CLAUDE_CTXWIN=<tokens>: the result JSON's modelUsage reports this contextWindow for the model
 #   given with --model, or under the key FAKE_CLAUDE_CTXKEY (an alias resolved to a full id), plus a
 #   smaller subagent entry on another model with a different window.
@@ -18,7 +18,7 @@ sid=""; prompt=""
 model=""
 while [ $# -gt 0 ]; do case "$1" in --session-id) sid=$2; shift 2 ;; -p) prompt=$2; shift 2 ;; --model) model=$2; shift 2 ;; *) shift ;; esac; done
 [ -n "${FAKE_CLAUDE_FDS:-}" ] && { ls /dev/fd; echo "res=${LOOP_MACHINE_RES-unset}"; } > "$FAKE_CLAUDE_FDS"
-[ -n "${FAKE_CLAUDE_ENV:-}" ] && printf 'start=%s soft=%s\nctxwin=%s workerctx=%s\n' "${LOOP_ROUND_START-unset}" "${LOOP_ROUND_SOFT-unset}" "${LOOP_CTX_WINDOW-unset}" "${LOOP_WORKER_CTX-unset}" > "$FAKE_CLAUDE_ENV"
+[ -n "${FAKE_CLAUDE_ENV:-}" ] && printf 'start=%s soft=%s\nctxwin=%s workerctx=%s\nprofile=%s\n' "${LOOP_ROUND_START-unset}" "${LOOP_ROUND_SOFT-unset}" "${LOOP_CTX_WINDOW-unset}" "${LOOP_WORKER_CTX-unset}" "${LOOP_PROFILE-unset}" > "$FAKE_CLAUDE_ENV"
 [ -n "${FAKE_CLAUDE_PROMPT:-}" ] && printf '%s' "$prompt" > "$FAKE_CLAUDE_PROMPT"
 if [ -n "${FAKE_CLAUDE_TRANSCRIPT:-}" ] && [ -n "$sid" ]; then
   d=${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects/fake-loop; mkdir -p "$d"; t=$(date -u +%Y-%m-%dT%H:%M:%S.000Z)

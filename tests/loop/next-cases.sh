@@ -12,7 +12,7 @@ TS=$(date +%Y%m%d-%H%M%S)
 NAME=next-$TS
 SB=$REPO/.sandbox/$NAME
 export LOOP_MODEL_IMPLEMENT=m LOOP_EFFORT_IMPLEMENT=low LOOP_MODEL_DECIDE=m LOOP_EFFORT_DECIDE=low LOOP_MODEL_MAIN=m LOOP_EFFORT_MAIN=low
-unset CLAUDE_CODE_SESSION_ID LOOP_PRODUCT_IDS LOOP_CTX_WINDOW CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS CLAUDE_CODE_ENTRYPOINT
+unset CLAUDE_CODE_SESSION_ID LOOP_PRODUCT_IDS LOOP_CTX_WINDOW CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS CLAUDE_CODE_ENTRYPOINT LOOP_PROFILE
 # sandbox.sh writes a new BUILD into the working copy, which would make every other sandbox's marker stale
 # (and stop a /autoloop run being tested there): keep the old BUILD and give this sandbox the same one.
 BUILDF=$REPO/skills/autoloop/assets/BUILD; OLDBUILD=$(cat "$BUILDF" 2>/dev/null)
@@ -203,6 +203,8 @@ want "run-round exit 2 → stop" "has 'action=stop reason=run-round 用法或檔
 reset; perl -pi -e 's/"build":"[^"]*"/"build":"old"/' .claude/autoloop.json; nx
 want "marker ≠ skill → stop, rerun init" "has 'action=stop reason=skill 已更新'"
 reset; nx; (unset LOOP_MODEL_DECIDE; OUT=$(bash $RR next 2>&1); grep -q 'action=stop reason=設定不完整' <<< "$OUT") && ok "a role without a model → stop, run init" || bad "a role without a model → stop, run init"
+reset; nx; (OUT=$(LOOP_PROFILE=fast bash $RR next 2>&1); grep -q 'action=stop reason=LOOP_PROFILE 的值不對（invalid(fast)）' <<< "$OUT") && ok "114 LOOP_PROFILE other than strict/explore → stop, run init" || bad "114 LOOP_PROFILE other than strict/explore → stop, run init"
+reset; nx; (OUT=$(LOOP_PROFILE=explore bash $RR next 2>&1); ! grep -q 'LOOP_PROFILE' <<< "$OUT") && ok "114 explore is a valid profile for next" || bad "114 explore is a valid profile for next"
 
 echo "82 next: notifications and counters"
 reset; bash $RR state pending=1 >/dev/null; printf '\n- [目視] a\n- [目視] b\n- [目視] c\n' >> docs/progress/STATUS.md; sum CONTINUE; nx

@@ -1,5 +1,5 @@
 #!/bin/bash
-# rounds-cases.sh — script-layer cases 105, 106, 109 and 110 of tests/loop/CASES.md (one round, several PLAN items),
+# rounds-cases.sh — script-layer cases 105, 106, 109, 110 and 114 of tests/loop/CASES.md (one round, several PLAN items),
 # automated. 105: `check`'s next=/rounds=/machine=/res= from PLAN `- 同輪：` groups. 106: `run-round.sh items`
 # (save / list / drop / commit / reset) in throwaway git repos. Never calls claude. Exit 0 = all passed.
 #
@@ -10,7 +10,7 @@ REPO=$(cd "$(dirname "$0")/../.." && pwd)
 RR=$REPO/skills/autoloop/assets/run-round.sh
 TS=$(date +%Y%m%d-%H%M%S)
 BASE=$REPO/.sandbox/rounds-$TS
-unset LOOP_QUEUE_MODE LOOP_QUEUE_RES LOOP_GATE_EXCLUSIVE LOOP_PLAN_FILE CLAUDE_CODE_SESSION_ID
+unset LOOP_QUEUE_MODE LOOP_QUEUE_RES LOOP_GATE_EXCLUSIVE LOOP_PLAN_FILE CLAUDE_CODE_SESSION_ID LOOP_PROFILE
 FAIL=0; PASS=0
 ok()   { PASS=$(( PASS + 1 )); echo "  ok   $1"; }
 bad()  { FAIL=$(( FAIL + 1 )); echo "  FAIL $1"; }
@@ -122,6 +122,41 @@ git commit -qm "A by hand" -- src/a   # as after a hook refused items' message f
 OUT=$(IT commit); RC=$?
 want "an item committed by hand is skipped, the rest committed" "[ $RC -eq 0 ] && echo \"\$OUT\" | grep -q 'A already committed' && [ \"\$(git log --format=%s -2 | tr '\n' '|')\" = 'B|A by hand|' ]"
 want "reset: forgets records" "IT reset >/dev/null; [ \"\$(IT list)\" = 'items: none' ]"
+
+echo "== 114 mode (LOOP_PROFILE) and the settings table"
+bash "$REPO/tests/loop/sandbox.sh" "rounds-$TS-prof" >/dev/null || exit 1
+cd "$REPO/.sandbox/rounds-$TS-prof" || exit 1
+want "unset: profile=strict" "[ \"\$(field profile)\" = strict ]"
+want "explore: profile=explore" "[ \"\$(LOOP_PROFILE=explore field profile)\" = explore ]"
+want "other value: profile=invalid(...)" "[ \"\$(LOOP_PROFILE=fast field profile)\" = 'invalid(fast)' ]"
+O=$(LOOP_PROFILE=fast bash "$RR" implement --model m --effort low 2>&1); R=$?
+want "a round with another value: exit 2, no lock" "[ $R = 2 ] && grep -q 'LOOP_PROFILE must be strict or explore: fast' <<< \"\$O\" && [ ! -e .autoloop/round.pid ]"
+PE=$BASE-prof.env
+CLAUDE_BIN=$REPO/tests/loop/fake-claude.sh FAKE_CLAUDE_SLEEP=1 FAKE_CLAUDE_ENV=$PE LOOP_QUEUE_MODE=off LOOP_PROFILE=explore bash "$RR" implement --model m --effort low > "$BASE-prof.out" 2>&1
+want "the worker gets LOOP_PROFILE; the start line prints it" "grep -qx 'profile=explore' '$PE' && grep -q ' profile=explore ' '$BASE-prof.out'"
+CLAUDE_BIN=$REPO/tests/loop/fake-claude.sh FAKE_CLAUDE_SLEEP=1 FAKE_CLAUDE_ENV=$PE LOOP_QUEUE_MODE=off bash "$RR" implement --model m --effort low > /dev/null 2>&1
+want "unset: the worker gets strict" "grep -qx 'profile=strict' '$PE'"
+echo x > work.txt
+RP=$(LOOP_PROFILE=explore bash "$RR" review-package | sed -n 's/^review-package: wrote \([^ ]*\) .*/\1/p')
+want "review package header says explore" "grep -q '^# Profile: explore — review as reviewer.md「探索模式」' '$RP'"
+echo y >> work.txt
+RP=$(bash "$RR" review-package | sed -n 's/^review-package: wrote \([^ ]*\) .*/\1/p')
+want "review package header says strict" "grep -qx '# Profile: strict' '$RP'"
+rm -f work.txt
+ST=$(bash "$RR" settings); R=$?
+want "settings: exit 0, header first" "[ $R = 0 ] && [ \"\$(echo \"\$ST\" | head -1)\" = '| 設定 | 值 | 來源 | 說明 |' ]"
+want "settings: unset LOOP_PROFILE shows the default" "echo \"\$ST\" | grep -qx '| LOOP_PROFILE | strict | 預設 | 模式：strict 嚴謹、explore 探索 |'"
+want "settings: fixed order (LOOP_PROFILE row 3, then the implement model)" "[ \"\$(echo \"\$ST\" | sed -n 3p | cut -d'|' -f2)\" = ' LOOP_PROFILE ' ] && [ \"\$(echo \"\$ST\" | sed -n 4p | cut -d'|' -f2)\" = ' LOOP_MODEL_IMPLEMENT ' ]"
+perl -MJSON::PP -0777 -i -pe '$j = decode_json($_); $j->{env}{LOOP_PROFILE} = "explore"; $j->{env}{LOOP_BUDGET} = "9"; $j->{env}{LOOP_FOO} = "a|b"; $_ = JSON::PP->new->canonical->pretty->encode($j)' .claude/settings.json
+printf '{"env":{"LOOP_BUDGET":"12"}}\n' > .claude/settings.local.json
+ST=$(LOOP_PROFILE=strict bash "$RR" settings)
+want "settings: read from the file, not this process's env" "echo \"\$ST\" | grep -q '^| LOOP_PROFILE | explore | settings.json |'"
+want "settings: settings.local.json wins" "echo \"\$ST\" | grep -q '^| LOOP_BUDGET | 12 | settings.local.json |'"
+want "settings: the repo's own LOOP_ key, pipe escaped" "echo \"\$ST\" | grep -qF '| LOOP_FOO | a\|b | settings.json | 本 repo 自己的 |'"
+want "settings: agents without files, allow rule, marker" "echo \"\$ST\" | grep -q '^| 子代理 reviewer | 沒有這個檔 |' && echo \"\$ST\" | grep -q '^| 允許規則 | 有 |' && echo \"\$ST\" | grep -q '^| 版本標記 .*，一致 |$'"
+mkdir -p .claude/agents; printf -- '---\nname: reviewer\nmodel: m2\neffort: low\ntools: Read\n---\nbody\n' > .claude/agents/reviewer.md
+want "settings: an agent's frontmatter" "bash \"$RR\" settings | grep -qx '| 子代理 reviewer | m2 / low | .claude/agents/reviewer.md | 工具：Read |'"
+want "settings: extra arguments → exit 2" "bash \"$RR\" settings x >/dev/null 2>&1; [ \$? = 2 ]"
 
 echo
 echo "passed=$PASS failed=$FAIL   (sandboxes under $REPO/.sandbox; tests/loop/sandbox.sh --clean removes them)"

@@ -14,6 +14,7 @@
 #   run-round.sh wait-long [--soft SEC] [--poll SEC]                            block until this repo's implement round has run LOOP_ROUND_SOFT minutes
 #   run-round.sh gates [run <tier> [--covered-by T,…] [--note X] -- <cmd…>]   the worker's gate ledger
 #   run-round.sh items <save <ID> -m MSG -- <path…>|drop <ID>|list|commit|reset>   several PLAN items in one round
+#   run-round.sh settings                                            the repo's loop settings as one fixed table (init's report)
 #
 # The repo's allow rule is `Bash(bash <assets>/run-round.sh *)`: Claude Code matches Bash rules as a
 # prefix of the whole command string, so it must start with `bash ` exactly like every call does.
@@ -81,7 +82,8 @@ case "$ROLE" in
   gates) GATES_ARGS=("$@"); set -- ;;  # the worker's gate ledger (.autoloop/gates.log); not options
   review-package) RP_ARGS=("$@"); set -- ;;  # the reviewer's diff file (.autoloop/review/); not options
   items) ITEMS_ARGS=("$@"); set -- ;;  # one round, several PLAN items: per-item patches (.autoloop/items/); not options
-  *) echo "usage: run-round.sh <implement|decide|accept|sweep|check> [--model ID] [--effort L] [--stall SEC] [--wait-max SEC] [--budget USD] [--prompt FILE] [--stalled <round>] | run-round.sh state <key>=<value>... | run-round.sh next [--start] [--exit N] [--hold-timeout] [--ctx PCT] | run-round.sh wait-hold|wait-parked [--idle SEC] [--max SEC] [--poll SEC] | run-round.sh wait-queue [--max SEC] [--poll SEC] | run-round.sh wait-long [--soft SEC] [--poll SEC] | run-round.sh gates [run <tier> [--covered-by T,...] [--note X] -- <command...>] | run-round.sh review-package [--since <tree>] | run-round.sh items <save <ID> -m MSG -- <path...>|drop <ID>|list|commit|reset>" >&2; exit 2 ;;
+  settings) [ $# -eq 0 ] || { echo "usage: run-round.sh settings" >&2; exit 2; } ;;  # read-only: the settings table
+  *) echo "usage: run-round.sh <implement|decide|accept|sweep|check> [--model ID] [--effort L] [--stall SEC] [--wait-max SEC] [--budget USD] [--prompt FILE] [--stalled <round>] | run-round.sh state <key>=<value>... | run-round.sh next [--start] [--exit N] [--hold-timeout] [--ctx PCT] | run-round.sh wait-hold|wait-parked [--idle SEC] [--max SEC] [--poll SEC] | run-round.sh wait-queue [--max SEC] [--poll SEC] | run-round.sh wait-long [--soft SEC] [--poll SEC] | run-round.sh gates [run <tier> [--covered-by T,...] [--note X] -- <command...>] | run-round.sh review-package [--since <tree>] | run-round.sh items <save <ID> -m MSG -- <path...>|drop <ID>|list|commit|reset> | run-round.sh settings" >&2; exit 2 ;;
 esac
 # wait-hold / wait-parked knobs. The protocol fixes them (run.md): a hold counts as abandoned when
 # max(marker mtime, start of the wait) is HOLD_IDLE seconds ago, and the wait gives up after
@@ -115,6 +117,11 @@ ROUND_MAX=${LOOP_ROUND_MAX:-0}
 # CLI reported for the same --model in an earlier round (cached in $STATE/ctx-window). LOOP_WORKER_CTX
 # (percent, default 40) is the line past which a worker starts no further item (implement.md).
 WORKER_CTX=${LOOP_WORKER_CTX:-40}
+# LOOP_PROFILE: strict (default) or explore — how much quality ceremony a round carries (SKILL.md
+# 「模式」). The worker gets it as LOOP_PROFILE; review-package writes it into the package header so
+# the reviewer reads it from what it reviews; check prints profile=. Safety (single writer, STOP,
+# stall kill, budget, no push) is the same in both.
+PROFILE=${LOOP_PROFILE:-strict}
 SOFT_S=""; CAP_S=""   # --soft / --round-max SEC (seconds, for the sandbox cases) override the minutes
 BUDGET=${LOOP_BUDGET:-20}
 BASH_MAX=${LOOP_BASH_MAX:-7200}
@@ -149,8 +156,8 @@ while [ $# -gt 0 ]; do
   esac
 done
 CLAUDE=${CLAUDE_BIN:-$HOME/.local/bin/claude}
-case "$ROLE" in check|state|next|wait-*|gates|review-package|items) ;; *) [ -x "$CLAUDE" ] || { echo "claude CLI not found at $CLAUDE" >&2; exit 2; } ;; esac
-case "$ROLE" in sweep|check|state|next|wait-*|gates|review-package|items) ;; *)
+case "$ROLE" in check|state|next|wait-*|gates|review-package|items|settings) ;; *) [ -x "$CLAUDE" ] || { echo "claude CLI not found at $CLAUDE" >&2; exit 2; } ;; esac
+case "$ROLE" in sweep|check|state|next|wait-*|gates|review-package|items|settings) ;; *)
   [ -f "$PROMPT" ] || { echo "prompt file not found: $PROMPT" >&2; exit 2; }
   R=$(echo "$ROLE" | tr a-z A-Z)
   [ -n "$MODEL" ] && [ -n "$EFFORT" ] || { echo "LOOP_MODEL_$R / LOOP_EFFORT_$R not set (and no --model/--effort): run /autoloop init to choose them" >&2; exit 2; } ;;
@@ -174,6 +181,7 @@ case "$ROLE" in implement|decide|accept)
   [ "$WAIT_MAX" -ge "$STALL" ] || WAIT_MAX=$STALL
   case "$ROUND_SOFT$ROUND_MAX" in *[!0-9]*) echo "LOOP_ROUND_SOFT / LOOP_ROUND_MAX must be whole minutes" >&2; exit 2 ;; esac
   [[ "$WORKER_CTX" =~ ^[1-9][0-9]?$|^100$ ]] || { echo "LOOP_WORKER_CTX must be a percentage 1–100" >&2; exit 2; }
+  case "$PROFILE" in strict|explore) ;; *) echo "LOOP_PROFILE must be strict or explore: $PROFILE" >&2; exit 2 ;; esac
   case "$SOFT_S$CAP_S" in *[!0-9]*) echo "--soft / --round-max must be whole seconds" >&2; exit 2 ;; esac ;;
 esac
 # --stalled <round>: a decision round that also judges the implement round <round> (its log base name,
@@ -711,6 +719,11 @@ if [ "$ROLE" = review-package ]; then
   {
     echo "# Review package: $FROM → working tree $RTREE"
     echo "# HEAD $(git log -1 --format='%h %s' HEAD)"
+    case "$PROFILE" in
+      explore) echo "# Profile: explore — review as reviewer.md「探索模式」says (only what would make later rounds go wrong)." ;;
+      strict) echo "# Profile: strict" ;;
+      *) echo "# Profile: $PROFILE (not strict or explore: review as strict)" ;;
+    esac
     [ "$FROM" = HEAD ] && echo "# Whole slice: every change since HEAD, untracked files included as additions." \
                        || echo "# Fix only: what changed since the review that saw tree $FROM."
     echo; echo "## Files"; git diff --name-status "$FROM" "$RTREE"
@@ -718,6 +731,62 @@ if [ "$ROLE" = review-package ]; then
     echo; echo "## Diff"; git diff -U10 "$FROM" "$RTREE"
   } > "$RPF" || exit 2
   echo "review-package: wrote $RPF from=$FROM tree=$RTREE files=$NF bytes=$(wc -c < "$RPF" | tr -d ' ')"
+  exit 0
+fi
+# settings: every loop setting of this repo as one table in a fixed order, so the report of each init
+# reads the same and two inits can be compared line by line. Values come from the files init writes
+# (.claude/settings.local.json over .claude/settings.json "env"; the agents' frontmatter; the marker),
+# not from this process's environment, which still holds what the session started with. Read-only.
+if [ "$ROLE" = settings ]; then
+  SETTINGS_ROOT=$ROOT SETTINGS_ASSETS=$(marker_field assets) perl -CSD -Mutf8 -MJSON::PP -e '
+    my $root = $ENV{SETTINGS_ROOT}; my (%env, %src);
+    for my $f ("settings.json", "settings.local.json") {   # local last: it wins, as in Claude Code
+      open my $h, "<:raw", "$root/.claude/$f" or next; local $/; my $j = eval { JSON::PP->new->utf8->decode(<$h>) };
+      next unless ref $j eq "HASH" && ref $j->{env} eq "HASH";
+      for (keys %{ $j->{env} }) { $env{$_} = $j->{env}{$_}; $src{$_} = $f }
+    }
+    my @rows = (
+      [LOOP_PROFILE => "strict", "模式：strict 嚴謹、explore 探索"],
+      [LOOP_MODEL_IMPLEMENT => "未設（不能開輪）", "實作輪模型"], [LOOP_EFFORT_IMPLEMENT => "未設（不能開輪）", "實作輪強度"],
+      [LOOP_MODEL_DECIDE => "未設（不能開輪）", "決策輪、驗收輪、resolve、audit 的模型"], [LOOP_EFFORT_DECIDE => "未設（不能開輪）", "同上的強度"],
+      [LOOP_MODEL_MAIN => "未設", "run 主 session 模型"], [LOOP_EFFORT_MAIN => "未設", "run 主 session 強度"],
+      (map { ["LOOP_MODEL_$_" => "跟角色走", "子代理覆寫"], ["LOOP_EFFORT_$_" => "跟角色走", "子代理覆寫"] } qw(REVIEWER DECIDER EXPLORER DOCWRITER VISUAL_QA)),
+      [LOOP_BUDGET => "20", "每輪費用上限（美元）"], [LOOP_STALL => "1800", "沒進展多久算停滯（秒）"],
+      [LOOP_WAIT_MAX => "7200", "只有等待心跳最多撐多久（秒）"], [LOOP_BASH_MAX => "7200", "單次指令上限（秒）"],
+      [LOOP_ROUND_SOFT => "60", "時間檢查點（分鐘，0 關）"], [LOOP_ROUND_MAX => "0", "單輪硬上限（分鐘，0 不設）"],
+      [LOOP_WORKER_CTX => "40", "工作者上下文門檻（%）"], [LOOP_CTX_WINDOW => "自動（照上一輪結果）", "上下文視窗（token）"],
+      [LOOP_GATE_IGNORE => "docs", "算程式碼樹時扣掉的路徑"], [LOOP_GATE_REUSE_MAX => "24", "gate PASS 沿用多久（小時）"],
+      [LOOP_GATE_EXCLUSIVE => "無", "到期那輪要獨占整機的 gate 級別"], [LOOP_PRODUCT_IDS => "無（沒有大局提醒）", "產品項目 ID 的 regex"],
+      [LOOP_PROPOSAL_TTL => "7", "提案擱置前放幾天"], [LOOP_QUEUE_MODE => "共用（標 [獨占] 的那輪獨占）", "整機槽位"],
+      [LOOP_QUEUE_RES => "無", "每輪都鎖的裝置"], [LOOP_MACHINE_DIR => "~/.cache/autoloop", "槽位目錄"],
+      [LOOP_SWEEP_PATTERN => "內建清單", "每輪結束清掉的程序"], [LOOP_BACKGROUND_TASKS => "關", "工作者能不能用背景"],
+      [LOOP_NOTIFY_CMD => "無（桌面 app 推播）", "通知指令"], [LOOP_LOG_DIR => "docs/progress/log", "切片記錄目錄"],
+      [LOOP_ACCEPT_DIR => "docs/progress/accept", "驗收報告目錄"], [LOOP_PLAN_FILE => "docs/progress/PLAN.md", "PLAN"],
+      [LOOP_STATUS_FILE => "docs/progress/STATUS.md", "STATUS"], [LOOP_NEEDS_USER => "docs/progress/NEEDS-USER.md", "NEEDS-USER"],
+    );
+    my %known = map { $_->[0] => 1 } @rows;
+    my $cell = sub { my $v = shift // ""; $v =~ s/\|/\\|/g; $v =~ s/\n/ /g; $v };
+    print "| 設定 | 值 | 來源 | 說明 |\n|---|---|---|---|\n";
+    for my $r (@rows) { my ($k, $d, $why) = @$r;
+      if (exists $env{$k}) { printf "| %s | %s | %s | %s |\n", $k, $cell->($env{$k}), $src{$k}, $why }
+      else { printf "| %s | %s | 預設 | %s |\n", $k, $d, $why } }
+    for my $k (sort grep { /^LOOP_/ && !$known{$_} } keys %env) { printf "| %s | %s | %s | 本 repo 自己的 |\n", $k, $cell->($env{$k}), $src{$k} }
+    for my $a (qw(reviewer decider explorer doc-writer visual-qa)) {
+      my $f = "$root/.claude/agents/$a.md";
+      if (open my $h, "<", $f) { local $/; my $t = <$h>; my ($fm) = $t =~ /\A---
+(.*?)
+---/s; $fm //= "";
+        my ($m) = $fm =~ /^model:\s*(\S+)/m; my ($e) = $fm =~ /^effort:\s*(\S+)/m; my ($tl) = $fm =~ /^tools:\s*(.+)$/m;
+        printf "| 子代理 %s | %s / %s | .claude/agents/%s.md | 工具：%s |\n", $a, $m // "沒寫", $e // "沒寫", $a, $cell->($tl // "沒寫") }
+      else { printf "| 子代理 %s | 沒有這個檔 | — | %s |\n", $a, $a eq "visual-qa" ? "只有有畫面的 repo 才建" : "實作輪會拿到通用子代理" } }
+    my $asset = $ENV{SETTINGS_ASSETS} // ""; my $rule = "Bash(bash $asset/run-round.sh *)"; my $has = "沒有";
+    if (open my $h, "<:raw", "$root/.claude/settings.json") { local $/; my $j = eval { JSON::PP->new->utf8->decode(<$h>) };
+      my $al = ref $j eq "HASH" && ref $j->{permissions} eq "HASH" ? $j->{permissions}{allow} : undef;
+      $has = "有" if ref $al eq "ARRAY" && grep { $_ eq $rule } @$al }
+    printf "| 允許規則 | %s | .claude/settings.json | %s |\n", $has, $cell->($asset ? $rule : "標記檔沒有 assets");
+  '
+  printf '| 版本標記 | %s / %s | .claude/autoloop.json | skill 是 %s / %s%s |\n' "${MV:-none}" "$MB" "$VERSION" "$BUILD" \
+    "$( [ "${MV:-none}/$MB" = "$VERSION/$BUILD" ] && echo '，一致' || echo '，不一致：要重跑 init')"
   exit 0
 fi
 # next: the run main session's decision table, in next.pl so it is code (testable, immune to context
@@ -951,7 +1020,8 @@ if [ "$ROLE" = check ]; then  # init's diagnosis: same rules as a real round, no
     print @w ? join(" ", @w) : "ok"' "$ROOT/.claude/settings.local.json" "$ROOT/.claude/settings.json" 2>/dev/null || echo "?")
   sweep dry
   MK=missing; [ -f "$MARKER" ] && MK="${MV:-none}/$MB"
-  echo "check: version=$VERSION build=$BUILD marker=$MK root=$ROOT perl=$P claude=$C bgtasks=$BGTASKS round-running=$B round-phase=[$(phase_view)] loop-lock=$L stop=$S hold=$H hold-session=$HS parked=$K ignored=$IGN models=[$M] agents=[$AG] waits=[$WT] open=[$O] new-ids=[$NI] resolved=$RS next=$NX rounds=$RNS accept=$AC pending=$PN answered=${AN:-0} recent=[$RC] dirty=$D ctx=$CX compacted=$CC reread=$RD machine=[mode:$QM gate:$QG $MS] res=[$QRV] would-kill=[${KILLED# }]"
+  PF=$PROFILE; case "$PF" in strict|explore) ;; *) PF="invalid($PF)" ;; esac
+  echo "check: version=$VERSION build=$BUILD marker=$MK root=$ROOT perl=$P claude=$C bgtasks=$BGTASKS round-running=$B round-phase=[$(phase_view)] loop-lock=$L stop=$S hold=$H hold-session=$HS parked=$K ignored=$IGN models=[$M] profile=$PF agents=[$AG] waits=[$WT] open=[$O] new-ids=[$NI] resolved=$RS next=$NX rounds=$RNS accept=$AC pending=$PN answered=${AN:-0} recent=[$RC] dirty=$D ctx=$CX compacted=$CC reread=$RD machine=[mode:$QM gate:$QG $MS] res=[$QRV] would-kill=[${KILLED# }]"
   [ "$WT" = ok ] || [ "$WT" = '?' ] || echo "warn: wait limit at or above the stall window: $WT — a repo script waiting that long without writing \$LOOP_WAIT_BEAT is killed as stalled (LOOP_STALL); past LOOP_WAIT_MAX it is killed even with the heartbeat. Make the script write the heartbeat while it waits, or lower its limit."
   [ "$RD" = yes ] && echo "reread: this session was compacted (compacted=$CC, main.json records $RC0). Before anything else: Read $LOOP_HOME/run.md in full and follow its section 上下文被壓縮之後 (reload the desktop-app tools, restore heldDecision/errStreak/ctxNotified from .autoloop/main.json, then record compacted=$CC with the state subcommand)."
   exit 0
@@ -1092,14 +1162,14 @@ rm -f "$BEAT"
 # LOOP_RUNNER is this script, for the worker's `gates` calls; LOOP_WAIT_BEAT is the wait heartbeat.
 [ -n "$SOFT_S" ] || SOFT_S=$(( ROUND_SOFT * 60 )); [ -n "$CAP_S" ] || CAP_S=$(( ROUND_MAX * 60 ))
 CTXWIN=${LOOP_CTX_WINDOW:-$(awk -v m="$MODEL" '$1 == m { w = $2 } END { print w }' "$STATE/ctx-window" 2>/dev/null)}
-LOOP_CTX_WINDOW=$CTXWIN LOOP_WORKER_CTX=$WORKER_CTX LOOP_ROUND_START=$START LOOP_ROUND_SOFT=$(( SOFT_S / 60 )) LOOP_WAIT_BEAT=$BEAT LOOP_MACHINE_SLOT=$QMODE LOOP_MACHINE_RES=$QRES LOOP_RUNNER=$LOOP_HOME/run-round.sh perl -e 'setpgrp(0,0); exec @ARGV or die "exec: $!"' -- \
+LOOP_PROFILE=$PROFILE LOOP_CTX_WINDOW=$CTXWIN LOOP_WORKER_CTX=$WORKER_CTX LOOP_ROUND_START=$START LOOP_ROUND_SOFT=$(( SOFT_S / 60 )) LOOP_WAIT_BEAT=$BEAT LOOP_MACHINE_SLOT=$QMODE LOOP_MACHINE_RES=$QRES LOOP_RUNNER=$LOOP_HOME/run-round.sh perl -e 'setpgrp(0,0); exec @ARGV or die "exec: $!"' -- \
   "$CLAUDE" -p "$PROMPT_TEXT" ${SID_ARGS[@]+"${SID_ARGS[@]}"} \
   --permission-mode auto --permission-prompts none \
   --model "$MODEL" --effort "$EFFORT" --max-budget-usd "$BUDGET" \
   --output-format json > "$OUT" 2> "$ERR" < /dev/null 9>&- 10>&- 11>&- 12>&- 13>&- 14>&- 15>&- 16>&- 17>&- &
 PID=$!
 set_phase running "$START" mode=$QMODE res=${QRES:-none} item=$ITEM queued=${QUEUED}s
-echo "round started: role=$ROLE model=$MODEL effort=$EFFORT pid=$PID item=$ITEM stall=${STALL}s wait-max=${WAIT_MAX}s soft=${SOFT_S}s cap=${CAP_S}s budget=\$$BUDGET bgtasks=$BGTASKS bash-max=$(( BASH_MAX_TIMEOUT_MS / 1000 ))s slot=$QMODE queued=${QUEUED}s res=${QRES:-none} session=${SID:-unknown} ctx-window=${CTXWIN:-?} worker-ctx=${WORKER_CTX}% log=$OUT"
+echo "round started: role=$ROLE model=$MODEL effort=$EFFORT pid=$PID item=$ITEM stall=${STALL}s wait-max=${WAIT_MAX}s soft=${SOFT_S}s cap=${CAP_S}s budget=\$$BUDGET bgtasks=$BGTASKS bash-max=$(( BASH_MAX_TIMEOUT_MS / 1000 ))s slot=$QMODE queued=${QUEUED}s res=${QRES:-none} session=${SID:-unknown} ctx-window=${CTXWIN:-?} worker-ctx=${WORKER_CTX}% profile=$PROFILE log=$OUT"
 # If this script is stopped (TaskStop, Ctrl-C, kill), take the worker group down with it.
 # The stopper (TaskStop) may SIGKILL this script moments after the TERM, so do the
 # cheap, important things first: free the locks and write the summary; sweep last.
