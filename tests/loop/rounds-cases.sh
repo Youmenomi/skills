@@ -1,0 +1,101 @@
+#!/bin/bash
+# rounds-cases.sh — script-layer cases 105 and 106 of tests/loop/CASES.md (one round, several PLAN items),
+# automated. 105: `check`'s next=/rounds=/machine=/res= from PLAN `- 同輪：` groups. 106: `run-round.sh items`
+# (save / list / drop / commit / reset) in throwaway git repos. Never calls claude. Exit 0 = all passed.
+#
+#   tests/loop/rounds-cases.sh           # a few seconds
+#   tests/loop/sandbox.sh --clean        # afterwards, removes the sandboxes it made
+set -u
+REPO=$(cd "$(dirname "$0")/../.." && pwd)
+RR=$REPO/skills/autoloop/assets/run-round.sh
+TS=$(date +%Y%m%d-%H%M%S)
+BASE=$REPO/.sandbox/rounds-$TS
+unset LOOP_QUEUE_MODE LOOP_QUEUE_RES LOOP_GATE_EXCLUSIVE LOOP_PLAN_FILE CLAUDE_CODE_SESSION_ID
+FAIL=0; PASS=0
+ok()   { PASS=$(( PASS + 1 )); echo "  ok   $1"; }
+bad()  { FAIL=$(( FAIL + 1 )); echo "  FAIL $1"; }
+want() { if eval "$2"; then ok "$1"; else bad "$1 — [$2]"; fi; }
+field() { bash "$RR" check | grep -oE "(^| )$1=(\[[^]]*\]|[^ ]+)" | sed "s/^ //; s/^$1=//"; }   # field <name>: one check field
+
+echo "== 105 check: same-round groups"
+bash "$REPO/tests/loop/sandbox.sh" "rounds-$TS-plan" >/dev/null || exit 1
+cd "$REPO/.sandbox/rounds-$TS-plan" || exit 1
+P=docs/progress/PLAN.md
+plan() { printf '# PLAN\n\n' > $P; for x in "$@"; do printf '%b\n\n' "$x" >> $P; done; }   # plan "<item>" …: one item per argument
+plan "### T-01 a — TODO" "### T-02 b — TODO" "### T-03 c — TODO" "### T-04 d — TODO"
+want "no 同輪: one item per round" "[ \"\$(field next)\" = T-01 ] && [ \"\$(field rounds)\" = '[4: T-01 T-02 T-03 T-04]' ]"
+plan "### T-01 a — TODO\n- 同輪：T-02、T-03" "### T-02 b — TODO\n- 同輪：T-01、T-03" "### T-03 c — TODO\n- 同輪：T-01、T-02" "### T-04 d — TODO"
+want "group of three: next and rounds" "[ \"\$(field next)\" = T-01+T-02+T-03 ] && [ \"\$(field rounds)\" = '[2: T-01+T-02+T-03 T-04]' ]"
+plan "### T-01 a — TODO" "### T-02 b — TODO\n- 同輪：T-01" "### T-03 c — TODO"
+want "relation read both ways (only T-02 names T-01)" "[ \"\$(field next)\" = T-01+T-02 ]"
+plan "### T-01 a — TODO\n- 同輪：T-03" "### T-02 b — TODO" "### T-03 c — TODO\n- 同輪：T-01"
+want "member placed apart is not taken" "[ \"\$(field next)\" = T-01 ] && [ \"\$(field rounds)\" = '[3: T-01 T-02 T-03]' ]"
+plan "### T-01 a — TODO\n- 同輪：T-02、T-03" "### T-02 b — DONE\n- 同輪：T-01、T-03" "### T-03 c — TODO\n- 同輪：T-01、T-02" "### T-04 d — TODO"
+want "DONE member stepped over" "[ \"\$(field next)\" = T-01+T-03 ]"
+plan "### T-01 a — DONE\n- 同輪：T-02" "### T-02 b — TODO\n- 同輪：T-01"
+want "first member DONE: the rest is the round" "[ \"\$(field next)\" = T-02 ] && [ \"\$(field rounds)\" = '[1: T-02]' ]"
+plan "### T-01 a — TODO\n- 同輪：T-02（同一個建置，不是 T-03）" "### T-02 b — TODO" "### T-03 c — TODO"
+want "ID inside the note is not a member" "[ \"\$(field next)\" = T-01+T-02 ]"
+plan "### T-01 a — TODO\n- 同輪：T-02\n- 獨占：手機" "### T-02 b [獨占] [獨占:平板] — TODO" "### T-03 c — TODO"
+want "group mode: a member's [獨占] makes the round exclusive" "[[ \"\$(field machine)\" == '[mode:exclusive'* ]]"
+want "group resources: the union" "[[ \"\$(field res)\" == *平板* ]] && [[ \"\$(field res)\" == *手機* ]]"
+plan "### T-01 a — TODO\n- 同輪：T-02" "### T-02 b [共用] — TODO"
+want "group mode shared when a member says so" "[[ \"\$(field machine)\" == '[mode:shared'* ]]"
+plan "### T-01 a — DONE" "### T-02 b — BLOCKED"
+want "no TODO: next=none rounds=0" "[ \"\$(field next)\" = none ] && [ \"\$(field rounds)\" = '[0:]' ]"
+plan "### T-01 a — TODO\n- 狀態：TODO" "### T-02 b\n- 狀態：TODO\n- 同輪：T-01" "### T-03 c — BLOCKED\n- 同輪：T-04" "### T-04 d — TODO"
+want "status line items; BLOCKED head not a round" "[ \"\$(field next)\" = T-01+T-02 ] && [ \"\$(field rounds)\" = '[2: T-01+T-02 T-04]' ]"
+
+echo "== 106 items: save, drop, commit"
+mkrepo() {  # mkrepo <name>
+  local d=$BASE/$1; mkdir -p "$d/src" && cd "$d" || exit 1
+  git init -q; git config user.name t; git config user.email t@l; printf '.autoloop/\n' > .gitignore
+  printf '1\n2\n3\n4\n5\n6\n7\n8\n9\n' > src/a; echo b > src/b
+  git add -A; git commit -qm init
+}
+IT() { bash "$RR" items "$@"; }
+mkrepo a
+sed -i '' 's/^2$/two/' src/a; echo new > src/n
+OUT=$(IT save A -m "feat: A" -- src/a src/n); RC=$?
+want "save A: exit 0, two files, staged" "[ $RC -eq 0 ] && echo \"\$OUT\" | grep -q 'files=2' && [ \"\$(git diff --cached --name-only | tr '\n' ' ')\" = 'src/a src/n ' ]"
+sed -i '' 's/^8$/eight/' src/a; echo bb > src/b
+IT save B -m "feat: B" -- src/a src/b >/dev/null
+want "save B: only B's change in its patch" "grep -q '^+eight' .autoloop/items/02-B.patch && ! grep -q '^+two' .autoloop/items/02-B.patch"
+want "list: two in order" "[ \"\$(IT list | grep -c '^item:')\" = 2 ] && IT list | head -1 | grep -q 'item: A '"
+OUT=$(IT save C -m x -- src/b); RC=$?
+want "save with nothing new: exit 3" "[ $RC -eq 3 ]"
+want "review-package still sees everything since HEAD" "bash \"$RR\" review-package | grep -q 'files=3'"
+sed -i '' 's/^5$/five/' src/a   # a review fix, not saved
+OUT=$(IT commit); RC=$?
+want "commit: two commits in order" "[ $RC -eq 0 ] && [ \"\$(git log --format=%s -2 | tr '\n' '|')\" = 'feat: B|feat: A|' ]"
+want "commit A has A's change only" "git show HEAD~1:src/a | grep -qx two && git show HEAD~1:src/a | grep -qx 8 && git show HEAD~1:src/n | grep -qx new"
+want "commit B adds B on top" "git show HEAD:src/a | grep -qx eight && git show HEAD:src/b | grep -qx bb"
+want "the unsaved fix is left for the writer" "echo \"\$OUT\" | grep -q 'left in the working tree: 1 path' && git diff --name-only | grep -qx src/a && grep -qx five src/a"
+want "records gone after commit" "[ \"\$(IT list)\" = 'items: none' ]"
+
+mkrepo b
+sed -i '' 's/^2$/two/' src/a; echo new > src/n; IT save A -m A -- src/a src/n >/dev/null
+echo bb > src/b; IT save B -m B -- src/b >/dev/null
+OUT=$(IT drop A); RC=$?
+want "drop A: exit 0, its change gone from tree and index" "[ $RC -eq 0 ] && grep -qx 2 src/a && [ ! -e src/n ] && ! git diff --cached --name-only | grep -q 'src/[an]'"
+want "drop A: B untouched and still saved" "grep -qx bb src/b && git diff --cached --name-only | grep -qx src/b && [ \"\$(IT list | grep -c '^item:')\" = 1 ]"
+want "drop A: patch kept under dropped/" "ls .autoloop/items/dropped/*-01-A.patch >/dev/null 2>&1 && echo \"\$OUT\" | grep -q 'dropped A'"
+want "drop unknown: exit 3" "IT drop Z >/dev/null; [ \$? -eq 3 ]"
+
+mkrepo c
+sed -i '' 's/^2$/two/' src/a; IT save A -m A -- src/a >/dev/null
+sed -i '' 's/^two$/TWO/' src/a; IT save B -m B -- src/a >/dev/null
+OUT=$(IT drop A); RC=$?
+want "drop under a later item on the same line: exit 4, nothing changed" "[ $RC -eq 4 ] && grep -qx TWO src/a && [ \"\$(IT list | grep -c '^item:')\" = 2 ]"
+
+mkrepo d
+sed -i '' 's/^2$/two/' src/a; IT save A -m A -- src/a >/dev/null
+echo bb > src/b; IT save B -m B -- src/b >/dev/null
+git commit -qm "A by hand" -- src/a   # as after a hook refused items' message for A
+OUT=$(IT commit); RC=$?
+want "an item committed by hand is skipped, the rest committed" "[ $RC -eq 0 ] && echo \"\$OUT\" | grep -q 'A already committed' && [ \"\$(git log --format=%s -2 | tr '\n' '|')\" = 'B|A by hand|' ]"
+want "reset: forgets records" "IT reset >/dev/null; [ \"\$(IT list)\" = 'items: none' ]"
+
+echo
+echo "passed=$PASS failed=$FAIL   (sandboxes under $REPO/.sandbox; tests/loop/sandbox.sh --clean removes them)"
+[ "$FAIL" = 0 ]

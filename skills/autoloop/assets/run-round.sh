@@ -12,6 +12,7 @@
 #   run-round.sh wait-parked [--max SEC] [--poll SEC]                block until .autoloop/parked is gone
 #   run-round.sh wait-queue [--max SEC] [--poll SEC]                 block until this repo's round is past the queue
 #   run-round.sh gates [run <tier> [--covered-by T,…] [--note X] -- <cmd…>]   the worker's gate ledger
+#   run-round.sh items <save <ID> -m MSG -- <path…>|drop <ID>|list|commit|reset>   several PLAN items in one round
 #
 # The repo's allow rule is `Bash(bash <assets>/run-round.sh *)`: Claude Code matches Bash rules as a
 # prefix of the whole command string, so it must start with `bash ` exactly like every call does.
@@ -74,7 +75,8 @@ case "$ROLE" in
   wait-queue) ;;  # block until this repo's implement round is past the machine queue (exit 0); read-only
   gates) GATES_ARGS=("$@"); set -- ;;  # the worker's gate ledger (.autoloop/gates.log); not options
   review-package) RP_ARGS=("$@"); set -- ;;  # the reviewer's diff file (.autoloop/review/); not options
-  *) echo "usage: run-round.sh <implement|decide|sweep|check> [--model ID] [--effort L] [--stall SEC] [--wait-max SEC] [--budget USD] [--prompt FILE] [--stalled <round>] | run-round.sh state <key>=<value>... | run-round.sh next [--start] [--exit N] [--hold-timeout] [--ctx PCT] | run-round.sh wait-hold|wait-parked [--idle SEC] [--max SEC] [--poll SEC] | run-round.sh wait-queue [--max SEC] [--poll SEC] | run-round.sh gates [run <tier> [--covered-by T,...] [--note X] -- <command...>] | run-round.sh review-package [--since <tree>]" >&2; exit 2 ;;
+  items) ITEMS_ARGS=("$@"); set -- ;;  # one round, several PLAN items: per-item patches (.autoloop/items/); not options
+  *) echo "usage: run-round.sh <implement|decide|sweep|check> [--model ID] [--effort L] [--stall SEC] [--wait-max SEC] [--budget USD] [--prompt FILE] [--stalled <round>] | run-round.sh state <key>=<value>... | run-round.sh next [--start] [--exit N] [--hold-timeout] [--ctx PCT] | run-round.sh wait-hold|wait-parked [--idle SEC] [--max SEC] [--poll SEC] | run-round.sh wait-queue [--max SEC] [--poll SEC] | run-round.sh gates [run <tier> [--covered-by T,...] [--note X] -- <command...>] | run-round.sh review-package [--since <tree>] | run-round.sh items <save <ID> -m MSG -- <path...>|drop <ID>|list|commit|reset>" >&2; exit 2 ;;
 esac
 # wait-hold / wait-parked knobs. The protocol fixes them (run.md): a hold counts as abandoned when
 # max(marker mtime, start of the wait) is HOLD_IDLE seconds ago, and the wait gives up after
@@ -125,8 +127,8 @@ while [ $# -gt 0 ]; do
   esac
 done
 CLAUDE=${CLAUDE_BIN:-$HOME/.local/bin/claude}
-case "$ROLE" in check|state|next|wait-*|gates|review-package) ;; *) [ -x "$CLAUDE" ] || { echo "claude CLI not found at $CLAUDE" >&2; exit 2; } ;; esac
-case "$ROLE" in sweep|check|state|next|wait-*|gates|review-package) ;; *)
+case "$ROLE" in check|state|next|wait-*|gates|review-package|items) ;; *) [ -x "$CLAUDE" ] || { echo "claude CLI not found at $CLAUDE" >&2; exit 2; } ;; esac
+case "$ROLE" in sweep|check|state|next|wait-*|gates|review-package|items) ;; *)
   [ -f "$PROMPT" ] || { echo "prompt file not found: $PROMPT" >&2; exit 2; }
   R=$(echo "$ROLE" | tr a-z A-Z)
   [ -n "$MODEL" ] && [ -n "$EFFORT" ] || { echo "LOOP_MODEL_$R / LOOP_EFFORT_$R not set (and no --model/--effort): run /autoloop init to choose them" >&2; exit 2; } ;;
@@ -195,26 +197,53 @@ PARKED=$STATE/parked
 # waiting for the phone holds no machine slot an exclusive round would wait for.
 MDIR=${LOOP_MACHINE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/autoloop}
 PL=$ROOT/${LOOP_PLAN_FILE:-docs/progress/PLAN.md}
-plan_next() {  # "<ID>|<mode>|<resources>" of the topmost TODO item in PLAN (BLOCKED/DONE skipped); mode "" without a tag.
-  # The status is the last TODO/DONE/BLOCKED word in the heading after the ID (the ID itself never
-  # counts: OPS-X-BLOCKED is an ID, not a status), or, for a heading without one, the item's own
-  # `- 狀態：TODO` (`- status: TODO`) line below it (some repos keep the status there). A word inside
-  # （…）/(…) is a note, not the status: `— TODO（原 BLOCKED）` is TODO.
+plan_next() {  # "<ID>[+<ID>…]|<mode>|<resources>" of the next implement round: the topmost TODO item in PLAN (BLOCKED/DONE skipped) and its same-round group; mode "" without a tag.
+  plan_scan next
+}
+plan_rounds() {  # "<N>|<round> <round> …" the rounds not started yet: TODO items, each same-round group counted once (a round is "A+B")
+  plan_scan rounds
+}
+plan_scan() {
+  # Items: a heading `## <ID> …` (2–4 #). The status is the last TODO/DONE/BLOCKED word in the heading after
+  # the ID (the ID itself never counts: OPS-X-BLOCKED is an ID, not a status), or, for a heading without
+  # one, the item's own `- 狀態：TODO` (`- status: TODO`) line below it (some repos keep the status there).
+  # A word inside （…）/(…) is a note, not the status: `— TODO（原 BLOCKED）` is TODO.
   # The mode is a [獨占]/[共用] tag in the heading, else the item's `- 獨占：是|否` (`- exclusive: yes|no`)
   # field (for repos whose validator treats the whole heading as the ID). Resources (comma list, sorted,
   # ASCII lowercased) are the names in [獨占:<names>] tags and in a field whose value is not 是/否
   # (`- 獨占：手機`); the name 整機 (machine) in either means the machine slot exclusive.
-  perl -CSD -Mutf8 -ne '
-    sub names { my $fm; for (grep { length } split /[\s,，、]+/, shift) { if (/^(整機|整机|machine)$/i) { $fm = "exclusive" } else { $r{lc $_} = 1 } } $fm }
-    if (/^#{2,4}\s+(\S+)/) { &emit; my $i = $1; ($id, $st, $m, $fm) = ($i, "", /\[(獨占|独占|exclusive)\]/i ? "exclusive" : /\[(共用|shared)\]/i ? "shared" : "", ""); %r = ();
-      while (/\[(?:獨占|独占|exclusive)\s*[:：]\s*([^\]]*)\]/gi) { my $x = names($1); $m ||= $x if $x }
-      (my $rest = $_) =~ s/^#{2,4}\s+\S+//; $rest =~ s/（[^）]*）|\([^)]*\)//g; my @w = $rest =~ /\b(TODO|DONE|BLOCKED)\b/g; $st = $w[-1] if @w; $hs = @w ? 1 : 0; next }
-    next unless defined $id;
-    $st = $1 if !$hs && /^\s*[-*]\s*(?:狀態|状态|status)\s*[:：]\s*\**(TODO|DONE|BLOCKED)\b/i;
-    if (/^\s*[-*]\s*(?:獨占|独占|exclusive)\s*[:：]\s*\**(.*)/i) { my $v = $1; $v =~ s/\*+//g;
-      if ($v =~ /^(是|yes|true|y|1)\b/i) { $fm = "exclusive" } elsif ($v =~ /^(否|no|false|n|0)\b/i) { $fm = "shared" }
-      else { $v =~ s/[（(].*//; my $x = names($v); $fm = $x if $x } }   # (a parenthesised note after the names is not a name)
-    END { &emit } sub emit { if (defined $id && $st eq "TODO") { print "$id|" . ($m ne "" ? $m : $fm) . "|" . join(",", sort keys %r); undef $id; exit } }' "$PL" 2>/dev/null
+  # Same round (SKILL.md 排輪): `- 同輪：<ID>、<ID>（note）` (`- same-round:`) names the other members; the
+  # relation is read both ways. A round is a TODO item plus the members that follow it directly in PLAN
+  # order — DONE/BLOCKED members are stepped over, any other item ends the round (a member placed apart
+  # is not taken: it gets its own round). The round's mode is exclusive if any member is, else shared if
+  # any member says so; its resources are the union.
+  perl -CSD -Mutf8 -e '
+    my $want = shift; my (@it, %ix, $cur, $hs);
+    sub names { my ($x, $v) = @_; my $fm; for (grep { length } split /[\s,，、]+/, $v) { if (/^(整機|整机|machine)$/i) { $fm = "exclusive" } else { $x->{res}{lc $_} = 1 } } $fm }
+    while (<>) {
+      if (/^#{2,4}\s+(\S+)/) { my $i = $1; $cur = { id => $i, st => "", m => /\[(獨占|独占|exclusive)\]/i ? "exclusive" : /\[(共用|shared)\]/i ? "shared" : "", fm => "", res => {}, grp => [] };
+        while (/\[(?:獨占|独占|exclusive)\s*[:：]\s*([^\]]*)\]/gi) { my $x = names($cur, $1); $cur->{m} ||= $x if $x }
+        (my $rest = $_) =~ s/^#{2,4}\s+\S+//; $rest =~ s/（[^）]*）|\([^)]*\)//g; my @w = $rest =~ /\b(TODO|DONE|BLOCKED)\b/g; $cur->{st} = $w[-1] if @w; $hs = @w ? 1 : 0;
+        $ix{$i} //= scalar @it; push @it, $cur; next }
+      next unless $cur;
+      $cur->{st} = $1 if !$hs && /^\s*[-*]\s*(?:狀態|状态|status)\s*[:：]\s*\**(TODO|DONE|BLOCKED)\b/i;
+      if (/^\s*[-*]\s*(?:獨占|独占|exclusive)\s*[:：]\s*\**(.*)/i) { my $v = $1; $v =~ s/\*+//g;
+        if ($v =~ /^(是|yes|true|y|1)\b/i) { $cur->{fm} = "exclusive" } elsif ($v =~ /^(否|no|false|n|0)\b/i) { $cur->{fm} = "shared" }
+        else { $v =~ s/[（(].*//; my $x = names($cur, $v); $cur->{fm} = $x if $x } }   # (a parenthesised note after the names is not a name)
+      if (/^\s*[-*]\s*(?:同輪|同轮|same[- ]round)\s*[:：]\s*\**(.*)/i) { my $v = $1; $v =~ s/\*+//g; $v =~ s/[（(].*//; push @{$cur->{grp}}, grep { length } split /[\s,，、]+/, $v }
+    }
+    my %rel; for my $x (@it) { for (@{$x->{grp}}) { $rel{$x->{id}}{$_} = 1; $rel{$_}{$x->{id}} = 1 } }
+    sub round { my $k = shift; my $h = $it[$k]; my @m = ($k);
+      my %g = ($h->{id} => 1); for (my $j = $k + 1; $j < @it; $j++) { my $y = $it[$j]; last unless grep { $rel{$_}{$y->{id}} } keys %g; $g{$y->{id}} = 1; push @m, $j if $y->{st} eq "TODO" }
+      @m }
+    sub label { join "+", map { $it[$_]{id} } @_ }
+    if ($want eq "next") {
+      for my $k (0 .. $#it) { next unless $it[$k]{st} eq "TODO"; my @m = round($k); my (%r, $mode);
+        for (@m) { my $x = $it[$_]; my $md = $x->{m} ne "" ? $x->{m} : $x->{fm}; $mode = "exclusive" if $md eq "exclusive"; $mode //= "shared" if $md eq "shared"; $r{$_} = 1 for keys %{$x->{res}} }
+        print label(@m) . "|" . ($mode // "") . "|" . join(",", sort keys %r); exit }
+    } else {
+      my (%seen, @r); for my $k (0 .. $#it) { next if $seen{$k} || $it[$k]{st} ne "TODO"; my @m = round($k); $seen{$_} = 1 for @m; push @r, label(@m) }
+      print scalar(@r) . "|@r" }' "$1" "$PL" 2>/dev/null
 }
 queue_mode() {  # resolved mode (may be an invalid value: the caller reports it)
   # --mode decides alone. Otherwise the PLAN item's tag, else LOOP_QUEUE_MODE, else shared — and then
@@ -512,6 +541,81 @@ fi
 # printed) it is only what changed since that review: the fix, for the scoped re-review.
 # Prints `review-package: wrote <path> from=<rev> tree=<hash> files=<n> bytes=<n>`; exit 3 when
 # there is nothing to review. Writes only .autoloop/review/; the index, HEAD and the tree are untouched.
+# items: one round, several PLAN items (SKILL.md 排輪; - 同輪：). Nothing is committed before the round's
+# one review (review-package diffs HEAD against the working tree), so each item's change is kept apart
+# as a patch while the round goes on and committed item by item once the review has passed:
+#   items save <ID> -m <msg> -- <path…>  this item's change for those paths (working tree against the index,
+#                                       untracked files included) → .autoloop/items/NN-<ID>.patch, then staged.
+#                                       Save again after more edits to the same item: a further patch.
+#   items drop <ID>                     take the item out of the round: its patches reversed off the index
+#                                       and the working tree (all checked first; nothing changes on a conflict)
+#                                       and kept under .autoloop/items/dropped/ for the slice record
+#   items list                          the saved patches in order
+#   items commit                        unstage everything, then per saved patch in order: apply it to the
+#                                       index and commit it with its message (hooks run as usual). What is
+#                                       left in the working tree afterwards — review fixes, docs — is the
+#                                       writer's to commit. Prints `items: committed <ID> <hash>` per commit.
+#   items reset                         forget the saved patches (index and working tree untouched)
+# Between saves the writer stages nothing itself: each patch is relative to the index the previous saves left.
+# Exit 0 done, 2 usage, 3 nothing to save / nothing saved / unknown ID, 4 a patch or commit did not go through.
+if [ "$ROLE" = items ]; then
+  IUSAGE="usage: run-round.sh items <save <ID> -m MSG -- <path...>|drop <ID>|list|commit|reset>"
+  ID_DIR=$STATE/items; ORD=$ID_DIR/order
+  git rev-parse --verify -q HEAD >/dev/null || { echo "items: no commit yet in $ROOT" >&2; exit 2; }
+  set -- "${ITEMS_ARGS[@]}"; SUB=${1:-}; shift || true
+  case "$SUB" in
+    save)
+      IID=${1:-}; shift || true; IMSG=""
+      [ "${1:-}" = -m ] && { IMSG=${2:-}; shift 2 || true; }
+      [ "${1:-}" = -- ] && shift
+      [ -n "$IID" ] && [ -n "$IMSG" ] && [ $# -gt 0 ] || { echo "$IUSAGE" >&2; exit 2; }
+      case "$IID" in */*|*[[:space:]]*) echo "items: bad ID '$IID'" >&2; exit 2 ;; esac
+      mkdir -p "$ID_DIR" || exit 2
+      git ls-files -z --others --exclude-standard -- "$@" | xargs -0 git add -N -- 2>/dev/null
+      N=$(( $( [ -f "$ORD" ] && wc -l < "$ORD" || echo 0 ) + 1 )); NN=$(printf %02d "$N")
+      PF=$ID_DIR/$NN-$IID.patch
+      git diff --binary -- "$@" > "$PF" || { rm -f "$PF"; exit 2; }
+      [ -s "$PF" ] || { rm -f "$PF"; echo "items: nothing to save for $IID in: $*"; exit 3; }
+      git add -A -- "$@" || { rm -f "$PF"; echo "items: could not stage $*" >&2; exit 4; }
+      printf '%s\t%s\t%s\n' "$NN" "$IID" "$IMSG" >> "$ORD"
+      echo "items: saved $IID $PF files=$(grep -c '^diff --git' "$PF")"; exit 0 ;;
+    list)
+      [ -s "$ORD" ] || { echo "items: none"; exit 0; }
+      while IFS=$'\t' read -r NN IID IMSG; do echo "item: $IID patch=$ID_DIR/$NN-$IID.patch files=$(grep -c '^diff --git' "$ID_DIR/$NN-$IID.patch") msg=$IMSG"; done < "$ORD"
+      ls "$ID_DIR"/dropped/*.patch 2>/dev/null | sed 's/^/dropped: /'; exit 0 ;;
+    drop)
+      IID=${1:-}; [ -n "$IID" ] || { echo "$IUSAGE" >&2; exit 2; }
+      [ -s "$ORD" ] && cut -f2 "$ORD" | grep -qxF "$IID" || { echo "items: $IID was not saved"; exit 3; }
+      PS=$(awk -F'\t' -v id="$IID" '$2 == id { print $1 "-" $2 ".patch" }' "$ORD" | sort -r)
+      for P in $PS; do
+        git apply -R --check --cached --binary "$ID_DIR/$P" 2>/dev/null && git apply -R --check --binary "$ID_DIR/$P" 2>/dev/null \
+          || { echo "items: cannot take $IID out cleanly ($P no longer reverses: a later item or edit touched the same lines); nothing changed"; exit 4; }
+      done
+      mkdir -p "$ID_DIR/dropped" || exit 2; DTS=$(date +%Y%m%d-%H%M%S)
+      for P in $PS; do
+        git apply -R --cached --binary "$ID_DIR/$P" && git apply -R --binary "$ID_DIR/$P" || { echo "items: reversing $P failed half-way; see git status" >&2; exit 4; }
+        mv "$ID_DIR/$P" "$ID_DIR/dropped/$DTS-$P"; echo "items: dropped $IID $ID_DIR/dropped/$DTS-$P"
+      done
+      awk -F'\t' -v id="$IID" '$2 != id' "$ORD" > "$ORD.tmp" && mv "$ORD.tmp" "$ORD"; exit 0 ;;
+    commit)
+      [ -s "$ORD" ] || { echo "items: nothing saved"; exit 3; }
+      git reset -q || exit 4
+      while [ -s "$ORD" ]; do
+        IFS=$'\t' read -r NN IID IMSG < "$ORD"; P=$ID_DIR/$NN-$IID.patch
+        if git apply -R --check --cached --binary "$P" 2>/dev/null; then   # already in HEAD: the writer committed it by hand (e.g. after a hook refused the message)
+          echo "items: $IID already committed ($(git rev-parse --short HEAD)), skipped"; rm -f "$P"; tail -n +2 "$ORD" > "$ORD.tmp" && mv "$ORD.tmp" "$ORD"; continue
+        fi
+        git apply --cached --binary "$P" || { echo "items: $IID ($P) does not apply to the index; committed so far stay, the rest is still saved"; exit 4; }
+        git commit -q -m "$IMSG" || { echo "items: commit of $IID was refused (hook?); its change is staged: commit it yourself with a fixed message, then run items commit again for the rest"; exit 4; }
+        echo "items: committed $IID $(git rev-parse --short HEAD)"
+        rm -f "$P"; tail -n +2 "$ORD" > "$ORD.tmp" && mv "$ORD.tmp" "$ORD"
+      done
+      rm -f "$ORD"; LEFT=$(git status --porcelain | wc -l | tr -d ' ')
+      echo "items: done; left in the working tree: $LEFT path(s) (review fixes, docs: commit them yourself)"; exit 0 ;;
+    reset) rm -f "$ORD" "$ID_DIR"/[0-9]*-*.patch; echo "items: forgot the saved patches (index and working tree untouched)"; exit 0 ;;
+    *) echo "$IUSAGE" >&2; exit 2 ;;
+  esac
+fi
 if [ "$ROLE" = review-package ]; then
   RUSAGE="usage: run-round.sh review-package [--since <tree>]"
   FROM=HEAD
@@ -654,8 +758,8 @@ if [ "$ROLE" = check ]; then  # init's diagnosis: same rules as a real round, no
   #                                  word of its heading outside （…）/(…), so a title saying OPEN is not one.
   #   new-ids=[NU-010 NU-011]        the IDs behind open's new: (what a decision round is about to triage)
   #   resolved=N  RESOLVED items in NEEDS-USER (an implement round applies them first)
-  #   next=<ID>|none  the topmost TODO item in PLAN (BLOCKED skipped; status from the heading or the
-  #                   `- 狀態：` line under it): what an implement round will do
+  #   next=<ID>[+<ID>…]|none  the topmost TODO item in PLAN (BLOCKED skipped; status from the heading or the
+  #                   `- 狀態：` line under it) and the same-round members right after it: what an implement round will do
   #   pending=N   lines "- [" under "## 等你" in STATUS;   dirty=yes|no   git status --porcelain
   #   ctx=<pct>|?  context use of the calling session (ctx-usage.sh; needs CLAUDE_CODE_SESSION_ID and LOOP_CTX_WINDOW)
   #   compacted=<n>|? reread=yes|no  compactions in the caller's transcript; reread=yes when the caller is
@@ -674,6 +778,9 @@ if [ "$ROLE" = check ]; then  # init's diagnosis: same rules as a real round, no
           print "new:$n{new} waiting:$n{waiting} halt:$n{halt}|@new|$r" }' "$NU" 2>/dev/null || echo 'new:? waiting:? halt:?||?')
   IFS='|' read -r O NI RS <<< "$O"; fi
   NX=$(plan_next | cut -d'|' -f1); [ -n "$NX" ] || NX=none
+  # rounds=[<N>: <round> …]: the rounds not started yet (TODO items, a same-round group counted once as
+  # A+B), what resolve and the main session look at before adding PLAN items (SKILL.md 排輪).
+  RN=$(plan_rounds); RNL=${RN#*|}; RNS="[${RN%%|*}:${RNL:+ $RNL}]"; [ -n "$RN" ] || RNS="[?]"
   # machine=[mode:<exclusive|shared|off> held:<repo>/<mode>/<age> … waiting:<n>]: the mode this repo's
   # next implement round would take, and who holds / waits for the machine slot right now.
   # res=[none | <name> held:<repo>/exclusive/<age> waiting:<n> | …]: the named resources this repo's next
@@ -759,7 +866,7 @@ if [ "$ROLE" = check ]; then  # init's diagnosis: same rules as a real round, no
     print @w ? join(" ", @w) : "ok"' "$ROOT/.claude/settings.local.json" "$ROOT/.claude/settings.json" 2>/dev/null || echo "?")
   sweep dry
   MK=missing; [ -f "$MARKER" ] && MK="${MV:-none}/$MB"
-  echo "check: version=$VERSION build=$BUILD marker=$MK root=$ROOT perl=$P claude=$C bgtasks=$BGTASKS round-running=$B round-phase=[$(phase_view)] loop-lock=$L stop=$S hold=$H hold-session=$HS parked=$K ignored=$IGN models=[$M] agents=[$AG] waits=[$WT] open=[$O] new-ids=[$NI] resolved=$RS next=$NX pending=$PN recent=[$RC] dirty=$D ctx=$CX compacted=$CC reread=$RD machine=[mode:$QM gate:$QG $MS] res=[$QRV] would-kill=[${KILLED# }]"
+  echo "check: version=$VERSION build=$BUILD marker=$MK root=$ROOT perl=$P claude=$C bgtasks=$BGTASKS round-running=$B round-phase=[$(phase_view)] loop-lock=$L stop=$S hold=$H hold-session=$HS parked=$K ignored=$IGN models=[$M] agents=[$AG] waits=[$WT] open=[$O] new-ids=[$NI] resolved=$RS next=$NX rounds=$RNS pending=$PN recent=[$RC] dirty=$D ctx=$CX compacted=$CC reread=$RD machine=[mode:$QM gate:$QG $MS] res=[$QRV] would-kill=[${KILLED# }]"
   [ "$WT" = ok ] || [ "$WT" = '?' ] || echo "warn: wait limit at or above the stall window: $WT — a repo script waiting that long without writing \$LOOP_WAIT_BEAT is killed as stalled (LOOP_STALL); past LOOP_WAIT_MAX it is killed even with the heartbeat. Make the script write the heartbeat while it waits, or lower its limit."
   [ "$RD" = yes ] && echo "reread: this session was compacted (compacted=$CC, main.json records $RC0). Before anything else: Read $LOOP_HOME/run.md in full and follow its section 上下文被壓縮之後 (reload the desktop-app tools, restore heldDecision/errStreak/ctxNotified from .autoloop/main.json, then record compacted=$CC with the state subcommand)."
   exit 0
