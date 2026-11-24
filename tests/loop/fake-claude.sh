@@ -4,16 +4,21 @@
 # Other arguments are ignored. Nothing in the repo is touched unless asked:
 # FAKE_CLAUDE_FDS=<file>: also write the open fds and LOOP_MACHINE_RES there (a worker must not inherit the lock fds).
 # FAKE_CLAUDE_PROMPT=<file>: write the -p prompt there.
-# FAKE_CLAUDE_ENV=<file>: write LOOP_ROUND_START and LOOP_ROUND_SOFT there.
+# FAKE_CLAUDE_ENV=<file>: write LOOP_ROUND_START and LOOP_ROUND_SOFT there, and on a second line
+#   LOOP_CTX_WINDOW and LOOP_WORKER_CTX.
+# FAKE_CLAUDE_CTXWIN=<tokens>: the result JSON's modelUsage reports this contextWindow for the model
+#   given with --model, or under the key FAKE_CLAUDE_CTXKEY (an alias resolved to a full id), plus a
+#   smaller subagent entry on another model with a different window.
 # FAKE_CLAUDE_TRANSCRIPT=1: write a transcript for --session-id (under $CLAUDE_CONFIG_DIR/projects/fake-loop/):
 #   a Read that returned, then a Bash gate call that never does (what a worker stuck in a gate leaves).
 # FAKE_CLAUDE_DIRTY=1: leave an untracked half.txt in the repo (half-done work).
 # FAKE_CLAUDE_BEAT=<sec>: write "waiting for load" into $LOOP_WAIT_BEAT every <sec> seconds while sleeping.
 s=${FAKE_CLAUDE_SLEEP:-5}
 sid=""; prompt=""
-while [ $# -gt 0 ]; do case "$1" in --session-id) sid=$2; shift 2 ;; -p) prompt=$2; shift 2 ;; *) shift ;; esac; done
+model=""
+while [ $# -gt 0 ]; do case "$1" in --session-id) sid=$2; shift 2 ;; -p) prompt=$2; shift 2 ;; --model) model=$2; shift 2 ;; *) shift ;; esac; done
 [ -n "${FAKE_CLAUDE_FDS:-}" ] && { ls /dev/fd; echo "res=${LOOP_MACHINE_RES-unset}"; } > "$FAKE_CLAUDE_FDS"
-[ -n "${FAKE_CLAUDE_ENV:-}" ] && echo "start=${LOOP_ROUND_START-unset} soft=${LOOP_ROUND_SOFT-unset}" > "$FAKE_CLAUDE_ENV"
+[ -n "${FAKE_CLAUDE_ENV:-}" ] && printf 'start=%s soft=%s\nctxwin=%s workerctx=%s\n' "${LOOP_ROUND_START-unset}" "${LOOP_ROUND_SOFT-unset}" "${LOOP_CTX_WINDOW-unset}" "${LOOP_WORKER_CTX-unset}" > "$FAKE_CLAUDE_ENV"
 [ -n "${FAKE_CLAUDE_PROMPT:-}" ] && printf '%s' "$prompt" > "$FAKE_CLAUDE_PROMPT"
 if [ -n "${FAKE_CLAUDE_TRANSCRIPT:-}" ] && [ -n "$sid" ]; then
   d=${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects/fake-loop; mkdir -p "$d"; t=$(date -u +%Y-%m-%dT%H:%M:%S.000Z)
@@ -30,4 +35,6 @@ if [ -n "${FAKE_CLAUDE_BEAT:-}" ] && [ -n "${LOOP_WAIT_BEAT:-}" ]; then
 fi
 sleep "$s"
 [ -n "$BP" ] && kill "$BP" 2>/dev/null
-printf '{"type":"result","is_error":false,"num_turns":1,"total_cost_usd":0.01,"permission_denials":[],"result":"fake worker slept %ss\\nLOOP-STATUS: CONTINUE — fake worker (slept %ss)"}\n' "$s" "$s"
+MU=""
+[ -n "${FAKE_CLAUDE_CTXWIN:-}" ] && MU=$(printf ',"modelUsage":{"other-sub":{"inputTokens":5,"cacheReadInputTokens":10,"contextWindow":111},"%s":{"inputTokens":4,"cacheReadInputTokens":5000,"cacheCreationInputTokens":300,"contextWindow":%s}}' "${FAKE_CLAUDE_CTXKEY:-$model}" "$FAKE_CLAUDE_CTXWIN")
+printf '{"type":"result"%s,"is_error":false,"num_turns":1,"total_cost_usd":0.01,"permission_denials":[],"result":"fake worker slept %ss\\nLOOP-STATUS: CONTINUE — fake worker (slept %ss)"}\n' "$MU" "$s" "$s"

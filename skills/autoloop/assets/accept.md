@@ -42,7 +42,7 @@
 
 # 時間與執行
 
-- 經過 `$LOOP_ROUND_SOFT` 分鐘後，每開始一個新流程前先判斷還剩多少、值不值得：剩下的列進「沒驗到的」，先把報告寫出來。報告寫不出來的驗收等於沒做。
+- 經過 `$LOOP_ROUND_SOFT` 分鐘後，每開始一個新流程前先判斷還剩多少、值不值得：剩下的列進「沒驗到的」，先把報告寫出來。報告寫不出來的驗收等於沒做。每開始一個新流程前也跑 `bash "${LOOP_RUNNER%/*}/ctx-usage.sh" "$LOOP_WORKER_CTX"`：`over=yes` 就照同樣做法收尾。報告的成本一節寫最後量到的 `ctx=`／`pct=`。
 - 子代理（visual-qa、explorer 等）一律**前景**執行（Agent 工具帶 `run_in_background: false`）；Bash 一律前景，不用 `nohup … &` 自己造背景。這是 `claude -p` 單回合執行，回覆一結束程序就退出，還在跑的子代理和沒 commit 的報告全部作廢。
 - 結束前確認：沒有留下你啟動的背景程序，STOP 已移除（寫入失敗回 ERROR 時除外）。不 push、不開 PR、不改全域設定。
 

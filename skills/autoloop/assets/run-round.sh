@@ -109,6 +109,12 @@ WAIT_MAX=${LOOP_WAIT_MAX:-7200}
 # tail file, the decision round's stalled case) — for repos that want one; progress alone never ends a round.
 ROUND_SOFT=${LOOP_ROUND_SOFT:-60}
 ROUND_MAX=${LOOP_ROUND_MAX:-0}
+# Context checkpoints: a worker reads its own context use with ctx-usage.sh (its transcript is known by
+# CLAUDE_CODE_SESSION_ID, which `claude -p` sets to our --session-id). The window size is not in a
+# worker's env, so the runner passes LOOP_CTX_WINDOW: the user's value, else the contextWindow the
+# CLI reported for the same --model in an earlier round (cached in $STATE/ctx-window). LOOP_WORKER_CTX
+# (percent, default 40) is the line past which a worker starts no further item (implement.md).
+WORKER_CTX=${LOOP_WORKER_CTX:-40}
 SOFT_S=""; CAP_S=""   # --soft / --round-max SEC (seconds, for the sandbox cases) override the minutes
 BUDGET=${LOOP_BUDGET:-20}
 BASH_MAX=${LOOP_BASH_MAX:-7200}
@@ -167,6 +173,7 @@ case "$ROLE" in implement|decide|accept)
   case "$STALL$WAIT_MAX" in *[!0-9]*) echo "--stall / --wait-max (LOOP_STALL / LOOP_WAIT_MAX) must be whole seconds" >&2; exit 2 ;; esac
   [ "$WAIT_MAX" -ge "$STALL" ] || WAIT_MAX=$STALL
   case "$ROUND_SOFT$ROUND_MAX" in *[!0-9]*) echo "LOOP_ROUND_SOFT / LOOP_ROUND_MAX must be whole minutes" >&2; exit 2 ;; esac
+  [[ "$WORKER_CTX" =~ ^[1-9][0-9]?$|^100$ ]] || { echo "LOOP_WORKER_CTX must be a percentage 1–100" >&2; exit 2; }
   case "$SOFT_S$CAP_S" in *[!0-9]*) echo "--soft / --round-max must be whole seconds" >&2; exit 2 ;; esac ;;
 esac
 # --stalled <round>: a decision round that also judges the implement round <round> (its log base name,
@@ -1079,14 +1086,15 @@ rm -f "$BEAT"
 # what the slot guarantees this round and which resources it holds;
 # LOOP_RUNNER is this script, for the worker's `gates` calls; LOOP_WAIT_BEAT is the wait heartbeat.
 [ -n "$SOFT_S" ] || SOFT_S=$(( ROUND_SOFT * 60 )); [ -n "$CAP_S" ] || CAP_S=$(( ROUND_MAX * 60 ))
-LOOP_ROUND_START=$START LOOP_ROUND_SOFT=$(( SOFT_S / 60 )) LOOP_WAIT_BEAT=$BEAT LOOP_MACHINE_SLOT=$QMODE LOOP_MACHINE_RES=$QRES LOOP_RUNNER=$LOOP_HOME/run-round.sh perl -e 'setpgrp(0,0); exec @ARGV or die "exec: $!"' -- \
+CTXWIN=${LOOP_CTX_WINDOW:-$(awk -v m="$MODEL" '$1 == m { w = $2 } END { print w }' "$STATE/ctx-window" 2>/dev/null)}
+LOOP_CTX_WINDOW=$CTXWIN LOOP_WORKER_CTX=$WORKER_CTX LOOP_ROUND_START=$START LOOP_ROUND_SOFT=$(( SOFT_S / 60 )) LOOP_WAIT_BEAT=$BEAT LOOP_MACHINE_SLOT=$QMODE LOOP_MACHINE_RES=$QRES LOOP_RUNNER=$LOOP_HOME/run-round.sh perl -e 'setpgrp(0,0); exec @ARGV or die "exec: $!"' -- \
   "$CLAUDE" -p "$PROMPT_TEXT" ${SID_ARGS[@]+"${SID_ARGS[@]}"} \
   --permission-mode auto --permission-prompts none \
   --model "$MODEL" --effort "$EFFORT" --max-budget-usd "$BUDGET" \
   --output-format json > "$OUT" 2> "$ERR" < /dev/null 9>&- 10>&- 11>&- 12>&- 13>&- 14>&- 15>&- 16>&- 17>&- &
 PID=$!
 set_phase running "$START" mode=$QMODE res=${QRES:-none} item=$ITEM queued=${QUEUED}s
-echo "round started: role=$ROLE model=$MODEL effort=$EFFORT pid=$PID item=$ITEM stall=${STALL}s wait-max=${WAIT_MAX}s soft=${SOFT_S}s cap=${CAP_S}s budget=\$$BUDGET bgtasks=$BGTASKS bash-max=$(( BASH_MAX_TIMEOUT_MS / 1000 ))s slot=$QMODE queued=${QUEUED}s res=${QRES:-none} session=${SID:-unknown} log=$OUT"
+echo "round started: role=$ROLE model=$MODEL effort=$EFFORT pid=$PID item=$ITEM stall=${STALL}s wait-max=${WAIT_MAX}s soft=${SOFT_S}s cap=${CAP_S}s budget=\$$BUDGET bgtasks=$BGTASKS bash-max=$(( BASH_MAX_TIMEOUT_MS / 1000 ))s slot=$QMODE queued=${QUEUED}s res=${QRES:-none} session=${SID:-unknown} ctx-window=${CTXWIN:-?} worker-ctx=${WORKER_CTX}% log=$OUT"
 # If this script is stopped (TaskStop, Ctrl-C, kill), take the worker group down with it.
 # The stopper (TaskStop) may SIGKILL this script moments after the TERM, so do the
 # cheap, important things first: free the locks and write the summary; sweep last.
@@ -1275,6 +1283,21 @@ elif PARSED=$(perl -MJSON::PP -0777 -ne '   # perl core module: no jq needed
       scalar @{ $j->{permission_denials} // [] }, $j->{total_cost_usd} // 0, $j->{num_turns} // 0, $sa, $st;
   ' "$OUT" 2>/dev/null); then
   IFS=$'\t' read -r IS_ERR DENIALS COST TURNS SUBAGENTS STATUS <<< "$PARSED"
+  # Remember this model's window for the next round's LOOP_CTX_WINDOW: the modelUsage entry named by
+  # --model (key or canonicalModel), else, for an alias, the one that read the most input (the worker
+  # itself, not a subagent on another model). One line per --model value, newest wins.
+  W=$(RR_MODEL="$MODEL" perl -MJSON::PP -0777 -ne '
+    my $j = eval { JSON::PP->new->utf8->decode($_) } or exit; my $mu = $j->{modelUsage}; ref $mu eq "HASH" or exit;
+    my $want = $ENV{RR_MODEL}; my ($best, $bn) = (undef, -1);
+    for my $k (keys %$mu) { my $u = $mu->{$k}; ref $u eq "HASH" or next;
+      if ($k eq $want || ($u->{canonicalModel} // "") eq $want) { $best = $u; last }
+      my $n = ($u->{inputTokens} // 0) + ($u->{cacheReadInputTokens} // 0) + ($u->{cacheCreationInputTokens} // 0);
+      ($best, $bn) = ($u, $n) if $n > $bn; }
+    my $w = $best && $best->{contextWindow}; print $w if defined $w && $w =~ /^[1-9][0-9]*$/;
+  ' "$OUT" 2>/dev/null)
+  if [ -n "$W" ]; then
+    { awk -v m="$MODEL" '$1 != m' "$STATE/ctx-window" 2>/dev/null; echo "$MODEL $W"; } > "$STATE/ctx-window.$$" && mv "$STATE/ctx-window.$$" "$STATE/ctx-window"
+  fi
 else
   STATUS="LOOP-STATUS: ERROR (no JSON; exit=$EXIT; stderr: $(head -c 200 "$ERR" | tr '\n' ' '))"
   IS_ERR=true; DENIALS=0; COST=0; TURNS=0; SUBAGENTS=none
