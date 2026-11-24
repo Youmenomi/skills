@@ -1,5 +1,5 @@
 #!/bin/bash
-# rounds-cases.sh — script-layer cases 105 and 106 of tests/loop/CASES.md (one round, several PLAN items),
+# rounds-cases.sh — script-layer cases 105, 106 and 109 of tests/loop/CASES.md (one round, several PLAN items),
 # automated. 105: `check`'s next=/rounds=/machine=/res= from PLAN `- 同輪：` groups. 106: `run-round.sh items`
 # (save / list / drop / commit / reset) in throwaway git repos. Never calls claude. Exit 0 = all passed.
 #
@@ -45,6 +45,13 @@ plan "### T-01 a — DONE" "### T-02 b — BLOCKED"
 want "no TODO: next=none rounds=0" "[ \"\$(field next)\" = none ] && [ \"\$(field rounds)\" = '[0:]' ]"
 plan "### T-01 a — TODO\n- 狀態：TODO" "### T-02 b\n- 狀態：TODO\n- 同輪：T-01" "### T-03 c — BLOCKED\n- 同輪：T-04" "### T-04 d — TODO"
 want "status line items; BLOCKED head not a round" "[ \"\$(field next)\" = T-01+T-02 ] && [ \"\$(field rounds)\" = '[2: T-01+T-02 T-04]' ]"
+
+echo "== 109 check: answered items are not pending"
+printf '\n## 等你（不擋 loop）\n- [決定] NU-116 a：擋住 UI-79\n- [核准] 提案 UI-97 b：x\n- [目視] 看 c\n' >> docs/progress/STATUS.md
+want "no hold: all pending" "[ \"\$(field pending)\" = 3 ] && [ \"\$(field answered)\" = 0 ]"
+mkdir -p .autoloop; echo '{"by":"resolve","session":"x","at":"t","items":"NU-116 提案 UI-97 新需求A"}' > .autoloop/hold
+want "hold items: answered ones leave pending" "[ \"\$(field pending)\" = 1 ] && [ \"\$(field answered)\" = 2 ]"
+rm -f .autoloop/hold
 
 echo "== 106 items: save, drop, commit"
 mkrepo() {  # mkrepo <name>

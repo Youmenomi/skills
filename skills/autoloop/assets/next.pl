@@ -53,14 +53,15 @@ my ($line) = $ck =~ /^(check:.*)$/m;
 die "next: no check line\n" unless defined $line;
 sub f { my $k = shift; return $1 if $line =~ /(?:^|\s)\Q$k\E=\[([^\]]*)\]/; return $1 if $line =~ /(?:^|\s)\Q$k\E=(\S+)/; return "" }
 my %c = map { $_ => f($_) } qw(version build marker round-running round-phase machine res stop hold hold-session parked ignored models
-  agents waits open new-ids resolved next pending recent dirty ctx compacted reread);
+  agents waits open new-ids resolved next pending answered recent dirty ctx compacted reread);
 my %open = (new => 0, waiting => 0, halt => 0);
 $open{$1} = $2 while $c{open} =~ /(new|waiting|halt):(\d+)/g;
 my $opentotal = $open{new} + $open{waiting} + $open{halt};
 my @newids = split ' ', $c{"new-ids"};
 my $ctx = defined $opt{ctx} ? $opt{ctx} : $c{ctx} =~ /^\d+$/ ? $c{ctx} : undef;
 my $pending = $c{pending} =~ /^\d+$/ ? $c{pending} : 0;
-my $person = $pending > 0 ? " · 👤$pending" : "";
+my $answered = $c{answered} =~ /^\d+$/ ? $c{answered} : 0;   # answered in resolve, waiting for a gap to be written
+my $person = ($pending > 0 ? " · 👤$pending" : "") . ($answered > 0 ? " · ✍$answered" : "");
 # An implement round's slot as the titles show it: [獨占] / [共用] / [獨占:手機] / [獨占:整機,手機]; ""
 # when it takes none (a decision round, mode off). The mode and resources come from check: machine=/res=
 # before the round (the same PLAN parse the runner uses), round-phase= (the runner's own record) during it.

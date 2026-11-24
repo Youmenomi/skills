@@ -77,7 +77,7 @@ description: 自動開發 loop（Claude Code 版）。`/autoloop init` 準備 re
 
 1. 確認沒有輪次在跑：`bash $RR check` 的 `round-running=no`，`.loop.lock` 不存在或依指令檔的心跳規則已過期。否則不寫。
 2. 寫 `STOP`，內容一行 `by=<resolve|run> session=<CLAUDE_CODE_SESSION_ID> at=<ISO> items=<要寫的項目>`（repo 的 harness 只看檔案存不存在，內容讓 `check` 的 `stop=` 分辨是誰放的），再確認一次 `round-running=no`；resolve 另外確認 `hold-session` 仍是自己（見 resolve「寫入」第 5 步）。
-3. 依 repo 指令檔的 Supervisor 規則（可改的範圍、文件檢查）改文件：
+3. 依 repo 指令檔的 Supervisor 規則（可改的範圍、文件檢查）改文件。新項目（NU、PLAN、提案）的號碼到這一步才定：重讀 NEEDS-USER、PLAN、STATUS 與最近的切片記錄，取下一個沒用過的（討論時用暫名，輪次可能在你等空檔時用掉同一個號碼）。
    - NEEDS-USER：該項「使用者決定」欄寫內容與日期（YYYY-MM-DD，使用者）。狀態：決定在這次寫入就全部落地（下面幾條改完 PLAN，沒有留給實作輪的「套用方式」）→ 直接 `APPLIED`；還有要實作輪做的（`需求：` 項目、PLAN 在停止清單裡、改指令檔的規則）→ `RESOLVED`。不要為了記帳留 RESOLVED：PLAN 沒有 TODO 時，只為套用它而開的實作輪可能被 repo 的開場腳本以「PLAN 沒有 TODO」擋下。
    - 決策輪分流時標成 BLOCKED、阻擋欄寫「<該項 ID>（等使用者決定）」的 PLAN 項目：改回 `TODO`（位置不動），已有證據的照上面「決定後只驗受影響的部分」加一行；決定是不做的照「不做的寫法」。PLAN 在停止清單裡就寫進該項「套用方式」，交給實作輪。
    - 決定改變切片範圍、驗收條件或新增項目：PLAN 不在停止清單裡就直接改它擋住的項目；在停止清單裡（有未提交的修改）就只寫進該項的「套用方式」，交給實作輪連同切片一起提交。

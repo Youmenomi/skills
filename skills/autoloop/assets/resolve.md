@@ -49,12 +49,16 @@
 ## 寫入
 
 只在兩輪之間的空檔寫，不和工作者同時寫；靠暫停標記 `.autoloop/hold` 擋住下一輪。標記**只在所有決定都收齊之後才放**：它一放下，主 session 在下一個空檔只會在標記**持續更新**的情況下等你（它看的是標記的 mtime：從輪次結束或最後一次更新起 10 分鐘沒更新就當逾時，最多共等 60 分鐘），所以放了就不能再回頭問使用者。**心跳從放下標記到拆掉標記全程都要有**（等這輪結束的期間也要，和 `.loop.lock` 同一套規則），一律用 `touch -c .autoloop/hold`：`-c` 在標記不在時不會建立檔案，標記被清掉後不能靠 touch 重建出一個沒有主人的空檔。還有題目沒回答就先別放；要寫的決定分兩批（例如被叫醒後才發現新項目），就先寫已收齊的一批、拆標記，問完第二批再放一次。
+
+**一次寫完**：每次寫入都要等一個空檔（一輪），所以使用者回答一題不要馬上寫：決定先記在對話裡，一個個討論完，問一次「還有要處理的嗎？沒有就一起寫入」，收齊再放一次標記、一個空檔全部寫完。使用者說「先寫這些」或要離開時才分批。等待空檔期間使用者又決定了新的事，記下來排進下一批，不要為它中斷這一批。
+
+**編號到寫入時才定**：討論時新項目用暫名（「新需求 A」「提案甲」），不先佔 NU、PLAN 或提案的號碼：輪次在你等空檔時可能已用掉同一個號碼（web-games OPS-85）。認主通過、放下 STOP 之後（第 5 步），重讀 NEEDS-USER、PLAN、STATUS 與最近的切片記錄，取下一個沒用過的號碼，再寫。
 0. **放標記之前把會跑的檢查跑完**：repo 的文件檢查（若有）先在工作樹對你打算寫的內容跑一次確認會過（只讀、不 commit）；hold 窗口內只做套用與 commit，不跑測試、不跑 gate、不改程式碼（見「可改的範圍」）。
 1. 已經有暫停標記（`hold-session` 不是自己）→ 說明誰、多久前放的，用 AskUserQuestion 問：「接手寫入」（標記超過 10 分鐘沒更新而 `stop` 不是 `resolve`，多半是之前的 resolve 被關掉）／「等它寫完再看」／「先不寫」。接手就覆寫成自己的標記。
-2. 寫暫停標記 `.autoloop/hold`，內容一行 `{"by":"resolve","session":"<CLAUDE_CODE_SESSION_ID>","at":"<ISO>","items":"<要寫的項目>"}`。有了它，主 session 不會開新的一輪，`run-round.sh` 也會拒絕啟動（結束碼 76）。
+2. 寫暫停標記 `.autoloop/hold`，內容一行 `{"by":"resolve","session":"<CLAUDE_CODE_SESSION_ID>","at":"<ISO>","items":"<要寫的項目>"}`；`items` 列出這批要寫的既有 ID（NU、提案、PLAN 的 ID，空白分隔，新項目寫暫名），`check` 用它把等你清單裡已回答、還沒寫入的算成 `answered=`，主 session 的標題才不會把它們當成還在等使用者。有了它，主 session 不會開新的一輪，`run-round.sh` 也會拒絕啟動（結束碼 76）。
 3. `check` 的 `round-running` 不是 `no` → 告訴使用者「這輪做完就寫，期間不會開新的一輪；你可以先離開」，用 Bash **背景執行**（迴圈裡順便心跳，這輪跑多久標記就新多久）：`while [ -f .autoloop/round.pid ] && kill -0 "$(cat .autoloop/round.pid)" 2>/dev/null; do touch -c .autoloop/hold; sleep 20; done; touch -c .autoloop/hold`，然後結束這個 turn。結束時你會被叫醒，不用輪詢。
 4. **被叫醒後先認主**：再跑一次 `check`，要同時是 `round-running=no` 且 `hold-session` 等於自己的 session id。不是（標記不在、`hold-session` 是別人或 `unknown`）→ 標記已被主 session 當成遺棄清掉（它等滿了 10 分鐘沒看到更新），loop 可能已經開了下一輪：**不寫**、不 touch、不問使用者，回一行「主 session 清掉了標記並繼續跑，等下一個空檔再寫」，從第 2 步重做（寫一份完整內容的新標記、再等）。`unknown` 的標記不是你的，不刪也不 touch，沒人更新它，主 session 10 分鐘後會清掉。決定已在手上，下一個空檔一定寫得完。認主通過就先 `touch -c .autoloop/hold` 一次（心跳）。
-5. 照「寫入使用者的決定」寫：STOP 寫 `by=resolve`；放下 STOP 之後再看一次 `check`（`round-running=no`、`hold-session` 仍是自己），任一不成立就 `rm STOP`、照第 4 步處理。**心跳**：每個長步驟（文件檢查、commit、任何超過一分鐘的事）之前 `touch -c .autoloop/hold`；整段寫入正常只需幾分鐘。
+5. 照「寫入使用者的決定」寫：STOP 寫 `by=resolve`；放下 STOP 之後再看一次 `check`（`round-running=no`、`hold-session` 仍是自己），任一不成立就 `rm STOP`、照第 4 步處理。這時才給新項目定號碼（見上面「編號到寫入時才定」），也再做一次 SKILL.md「排輪」的合併評估：等空檔時可能又開了一輪，原本要併的項目已經開始了就改成自己一輪（寫入後告訴使用者）。**心跳**：每個長步驟（文件檢查、commit、任何超過一分鐘的事）之前 `touch -c .autoloop/hold`；整段寫入正常只需幾分鐘。
 6. **刪掉暫停標記**（寫入成功或失敗都要刪；只刪 `hold-session` 是自己的；失敗就照實回報）。正在等標記的主 session 會自己繼續，不必通知它。寫入失敗時 STOP 照「寫入使用者的決定」第 6 步留著，由它擋住下一輪（hold 留著只會讓主 session 白等 10 分鐘）。停靠標記 `parked` 這一步**不動**，由「讓 loop 繼續」決定。
 
 ## 讓 loop 繼續

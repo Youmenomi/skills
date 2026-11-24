@@ -810,7 +810,10 @@ if [ "$ROLE" = check ]; then  # init's diagnosis: same rules as a real round, no
   #   resolved=N  RESOLVED items in NEEDS-USER (an implement round applies them first)
   #   next=<ID>[+<ID>…]|none  the topmost TODO item in PLAN (BLOCKED skipped; status from the heading or the
   #                   `- 狀態：` line under it) and the same-round members right after it: what an implement round will do
-  #   pending=N   lines "- [" under "## 等你" in STATUS;   dirty=yes|no   git status --porcelain
+  #   pending=N   lines "- [" under "## 等你" in STATUS, minus the answered ones;   answered=N   those whose
+  #               first ID (NU-12, UI-97…) is in .autoloop/hold's "items": the user has answered them and
+  #               resolve is waiting for a gap to write (web-games: 20 of 29 "waiting for you" were answered);
+  #   dirty=yes|no   git status --porcelain
   #   ctx=<pct>|?  context use of the calling session (ctx-usage.sh; needs CLAUDE_CODE_SESSION_ID and LOOP_CTX_WINDOW)
   #   compacted=<n>|? reread=yes|no  compactions in the caller's transcript; reread=yes when the caller is
   #                   the main session recorded in .autoloop/main.json and n is above its "compacted"
@@ -842,7 +845,11 @@ if [ "$ROLE" = check ]; then  # init's diagnosis: same rules as a real round, no
   if [ -n "$BR" ]; then QRV="invalid($BR)"; elif [ -n "$QR" ]; then
     QRV=""; IFS=, read -ra RL <<< "$QR"; for r in "${RL[@]}"; do QRV="$QRV${QRV:+ | }$r $(queue_state "$MDIR/res/$r")"; done
   fi
-  PN=$(perl -CSD -Mutf8 -ne '$f = 1, next if /^##\s+等你/; $f = 0 if /^##\s/; $n++ if $f && /^- \[/; END { print $n + 0 }' "$ST" 2>/dev/null || echo "?")
+  HI=$(perl -CSD -Mutf8 -0777 -ne 'print $1 if /"items"\s*:\s*"([^"]*)"/' "$HOLD" 2>/dev/null)
+  read -r PN AN <<< "$(HI=$HI perl -CSD -Mutf8 -ne 'BEGIN { %a = map { $_ => 1 } ($ENV{HI} // "") =~ /\b([A-Z][A-Z0-9]*-\d+[a-z]?)\b/g }
+    $f = 1, next if /^##\s+等你/; $f = 0 if /^##\s/; next unless $f && /^- \[/;
+    my ($id) = /\b([A-Z][A-Z0-9]*-\d+[a-z]?)\b/; if (defined $id && $a{$id}) { $d++ } else { $n++ }
+    END { print $n + 0, " ", $d + 0 }' "$ST" 2>/dev/null || echo "? ?")"
   D=no; [ -n "$(git -C "$ROOT" status --porcelain 2>/dev/null)" ] && D=yes
   CX='?'; CC='?'; RD=no
   if [ -n "${CLAUDE_CODE_SESSION_ID:-}" ]; then
@@ -916,7 +923,7 @@ if [ "$ROLE" = check ]; then  # init's diagnosis: same rules as a real round, no
     print @w ? join(" ", @w) : "ok"' "$ROOT/.claude/settings.local.json" "$ROOT/.claude/settings.json" 2>/dev/null || echo "?")
   sweep dry
   MK=missing; [ -f "$MARKER" ] && MK="${MV:-none}/$MB"
-  echo "check: version=$VERSION build=$BUILD marker=$MK root=$ROOT perl=$P claude=$C bgtasks=$BGTASKS round-running=$B round-phase=[$(phase_view)] loop-lock=$L stop=$S hold=$H hold-session=$HS parked=$K ignored=$IGN models=[$M] agents=[$AG] waits=[$WT] open=[$O] new-ids=[$NI] resolved=$RS next=$NX rounds=$RNS pending=$PN recent=[$RC] dirty=$D ctx=$CX compacted=$CC reread=$RD machine=[mode:$QM gate:$QG $MS] res=[$QRV] would-kill=[${KILLED# }]"
+  echo "check: version=$VERSION build=$BUILD marker=$MK root=$ROOT perl=$P claude=$C bgtasks=$BGTASKS round-running=$B round-phase=[$(phase_view)] loop-lock=$L stop=$S hold=$H hold-session=$HS parked=$K ignored=$IGN models=[$M] agents=[$AG] waits=[$WT] open=[$O] new-ids=[$NI] resolved=$RS next=$NX rounds=$RNS pending=$PN answered=${AN:-0} recent=[$RC] dirty=$D ctx=$CX compacted=$CC reread=$RD machine=[mode:$QM gate:$QG $MS] res=[$QRV] would-kill=[${KILLED# }]"
   [ "$WT" = ok ] || [ "$WT" = '?' ] || echo "warn: wait limit at or above the stall window: $WT — a repo script waiting that long without writing \$LOOP_WAIT_BEAT is killed as stalled (LOOP_STALL); past LOOP_WAIT_MAX it is killed even with the heartbeat. Make the script write the heartbeat while it waits, or lower its limit."
   [ "$RD" = yes ] && echo "reread: this session was compacted (compacted=$CC, main.json records $RC0). Before anything else: Read $LOOP_HOME/run.md in full and follow its section 上下文被壓縮之後 (reload the desktop-app tools, restore heldDecision/errStreak/ctxNotified from .autoloop/main.json, then record compacted=$CC with the state subcommand)."
   exit 0
