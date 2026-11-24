@@ -1,5 +1,5 @@
 #!/bin/bash
-# gates-cases.sh — script-layer cases 86, 103 and 107 of tests/loop/CASES.md (`run-round.sh gates`, and the
+# gates-cases.sh — script-layer cases 86, 103, 107 and 113 of tests/loop/CASES.md (`run-round.sh gates`, and the
 # machine slot a due load-sensitive gate tier takes), automated.
 # Builds throwaway git repos under .sandbox/gates-<ts>/ (no skill install needed: `gates` needs no
 # marker), records and queries passes, and checks the tree hash ignores what it should and nothing
@@ -155,6 +155,17 @@ want "a 48h threshold: not due yet" "bash \"$RR\" gates due full 48h >/dev/null;
 echo d2 > docs/d
 want "only docs changed: the code tree is the same" "git checkout -q src/a; bash \"$RR\" gates due full >/dev/null; [ \$? -eq 1 ]"
 want "bad threshold: exit 2" "bash \"$RR\" gates due full 24 >/dev/null 2>&1; [ \$? -eq 2 ]"
+
+echo "== 113 one tier name, different commands (each item's own gate in a multi-item round)"
+mkrepo m
+bash "$RR" gates run gate --note T-01 -- bash -c 'echo 1 >> "$0"' "$BASE/m.ran" >/dev/null
+OUT=$(bash "$RR" gates run gate --note T-01 -- bash -c 'echo 2 >> "$0"' "$BASE/m.ran"); RC=$?
+want "same tier, another command on the same tree: runs and is recorded" "[ $RC -eq 0 ] && [ \"\$(tr -d '\n' < $BASE/m.ran)\" = 12 ] && echo \"\$OUT\" | tail -1 | grep -q '^gates: recorded gate'"
+OUT=$(bash "$RR" gates run gate --note T-02 -- bash -c 'echo 1 >> "$0"' "$BASE/m.ran")
+want "the first command again: reused (its own pass still counts)" "[ \"\$(tr -d '\n' < $BASE/m.ran)\" = 12 ] && echo \"\$OUT\" | grep -q '^gates: reuse gate — gate passed'"
+bash "$RR" gates run full --note M -- true >/dev/null
+OUT=$(bash "$RR" gates run gate --covered-by full -- bash -c 'echo 3 >> "$0"' "$BASE/m.ran")
+want "a covering tier counts whatever it ran" "[ \"\$(tr -d '\n' < $BASE/m.ran)\" = 12 ] && echo \"\$OUT\" | grep -q '^gates: reuse gate — full passed'"
 
 echo "$PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

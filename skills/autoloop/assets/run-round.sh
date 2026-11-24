@@ -482,14 +482,19 @@ snapshot_tree() {  # snapshot_tree <pathspecs to leave out>: hash of the working
 }
 code_tree() { snapshot_tree "${LOOP_GATE_IGNORE:-docs} STOP .loop.lock"; }
 GLOG=$STATE/gates.log; MAXH=${LOOP_GATE_REUSE_MAX:-24}   # the gate ledger, shared with queue_mode's gate_due (the value is checked in the gates role)
-gate_passes() {  # gate_passes <tree> [<tier>,…]: "<tier> <ISO> <age min> <note>" per tier, newest first
+gate_passes() {  # gate_passes <tree> [<tier>,…] [<command>]: "<tier> <ISO> <age min> <note>" per tier, newest first
+  # With <command>, a pass of the FIRST tier listed counts only if it ran that same command: one tier
+  # name used for two different commands (each item's own gate in a multi-item round) must run both —
+  # the sandbox's first real multi-item round reused T-01's pass for T-02 and T-03. Covering tiers
+  # (the rest of the list) are other checks by design and count whatever they ran.
   [ -f "$GLOG" ] || return 0
-  perl -e 'my ($tree, $want, $max, $now) = splice @ARGV, 0, 4; my %ok = map { $_ => 1 } grep { length } split /,/, $want; my %last;
+  perl -e 'my ($tree, $want, $max, $now, $cmd) = splice @ARGV, 0, 5; my @w = grep { length } split /,/, $want; my %ok = map { $_ => 1 } @w; my %last;
     while (<>) { chomp; my ($t, $tier, $ep, $iso, $note) = split / /, $_, 5;
       next unless defined $ep && $t eq $tree && $ep =~ /^\d+$/ && $now - $ep < $max * 3600 && (!%ok || $ok{$tier});
+      if (length $cmd && @w && $tier eq $w[0]) { my ($ran) = ($note // "") =~ /(?:^|\s)\| (.*)$/s; next unless defined $ran && $ran eq $cmd; }
       $last{$tier} = [$ep, $iso, $note // ""] }
     printf "%s %s %d %s\n", $_, $last{$_}[1], ($now - $last{$_}[0]) / 60, $last{$_}[2] for sort { $last{$b}[0] <=> $last{$a}[0] } keys %last' \
-    "$1" "${2:-}" "$MAXH" "$(date +%s)" "$GLOG"
+    "$1" "${2:-}" "$MAXH" "$(date +%s)" "${3:-}" "$GLOG"
 }
 # gate_due: the gate tier this round would run that needs the machine to itself ("" = none). A
 # periodic full check is not a PLAN item, so it cannot carry a [獨占] tag: its slot used to follow
@@ -586,7 +591,7 @@ if [ "$ROLE" = gates ]; then
     exit 0
   fi
   CMDTXT=$(printf '%s ' "${CMD[@]}" | tr '\n' ' ' | sed 's/ *$//' | cut -c1-200)
-  HIT=$(gate_passes "$TREE" "$TIER${COVER:+,$COVER}" | head -1)
+  HIT=$(gate_passes "$TREE" "$TIER${COVER:+,$COVER}" "$CMDTXT" | head -1)
   if [ -n "$HIT" ]; then
     read -r t iso age note <<< "$HIT"
     echo "gates: reuse $TIER — $t passed on this code tree at=$iso (${age}m ago) note=$note; not running: $CMDTXT"
