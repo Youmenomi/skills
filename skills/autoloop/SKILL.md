@@ -12,7 +12,7 @@ description: 自動開發 loop（Claude Code 版）。`/autoloop init` 準備 re
 - **插需求**（loop 跑著時要加新工作或改規則）：想清楚了就直接在主 session 說「插需求：…」；想先評估會不會出問題、怎麼寫比較好，就另開 session 叫 `/autoloop resolve` 討論，拍板後由它寫入。兩邊寫法相同（見最後「寫入使用者的決定」），都在兩輪之間寫進 NEEDS-USER，下一個實作輪套用。
 - 沒給子指令：看 repo 有沒有 `.claude/autoloop.json`，沒有就當 `init`，有就當 `run`，並說一句你選了哪個。
 
-本 skill 的所有執行檔都在安裝目錄的 `assets/`：`init.md`／`run.md`（加上開場用的 `run-start.md`）／`resolve.md`（三個子指令的協定，見「子指令」）、`run-round.sh`（輪次啟動器）、`next.pl`（run 主 session 的下一步，`run-round.sh next` 呼叫它）、`audit.md`（`audit` 子指令的協定）、`decide.md`（決策輪 prompt）、`implement.md`（實作輪 prompt）、`reviewer.md`（reviewer 子代理的內文範本，init 抄進 repo）、`ctx-usage.sh`、`VERSION`（semver）、`BUILD`（安裝時產生）、`RUNNER.md`（執行器規格，給 Claude Code 以外的平台）。skill 可以裝在 repo 層或使用者層，所以路徑要用找的，而且要以**文字形式**記住，因為允許規則是字串比對：
+本 skill 的所有執行檔都在安裝目錄的 `assets/`：`init.md`／`run.md`（加上開場用的 `run-start.md`）／`resolve.md`（三個子指令的協定，見「子指令」）、`run-round.sh`（輪次啟動器）、`next.pl`（run 主 session 的下一步，`run-round.sh next` 呼叫它）、`audit.md`（`audit` 子指令的協定）、`decide.md`（決策輪 prompt）、`implement.md`（實作輪 prompt）、`reviewer.md`（reviewer 子代理的內文範本，init 抄進 repo）、`visual-qa.md`（看圖檢查子代理的內文範本，只有有畫面的 repo 才抄）、`ctx-usage.sh`、`VERSION`（semver）、`BUILD`（安裝時產生）、`RUNNER.md`（執行器規格，給 Claude Code 以外的平台）。skill 可以裝在 repo 層或使用者層，所以路徑要用找的，而且要以**文字形式**記住，因為允許規則是字串比對：
 - repo 層：`.claude/skills/autoloop/assets`（相對 repo 根目錄）
 - 使用者層：`~/.claude/skills/autoloop/assets`（**寫 `~`，不要展開成 `/Users/...`**）
 下文寫作 `$A`。`init` 把找到的那個字串寫進 `.claude/autoloop.json`，`run` 之後一律照那個字串呼叫，例如 `bash ~/.claude/skills/autoloop/assets/run-round.sh implement`。
@@ -31,7 +31,7 @@ description: 自動開發 loop（Claude Code 版）。`/autoloop init` 準備 re
 
 這個 skill 不指定模型。四個角色（init session、run 主 session、實作輪、決策輪；resolve 用決策輪的設定）各做什麼、需要什麼能力，以及選模型時怎麼對照平台官方說明，寫在 `$A/init.md` 的「角色與模型需求」，只有 init 選模型時要讀。
 
-三個長期角色的模型與強度記在 repo 的 `.claude/settings.json` 的 `env`，init 開場讓使用者選、一律明寫：`LOOP_MODEL_IMPLEMENT`／`LOOP_EFFORT_IMPLEMENT`（實作輪）、`LOOP_MODEL_DECIDE`／`LOOP_EFFORT_DECIDE`（決策輪）、`LOOP_MODEL_MAIN`／`LOOP_EFFORT_MAIN`（run 主 session）。`run-round.sh` **沒有後備預設**，工作者的值沒設就拒絕啟動；主 session 不能改自己的模型，所以 run 只拿它比對、不符時請使用者確認。子代理（`.claude/agents/` 的 reviewer、decider、explorer、doc-writer）預設跟某個角色同一組，init 時可選「個別指定」，寫成選填的 `LOOP_MODEL_<子代理>`／`LOOP_EFFORT_<子代理>`（見 `$A/init.md`「角色與模型需求」）。init session 只用一次，不存設定，靠開場自我檢查。
+三個長期角色的模型與強度記在 repo 的 `.claude/settings.json` 的 `env`，init 開場讓使用者選、一律明寫：`LOOP_MODEL_IMPLEMENT`／`LOOP_EFFORT_IMPLEMENT`（實作輪）、`LOOP_MODEL_DECIDE`／`LOOP_EFFORT_DECIDE`（決策輪）、`LOOP_MODEL_MAIN`／`LOOP_EFFORT_MAIN`（run 主 session）。`run-round.sh` **沒有後備預設**，工作者的值沒設就拒絕啟動；主 session 不能改自己的模型，所以 run 只拿它比對、不符時請使用者確認。子代理（`.claude/agents/` 的 reviewer、decider、explorer、doc-writer，有畫面的 repo 另有 visual-qa）預設跟某個角色同一組，init 時可選「個別指定」，寫成選填的 `LOOP_MODEL_<子代理>`／`LOOP_EFFORT_<子代理>`（見 `$A/init.md`「角色與模型需求」）。init session 只用一次，不存設定，靠開場自我檢查。
 
 **平台**：`run-round.sh` 用 Claude Code 的 `claude -p` 啟動工作者；run 主迴圈也用到 Claude Code 的背景執行與完成喚醒、TaskStop、AskUserQuestion，以及桌面 app 的標題與推播（缺後兩者時有降級規則）。其他平台見 `$A/RUNNER.md`：它寫明執行器必須保證的行為、主迴圈需要的平台能力與替代做法、驗收清單，讓該平台的 AI 寫出自己的執行器。
 
@@ -56,7 +56,7 @@ description: 自動開發 loop（Claude Code 版）。`/autoloop init` 準備 re
 
 # 寫入使用者的決定（run 與 resolve 共用）
 
-誰可以寫：**resolve**（靠 `.autoloop/hold` 佔住兩輪之間的空檔；標記從放下到拆掉全程要有心跳，等輪次結束的期間也要，一律 `touch -c`，和 `.loop.lock` 同一套規則，見 resolve「寫入」）與 **run 主 session**（它自己就是開輪的人，沒有輪次在跑時直接寫，不需要 hold）。**init 不走這段**：它不在 loop 跑著的時候寫。所有 writer 共同的規矩：**不刪別人的標記**：`.autoloop/hold` 只有 `hold-session` 是自己時才刪，`STOP` 只有 `stop=` 是自己的角色時才刪；看到別人的就停下來講清楚，不接手。**改狀態的步驟一步一個命令**：commit、`rm STOP`、刪 hold、刪 parked 各自單獨執行並看結束碼，前一步確認成功才做下一步；不串在同一段腳本或 `&&`／`;` 鏈裡，不靠 `set -e`。**只寫純文件**：NEEDS-USER、PLAN、STATUS、ADR 狀態、使用者核准的指令檔措辭、LICENSE／NOTICE 這類純文字；程式碼、測試、腳本、`.claude/` 設定與 agents 檔一律不碰，寫成 RESOLVED 的 `需求：` 項目交實作輪，實作輪也碰不到的（`.claude/agents/`、指令檔的規則）列給使用者自己改。
+誰可以寫：**resolve**（靠 `.autoloop/hold` 佔住兩輪之間的空檔；標記從放下到拆掉全程要有心跳，等輪次結束的期間也要，一律 `touch -c`，和 `.loop.lock` 同一套規則，見 resolve「寫入」）與 **run 主 session**（它自己就是開輪的人，沒有輪次在跑時直接寫，不需要 hold）。**init 不走這段**：它不在 loop 跑著的時候寫。所有 writer 共同的規矩：**不刪別人的標記**：`.autoloop/hold` 只有 `hold-session` 是自己時才刪，`STOP` 只有 `stop=` 是自己的角色時才刪；看到別人的就停下來講清楚，不接手。**改狀態的步驟一步一個命令**：commit、`rm STOP`、刪 hold、刪 parked 各自單獨執行並看結束碼，前一步確認成功才做下一步；不串在同一段腳本或 `&&`／`;` 鏈裡，不靠 `set -e`。**只寫純文件**：NEEDS-USER、PLAN、STATUS、ADR 狀態、使用者核准的指令檔措辭、LICENSE／NOTICE 這類純文字；程式碼、測試、腳本、`.claude/` 設定與 agents 檔一律不碰，寫成 RESOLVED 的 `需求：` 項目交實作輪，實作輪也碰不到的：子代理檔的建立與對齊建議重跑 `/autoloop init`，其餘（`.claude/` 其他設定、指令檔的規則）列給使用者自己改。
 
 1. 確認沒有輪次在跑：`bash $RR check` 的 `round-running=no`，`.loop.lock` 不存在或依指令檔的心跳規則已過期。否則不寫。
 2. 寫 `STOP`，內容一行 `by=<resolve|run> session=<CLAUDE_CODE_SESSION_ID> at=<ISO> items=<要寫的項目>`（repo 的 harness 只看檔案存不存在，內容讓 `check` 的 `stop=` 分辨是誰放的），再確認一次 `round-running=no`；resolve 另外確認 `hold-session` 仍是自己（見 resolve「寫入」第 5 步）。

@@ -641,7 +641,7 @@ if [ "$ROLE" = check ]; then  # init's diagnosis: same rules as a real round, no
   M="implement:${LOOP_MODEL_IMPLEMENT:-unset}/${LOOP_EFFORT_IMPLEMENT:-unset} decide:${LOOP_MODEL_DECIDE:-unset}/${LOOP_EFFORT_DECIDE:-unset} main:${LOOP_MODEL_MAIN:-unset}/${LOOP_EFFORT_MAIN:-unset}"
   # Subagent overrides (optional, chosen at init): listed only when set, with the effective pair
   # (the unset half inherits the subagent's role, same as the agents= comparison below).
-  for SA in reviewer:REVIEWER:DECIDE decider:DECIDER:DECIDE explorer:EXPLORER:IMPLEMENT doc-writer:DOCWRITER:MAIN; do
+  for SA in reviewer:REVIEWER:DECIDE decider:DECIDER:DECIDE explorer:EXPLORER:IMPLEMENT doc-writer:DOCWRITER:MAIN visual-qa:VISUAL_QA:DECIDE; do
     IFS=: read -r SN SK SR <<<"$SA"; OM=LOOP_MODEL_$SK; OE=LOOP_EFFORT_$SK; RM=LOOP_MODEL_$SR; RE=LOOP_EFFORT_$SR
     [ -n "${!OM:-}${!OE:-}" ] && M="$M $SN:${!OM:-${!RM:-unset}}/${!OE:-${!RE:-unset}}"
   done
@@ -716,14 +716,15 @@ if [ "$ROLE" = check ]; then  # init's diagnosis: same rules as a real round, no
       } }' 2>/dev/null || echo "?")
   # agents=ok|none|<name>:<field>=<actual>≠<expected> …: .claude/agents/*.md frontmatter model/effort
   # against the policy init applies: by default each subagent equals one of the three roles exactly —
-  # reviewer, decider = decide round; explorer = implement round; doc-writer = main session.
-  # LOOP_MODEL_<SUBAGENT>/LOOP_EFFORT_<SUBAGENT> (REVIEWER, DECIDER, EXPLORER, DOCWRITER), when set,
+  # reviewer, decider = decide round; explorer = implement round; doc-writer = main session;
+  # visual-qa (optional: only repos with screens have the file; absent is not an error) = decide round.
+  # LOOP_MODEL_<SUBAGENT>/LOOP_EFFORT_<SUBAGENT> (REVIEWER, DECIDER, EXPLORER, DOCWRITER, VISUAL_QA), when set,
   # replace that half of the expectation. Reported only; the main session reminds once at start-up, init realigns.
   AG=none
   if ls "$ROOT"/.claude/agents/*.md >/dev/null 2>&1; then
     AG=$(perl -CSD -Mutf8 -e '
       my %exp;
-      for (["reviewer", "REVIEWER", "DECIDE"], ["decider", "DECIDER", "DECIDE"], ["explorer", "EXPLORER", "IMPLEMENT"], ["doc-writer", "DOCWRITER", "MAIN"]) {
+      for (["reviewer", "REVIEWER", "DECIDE"], ["decider", "DECIDER", "DECIDE"], ["explorer", "EXPLORER", "IMPLEMENT"], ["doc-writer", "DOCWRITER", "MAIN"], ["visual-qa", "VISUAL_QA", "DECIDE"]) {
         my ($n, $k, $r) = @$_; my ($om, $oe) = ($ENV{"LOOP_MODEL_$k"}, $ENV{"LOOP_EFFORT_$k"});
         $exp{$n} = [defined $om && length $om ? $om : $ENV{"LOOP_MODEL_$r"}, defined $oe && length $oe ? $oe : $ENV{"LOOP_EFFORT_$r"}];
       }
