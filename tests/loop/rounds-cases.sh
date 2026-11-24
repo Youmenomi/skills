@@ -1,5 +1,5 @@
 #!/bin/bash
-# rounds-cases.sh — script-layer cases 105, 106 and 109 of tests/loop/CASES.md (one round, several PLAN items),
+# rounds-cases.sh — script-layer cases 105, 106, 109 and 110 of tests/loop/CASES.md (one round, several PLAN items),
 # automated. 105: `check`'s next=/rounds=/machine=/res= from PLAN `- 同輪：` groups. 106: `run-round.sh items`
 # (save / list / drop / commit / reset) in throwaway git repos. Never calls claude. Exit 0 = all passed.
 #
@@ -45,6 +45,26 @@ plan "### T-01 a — DONE" "### T-02 b — BLOCKED"
 want "no TODO: next=none rounds=0" "[ \"\$(field next)\" = none ] && [ \"\$(field rounds)\" = '[0:]' ]"
 plan "### T-01 a — TODO\n- 狀態：TODO" "### T-02 b\n- 狀態：TODO\n- 同輪：T-01" "### T-03 c — BLOCKED\n- 同輪：T-04" "### T-04 d — TODO"
 want "status line items; BLOCKED head not a round" "[ \"\$(field next)\" = T-01+T-02 ] && [ \"\$(field rounds)\" = '[2: T-01+T-02 T-04]' ]"
+
+echo "== 110 check: accept= (a DONE milestone without a report)"
+plan "### T-01 a — DONE\n- 里程碑：M1 大廳｜完成後：驗收" "### T-02 b — TODO\n- 里程碑：M2 說明頁｜完成後：驗收、audit（範圍：說明頁）" "### T-03 c — TODO"
+want "DONE milestone, no report: accept=T-01" "[ \"\$(field accept)\" = T-01 ]"
+mkdir -p docs/progress/accept; echo r > docs/progress/accept/T-01.md
+want "report there: accept=none (T-02 is not DONE)" "[ \"\$(field accept)\" = none ]"
+plan "### T-01 a — DONE\n- 里程碑：M1" "### T-02 b — DONE\n- milestone: M2" "### T-03 c — TODO"
+want "next DONE milestone without a report" "[ \"\$(field accept)\" = T-02 ]"
+want "LOOP_ACCEPT_DIR moves the reports" "[ \"\$(LOOP_ACCEPT_DIR=elsewhere field accept)\" = T-01 ]"
+rm -rf docs/progress/accept; plan "### T-01 a — DONE\n- 里程碑：M1" "### T-02 b — TODO"
+OUTF=$BASE-accept.prompt; mkdir -p "$(dirname "$OUTF")"
+O=$(CLAUDE_BIN=$REPO/tests/loop/fake-claude.sh FAKE_CLAUDE_SLEEP=1 FAKE_CLAUDE_PROMPT=$OUTF LOOP_QUEUE_MODE=off bash "$RR" accept --model m --effort low 2>&1); R=$?
+want "accept round runs: prompt is accept.md with ACCEPT-MILESTONE last" "[ $R = 0 ] && head -1 '$OUTF' | grep -q '驗收輪' && tail -1 '$OUTF' | grep -qx 'ACCEPT-MILESTONE: T-01'"
+want "accept summary: role accept, item=T-01" "ls .autoloop/logs/*-accept.summary >/dev/null 2>&1 && grep -q ' accept m .* item=T-01 ' .autoloop/logs/*-accept.summary"
+rm -rf docs/progress/accept; git checkout -q -- docs 2>/dev/null; git clean -qfd docs 2>/dev/null
+plan "### T-01 a — TODO"
+O=$(bash "$RR" accept --model m --effort low 2>&1); R=$?
+want "accept with no milestone due: exit 2, says why, no lock left" "[ $R = 2 ] && grep -q 'no DONE milestone' <<< \"\$O\" && [ ! -e .autoloop/round.pid ]"
+O=$(bash "$RR" implement --model m --effort low --milestone T-01 2>&1); R=$?
+want "--milestone on implement: exit 2" "[ $R = 2 ] && grep -q 'accept rounds only' <<< \"\$O\""
 
 echo "== 109 check: answered items are not pending"
 printf '\n## 等你（不擋 loop）\n- [決定] NU-116 a：擋住 UI-79\n- [核准] 提案 UI-97 b：x\n- [目視] 看 c\n' >> docs/progress/STATUS.md

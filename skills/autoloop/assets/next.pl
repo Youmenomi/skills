@@ -53,7 +53,7 @@ my ($line) = $ck =~ /^(check:.*)$/m;
 die "next: no check line\n" unless defined $line;
 sub f { my $k = shift; return $1 if $line =~ /(?:^|\s)\Q$k\E=\[([^\]]*)\]/; return $1 if $line =~ /(?:^|\s)\Q$k\E=(\S+)/; return "" }
 my %c = map { $_ => f($_) } qw(version build marker round-running round-phase machine res stop hold hold-session parked ignored models
-  agents waits open new-ids resolved next pending answered recent dirty ctx compacted reread);
+  agents waits open new-ids resolved next accept pending answered recent dirty ctx compacted reread);
 my %open = (new => 0, waiting => 0, halt => 0);
 $open{$1} = $2 while $c{open} =~ /(new|waiting|halt):(\d+)/g;
 my $opentotal = $open{new} + $open{waiting} + $open{halt};
@@ -304,6 +304,10 @@ if ($fresh) {
     st("errStreak=");
     stop("PLAN 做完了（$round 輪）", "✓");
   }
+  # an accept round that ended without its report would be started again and again
+  if ($s{role} eq "accept") {
+    if (!$err && $c{accept} ne "none" && $c{accept} eq ($s{item} // "")) { park("驗收輪沒寫出 $c{accept} 的報告") }
+  }
   if ($err) {
     my $n = ($m->{errStreak} // 0) + 1;
     st("errStreak=$n");
@@ -326,8 +330,11 @@ if (-e "$STATE/parked") {
   emit("parked", "等使用者");
 }
 if ($open{new} == 0 && $open{halt} > 0) { park("有全停的項目") }
+# a milestone item is DONE and nobody has used the product as a whole yet: an accept round first (accept.md),
+# before more slices build on it and before "PLAN done"; untriaged OPEN items still go to a decision round first
+my $accept = ($c{accept} // "none") ne "none" && $c{accept} ne "" && $open{new} == 0 && !$stallcase ? $c{accept} : "";
 # nothing for an implement round to do: no TODO and no RESOLVED item to apply (applying one may add work)
-if ($open{new} == 0 && $c{next} eq "none" && !$stallcase && !(($c{resolved} // 0) =~ /^\d+$/ && $c{resolved} > 0)) {
+if ($accept eq "" && $open{new} == 0 && $c{next} eq "none" && !$stallcase && !(($c{resolved} // 0) =~ /^\d+$/ && $c{resolved} > 0)) {
   park("PLAN 沒有可做的項目") if $open{waiting} > 0;
   stop("PLAN 做完了（$round 輪）", "✓");
 }
@@ -351,6 +358,12 @@ if ($open{new} > 0) {
   title("▶ loop $REPO · 第${n}輪 決策" . ($tid ne "" ? " $tid" : "") . " 進行中$person");
   then("背景執行 bash \$RR decide，結束 turn，說一句「第 $n 輪（決策）進行中：$preview」。");
   emit("start", "還沒分流的 OPEN 有 $open{new} 項", role => "decide", round => $n, preview => $preview);
+}
+if ($accept ne "") {
+  my $preview = "里程碑 $accept 驗收";
+  title("▶ loop $REPO · 第${n}輪 驗收 $accept 進行中$person");
+  then("背景執行 bash \$RR accept --milestone $accept，再背景執行 bash \$RR wait-long（這一輪的長時間提醒），結束 turn，說一句「第 $n 輪（驗收）進行中：$preview」。");
+  emit("start", "里程碑 $accept 做完了，先整體驗收", role => "accept", round => $n, preview => $preview);
 }
 my $preview = $c{next} eq "none" ? "PLAN 沒有可做的 TODO" : $c{next};
 $preview = "先套用 $c{resolved} 項 RESOLVED，$preview" if ($c{resolved} // 0) =~ /^\d+$/ && $c{resolved} > 0;

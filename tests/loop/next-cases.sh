@@ -328,6 +328,20 @@ kill $A $B $C 2>/dev/null; wait $A $B $C 2>/dev/null
 OUT=$(bash $RR wait-queue --max 30 --poll 1 2>&1); RC=$?
 want "wait-queue with no round → exit 3 after the 10 s grace" "[ $RC = 3 ] && has 'no round running'"
 unset LOOP_MACHINE_DIR; rm -rf "$FAKE" "$MD"
+echo "111 next: a DONE milestone gets an accept round"
+ms() { perl -pi -e 's/^### T-01 (.*) — TODO$/### T-01 $1 — DONE\n- 里程碑：M1 第一關｜完成後：驗收/' docs/progress/PLAN.md; }
+reset; ms; sum CONTINUE; nx
+want "milestone DONE, no report: start role=accept" "has 'next: action=start role=accept round=1 preview=里程碑 T-01 驗收'"
+want "then: accept --milestone T-01 and wait-long" "line then | grep -q 'accept --milestone T-01' && line then | grep -q 'wait-long'"
+want "title says 驗收" "has 'title: ▶ loop $NAME · 第1輪 驗收 T-01 進行中'"
+reset; ms; nu NU-001 OPEN; sum CONTINUE; nx
+want "an untriaged OPEN item goes to a decision round first" "has 'action=start role=decide'"
+reset; ms; sum CONTINUE; apply; sum CONTINUE role=accept item=T-01; nx
+want "accept round ended without its report: park" "has 'next: action=park' && has '驗收輪沒寫出 T-01 的報告'"
+reset; ms; mkdir -p docs/progress/accept && echo r > docs/progress/accept/T-01.md; sum CONTINUE role=accept item=T-01; nx
+want "report written: back to implement on T-02" "has 'action=start role=implement' && has 'preview=T-02'"
+reset; perl -pi -e 's/ — TODO$/ — DONE/' docs/progress/PLAN.md; perl -pi -e 's/^(### T-04 .*)$/$1\n- 里程碑：最後/' docs/progress/PLAN.md; sum CONTINUE; nx
+want "last item a milestone: accept before 'PLAN done'" "has 'action=start role=accept' && ! has 'PLAN 做完了'"
 reset
 
 echo

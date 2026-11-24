@@ -3,9 +3,9 @@
 # Lives in the installed skill (~/.claude/skills/autoloop/assets or <repo>/.claude/skills/...);
 # /autoloop run calls it directly from the repo root. Version: VERSION next to this file.
 #
-#   run-round.sh <implement|decide|sweep|check> [--model ID] [--effort L] [--stall SEC]
+#   run-round.sh <implement|decide|accept|sweep|check> [--model ID] [--effort L] [--stall SEC]
 #                                   [--budget USD] [--prompt FILE] [--mode exclusive|shared|off]
-#                                   [--res NAME,…] [--wait-max SEC] [--stalled <round>]
+#                                   [--res NAME,…] [--wait-max SEC] [--stalled <round>] [--milestone <ID>]
 #   run-round.sh state <key>=<value>...   merge keys into .autoloop/main.json (the run main session's)
 #   run-round.sh next [--start] [--exit N] [--hold-timeout] [--ctx PCT]   the main session's next step (next.pl)
 #   run-round.sh wait-hold [--idle SEC] [--max SEC] [--poll SEC]     block until .autoloop/hold is gone
@@ -68,6 +68,9 @@ case "$ROLE" in
   # the role requirements in SKILL.md. There is deliberately no fallback: unset means not initialised.
   implement) MODEL=${LOOP_MODEL_IMPLEMENT:-}; EFFORT=${LOOP_EFFORT_IMPLEMENT:-}; PROMPT="$LOOP_HOME/implement.md" ;;
   decide)    MODEL=${LOOP_MODEL_DECIDE:-}; EFFORT=${LOOP_EFFORT_DECIDE:-}; PROMPT="$LOOP_HOME/decide.md" ;;
+  # milestone acceptance (accept.md): black-box use of the product once a PLAN item marked
+  # `- 里程碑：` is DONE; judgement work, so the decide round's model, like resolve and audit
+  accept)    MODEL=${LOOP_MODEL_DECIDE:-}; EFFORT=${LOOP_EFFORT_DECIDE:-}; PROMPT="$LOOP_HOME/accept.md" ;;
   sweep) ;;  # cleanup only: kill leftovers under this repo, remove dead locks, start nothing
   check) ;;  # read-only: report prerequisites, round state and what sweep would kill; changes nothing
   state) STATE_ARGS=("$@"); set -- ;;  # write .autoloop/main.json only; key=value pairs, not options
@@ -78,7 +81,7 @@ case "$ROLE" in
   gates) GATES_ARGS=("$@"); set -- ;;  # the worker's gate ledger (.autoloop/gates.log); not options
   review-package) RP_ARGS=("$@"); set -- ;;  # the reviewer's diff file (.autoloop/review/); not options
   items) ITEMS_ARGS=("$@"); set -- ;;  # one round, several PLAN items: per-item patches (.autoloop/items/); not options
-  *) echo "usage: run-round.sh <implement|decide|sweep|check> [--model ID] [--effort L] [--stall SEC] [--wait-max SEC] [--budget USD] [--prompt FILE] [--stalled <round>] | run-round.sh state <key>=<value>... | run-round.sh next [--start] [--exit N] [--hold-timeout] [--ctx PCT] | run-round.sh wait-hold|wait-parked [--idle SEC] [--max SEC] [--poll SEC] | run-round.sh wait-queue [--max SEC] [--poll SEC] | run-round.sh wait-long [--soft SEC] [--poll SEC] | run-round.sh gates [run <tier> [--covered-by T,...] [--note X] -- <command...>] | run-round.sh review-package [--since <tree>] | run-round.sh items <save <ID> -m MSG -- <path...>|drop <ID>|list|commit|reset>" >&2; exit 2 ;;
+  *) echo "usage: run-round.sh <implement|decide|accept|sweep|check> [--model ID] [--effort L] [--stall SEC] [--wait-max SEC] [--budget USD] [--prompt FILE] [--stalled <round>] | run-round.sh state <key>=<value>... | run-round.sh next [--start] [--exit N] [--hold-timeout] [--ctx PCT] | run-round.sh wait-hold|wait-parked [--idle SEC] [--max SEC] [--poll SEC] | run-round.sh wait-queue [--max SEC] [--poll SEC] | run-round.sh wait-long [--soft SEC] [--poll SEC] | run-round.sh gates [run <tier> [--covered-by T,...] [--note X] -- <command...>] | run-round.sh review-package [--since <tree>] | run-round.sh items <save <ID> -m MSG -- <path...>|drop <ID>|list|commit|reset>" >&2; exit 2 ;;
 esac
 # wait-hold / wait-parked knobs. The protocol fixes them (run.md): a hold counts as abandoned when
 # max(marker mtime, start of the wait) is HOLD_IDLE seconds ago, and the wait gives up after
@@ -126,6 +129,7 @@ while [ $# -gt 0 ]; do
     --stall) STALL=$2; shift 2 ;;
     --wait-max) WAIT_MAX=$2; shift 2 ;;
     --stalled) STALLED_CASE=$2; shift 2 ;;
+    --milestone) MILESTONE=$2; shift 2 ;;
     --soft) SOFT_S=$2; shift 2 ;;
     --round-max) CAP_S=$2; shift 2 ;;
     --budget) BUDGET=$2; shift 2 ;;
@@ -159,7 +163,7 @@ set_phase() {  # set_phase queued|running <since epoch> <key=value>…: the whol
 }
 LEDGER=$STATE/cpu.$$   # this round's CPU ledger for the stall check (see progress())
 BEAT=$STATE/wait-beat.$$   # this round's wait heartbeat (LOOP_WAIT_BEAT; see WAIT_MAX)
-case "$ROLE" in implement|decide)
+case "$ROLE" in implement|decide|accept)
   case "$STALL$WAIT_MAX" in *[!0-9]*) echo "--stall / --wait-max (LOOP_STALL / LOOP_WAIT_MAX) must be whole seconds" >&2; exit 2 ;; esac
   [ "$WAIT_MAX" -ge "$STALL" ] || WAIT_MAX=$STALL
   case "$ROUND_SOFT$ROUND_MAX" in *[!0-9]*) echo "LOOP_ROUND_SOFT / LOOP_ROUND_MAX must be whole minutes" >&2; exit 2 ;; esac
@@ -217,6 +221,10 @@ plan_next() {  # "<ID>[+<ID>…]|<mode>|<resources>" of the next implement round
 plan_rounds() {  # "<N>|<round> <round> …" the rounds not started yet: TODO items, each same-round group counted once (a round is "A+B")
   plan_scan rounds
 }
+ACCEPT_DIR=$ROOT/${LOOP_ACCEPT_DIR:-docs/progress/accept}
+plan_accept() {  # "<ID>|<milestone name>" of the first DONE item marked `- 里程碑：` with no report <ACCEPT_DIR>/<ID>.md yet ("" = none)
+  AD=$ACCEPT_DIR plan_scan accept
+}
 plan_scan() {
   # Items: a heading `## <ID> …` (2–4 #). The status is the last TODO/DONE/BLOCKED word in the heading after
   # the ID (the ID itself never counts: OPS-X-BLOCKED is an ID, not a status), or, for a heading without
@@ -231,6 +239,8 @@ plan_scan() {
   # order — DONE/BLOCKED members are stepped over, any other item ends the round (a member placed apart
   # is not taken: it gets its own round). The round's mode is exclusive if any member is, else shared if
   # any member says so; its resources are the union.
+  # Milestone: `- 里程碑：<name>｜完成後：…` (`- milestone:`) marks the item that completes a usable state;
+  # once it is DONE and <ACCEPT_DIR>/<ID>.md does not exist, an accept round is due (mode accept).
   perl -CSD -Mutf8 -e '
     my $want = shift; my (@it, %ix, $cur, $hs);
     sub names { my ($x, $v) = @_; my $fm; for (grep { length } split /[\s,，、]+/, $v) { if (/^(整機|整机|machine)$/i) { $fm = "exclusive" } else { $x->{res}{lc $_} = 1 } } $fm }
@@ -244,6 +254,7 @@ plan_scan() {
       if (/^\s*[-*]\s*(?:獨占|独占|exclusive)\s*[:：]\s*\**(.*)/i) { my $v = $1; $v =~ s/\*+//g;
         if ($v =~ /^(是|yes|true|y|1)\b/i) { $cur->{fm} = "exclusive" } elsif ($v =~ /^(否|no|false|n|0)\b/i) { $cur->{fm} = "shared" }
         else { $v =~ s/[（(].*//; my $x = names($cur, $v); $cur->{fm} = $x if $x } }   # (a parenthesised note after the names is not a name)
+      if (/^\s*[-*]\s*(?:里程碑|milestone)\s*[:：]\s*\**(.*)/i) { (my $v = $1) =~ s/\*+//g; $v =~ s/[｜|].*//; $v =~ s/\s+$//; $cur->{ms} = length $v ? $v : "-" }
       if (/^\s*[-*]\s*(?:同輪|同轮|same[- ]round)\s*[:：]\s*\**(.*)/i) { my $v = $1; $v =~ s/\*+//g; $v =~ s/[（(].*//; push @{$cur->{grp}}, grep { length } split /[\s,，、]+/, $v }
     }
     my %rel; for my $x (@it) { for (@{$x->{grp}}) { $rel{$x->{id}}{$_} = 1; $rel{$_}{$x->{id}} = 1 } }
@@ -255,6 +266,8 @@ plan_scan() {
       for my $k (0 .. $#it) { next unless $it[$k]{st} eq "TODO"; my @m = round($k); my (%r, $mode);
         for (@m) { my $x = $it[$_]; my $md = $x->{m} ne "" ? $x->{m} : $x->{fm}; $mode = "exclusive" if $md eq "exclusive"; $mode //= "shared" if $md eq "shared"; $r{$_} = 1 for keys %{$x->{res}} }
         print label(@m) . "|" . ($mode // "") . "|" . join(",", sort keys %r); exit }
+    } elsif ($want eq "accept") {
+      for (@it) { next unless defined $_->{ms} && $_->{st} eq "DONE"; next if -e "$ENV{AD}/$_->{id}.md"; print "$_->{id}|$_->{ms}"; exit }
     } else {
       my (%seen, @r); for my $k (0 .. $#it) { next if $seen{$k} || $it[$k]{st} ne "TODO"; my @m = round($k); $seen{$_} = 1 for @m; push @r, label(@m) }
       print scalar(@r) . "|@r" }' "$1" "$PL" 2>/dev/null
@@ -397,7 +410,7 @@ if [ "$ROLE" = wait-long ]; then
     case "${PH%% *}" in
       running)
         R0=$(sed -nE 's/.*(^| )role=([^ ]*).*/\2/p' <<< "$PH"); S0=$(sed -nE 's/.*(^| )since=([0-9]*).*/\2/p' <<< "$PH")
-        [ "$R0" = implement ] || { echo "wait-long: the running round is $R0"; exit 3; }
+        case "$R0" in implement|accept) ;; *) echo "wait-long: the running round is $R0"; exit 3 ;; esac
         [ $(( $(date +%s) - ${S0:-0} )) -lt "$SOFT_S" ] || { echo "wait-long: over $(( SOFT_S / 60 ))min — $(phase_view)"; exit 0; } ;;
       none) [ "$E" -lt 10 ] || { echo "wait-long: no round running"; exit 3; } ;;
     esac
@@ -833,6 +846,9 @@ if [ "$ROLE" = check ]; then  # init's diagnosis: same rules as a real round, no
   NX=$(plan_next | cut -d'|' -f1); [ -n "$NX" ] || NX=none
   # rounds=[<N>: <round> …]: the rounds not started yet (TODO items, a same-round group counted once as
   # A+B), what resolve and the main session look at before adding PLAN items (SKILL.md 排輪).
+  # accept=<ID>|none: the first DONE milestone item (`- 里程碑：`) whose acceptance report
+  # (LOOP_ACCEPT_DIR, default docs/progress/accept/<ID>.md) is not there yet: next.pl starts an accept round.
+  AC=$(plan_accept | cut -d'|' -f1); [ -n "$AC" ] || AC=none
   RN=$(plan_rounds); RNL=${RN#*|}; RNS="[${RN%%|*}:${RNL:+ $RNL}]"; [ -n "$RN" ] || RNS="[?]"
   # machine=[mode:<exclusive|shared|off> held:<repo>/<mode>/<age> … waiting:<n>]: the mode this repo's
   # next implement round would take, and who holds / waits for the machine slot right now.
@@ -923,7 +939,7 @@ if [ "$ROLE" = check ]; then  # init's diagnosis: same rules as a real round, no
     print @w ? join(" ", @w) : "ok"' "$ROOT/.claude/settings.local.json" "$ROOT/.claude/settings.json" 2>/dev/null || echo "?")
   sweep dry
   MK=missing; [ -f "$MARKER" ] && MK="${MV:-none}/$MB"
-  echo "check: version=$VERSION build=$BUILD marker=$MK root=$ROOT perl=$P claude=$C bgtasks=$BGTASKS round-running=$B round-phase=[$(phase_view)] loop-lock=$L stop=$S hold=$H hold-session=$HS parked=$K ignored=$IGN models=[$M] agents=[$AG] waits=[$WT] open=[$O] new-ids=[$NI] resolved=$RS next=$NX rounds=$RNS pending=$PN answered=${AN:-0} recent=[$RC] dirty=$D ctx=$CX compacted=$CC reread=$RD machine=[mode:$QM gate:$QG $MS] res=[$QRV] would-kill=[${KILLED# }]"
+  echo "check: version=$VERSION build=$BUILD marker=$MK root=$ROOT perl=$P claude=$C bgtasks=$BGTASKS round-running=$B round-phase=[$(phase_view)] loop-lock=$L stop=$S hold=$H hold-session=$HS parked=$K ignored=$IGN models=[$M] agents=[$AG] waits=[$WT] open=[$O] new-ids=[$NI] resolved=$RS next=$NX rounds=$RNS accept=$AC pending=$PN answered=${AN:-0} recent=[$RC] dirty=$D ctx=$CX compacted=$CC reread=$RD machine=[mode:$QM gate:$QG $MS] res=[$QRV] would-kill=[${KILLED# }]"
   [ "$WT" = ok ] || [ "$WT" = '?' ] || echo "warn: wait limit at or above the stall window: $WT — a repo script waiting that long without writing \$LOOP_WAIT_BEAT is killed as stalled (LOOP_STALL); past LOOP_WAIT_MAX it is killed even with the heartbeat. Make the script write the heartbeat while it waits, or lower its limit."
   [ "$RD" = yes ] && echo "reread: this session was compacted (compacted=$CC, main.json records $RC0). Before anything else: Read $LOOP_HOME/run.md in full and follow its section 上下文被壓縮之後 (reload the desktop-app tools, restore heldDecision/errStreak/ctxNotified from .autoloop/main.json, then record compacted=$CC with the state subcommand)."
   exit 0
@@ -937,8 +953,22 @@ if [ "$ROLE" = sweep ]; then
   echo "sweep: killed=[${KILLED# }]$NOTE"; exit 0
 fi
 
-# --- machine slot and named resources (implement only; see MDIR above) ---------------
+# --milestone <ID>: which milestone an accept round checks (default: check's accept=, the first DONE
+# `- 里程碑：` item without a report). The prompt gets a last line `ACCEPT-MILESTONE: <ID>`.
+if [ "$ROLE" = accept ]; then
+  [ -n "${MILESTONE:-}" ] || MILESTONE=$(plan_accept | cut -d'|' -f1)
+  [ -n "$MILESTONE" ] || { echo "accept: no DONE milestone item without a report (PLAN \`- 里程碑：\`, reports in ${ACCEPT_DIR#"$ROOT"/})" >&2; rm -f "$RUNLOCK" "$PHASE"; exit 2; }
+elif [ -n "${MILESTONE:-}" ]; then echo "--milestone is for accept rounds only" >&2; rm -f "$RUNLOCK" "$PHASE"; exit 2
+fi
+# --- machine slot and named resources (implement and accept; see MDIR above) ---------------
 QMODE=none; QRES=""; QUEUED=0; HOLDERS=()
+if [ "$ROLE" = accept ]; then   # it builds and drives the product: in the machine queue like an implement round
+  QMODE=${QMODE_OPT:-${LOOP_QUEUE_MODE:-shared}}
+  case "$QMODE" in exclusive|shared|off) ;; *) echo "bad queue mode '$QMODE' (--mode or LOOP_QUEUE_MODE): exclusive, shared or off" >&2; rm -f "$RUNLOCK" "$PHASE"; exit 2 ;; esac
+  [ "$QMODE" = off ] || QRES=$(perl -CSDA -Mutf8 -e 'my %s; $s{lc $_} = 1 for grep { length } split /[\s,，、]+/, shift; print join ",", sort keys %s' "${QRES_OPT:-${LOOP_QUEUE_RES:-}}")
+  BADR=$(bad_res "$QRES")
+  [ -z "$BADR" ] || { echo "bad resource name '$BADR' (--res or LOOP_QUEUE_RES)" >&2; rm -f "$RUNLOCK" "$PHASE"; exit 2; }
+fi
 if [ "$ROLE" = implement ]; then
   QMODE=$(queue_mode)
   case "$QMODE" in exclusive|shared|off) ;; *) echo "bad queue mode '$QMODE' (--mode, PLAN tag or LOOP_QUEUE_MODE): exclusive, shared or off" >&2; rm -f "$RUNLOCK" "$PHASE"; exit 2 ;; esac
@@ -946,7 +976,7 @@ if [ "$ROLE" = implement ]; then
   BADR=$(bad_res "$QRES")
   [ -z "$BADR" ] || { echo "bad resource name '$BADR' ([獨占:<名稱>] tag, - 獨占： field, --res or LOOP_QUEUE_RES): letters, digits, _ . - (not first), at most 8 names" >&2; rm -f "$RUNLOCK" "$PHASE"; exit 2; }
 fi
-if [ "$ROLE" = implement ] && [ "$QMODE" != off ]; then
+if { [ "$ROLE" = implement ] || [ "$ROLE" = accept ]; } && [ "$QMODE" != off ]; then
   IFS=, read -ra RL <<< "$QRES"
   # (checked with touch first: a failed redirection on exec would end a non-interactive shell outright)
   QDIRS=("$MDIR"); for r in ${RL[@]+"${RL[@]}"}; do QDIRS+=("$MDIR/res/$r"); done
@@ -1035,10 +1065,14 @@ SID_ARGS=(); [ -n "$SID" ] && SID_ARGS=(--session-id "$SID")
 # The PLAN item this round is about (what an implement round will do; the summary's item=, which
 # next.pl uses to tell a second stall on the same item from a first).
 ITEM=-; if [ "$ROLE" = implement ]; then ITEM=$(plan_next | cut -d'|' -f1); [ -n "$ITEM" ] || ITEM=none; fi
+[ "$ROLE" = accept ] && ITEM=$MILESTONE
 PROMPT_TEXT=$(cat "$PROMPT")
 [ -n "$STALLED_TAIL" ] && PROMPT_TEXT="$PROMPT_TEXT
 
 STALLED-CASE: $STALLED_TAIL"
+[ "$ROLE" = accept ] && PROMPT_TEXT="$PROMPT_TEXT
+
+ACCEPT-MILESTONE: $MILESTONE"
 rm -f "$BEAT"
 # fd 9 (the slot) and 10–17 (resources) are closed for the worker: a leftover child must not carry a
 # lock after this process is gone. LOOP_MACHINE_SLOT and LOOP_MACHINE_RES tell the repo's harness

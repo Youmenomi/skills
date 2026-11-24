@@ -23,13 +23,13 @@
 **輸出怎麼用**，依序：
 1. `state:` → 先 `bash $RR state <那一行的內容>`，照抄不改（輪次、處理過的摘要、各種計數都靠它記住）。
 2. `summary:` → 上一輪的一行摘要。把 `{一句}` 換成你對 `worker:` 的一句話（做完的 ID 與 commit、或失敗原因，40 字內），其他欄位不改，寫在對話裡；每輪只留這一行，不複述工作者的回報。需要細節時最多讀該輪 `.autoloop/logs/<ts>-<role>.json` 的 `.result` 前 20 行，不要把整個 JSON 讀進上下文。
-3. `notify:` → 非停止通知，loop 照常：`new-pending N` → 讀 STATUS 的等你清單，在摘要下列出新增的項目（標題「新增等你的事」）並推播一則；`streak N` → 推播 `[<repo>] 連續 N 個非產品切片，看一下 PLAN 順序`；`denials N` → 連續 N 輪有指令被擋，讀該輪 `.json` 的 `permission_denials` 抄幾條給使用者看（唯讀指令被擋多半是 repo 自己的 hook），**不要建議改任何 settings**。
+3. `notify:` → 非停止通知，loop 照常：`new-pending N` → 讀 STATUS 的等你清單，在摘要下列出新增的項目（標題「新增等你的事」）並推播一則；`streak N` → 推播 `[<repo>] 連續 N 個非產品切片，看一下 PLAN 順序；方向感覺不對可以跑 /autoloop audit`；`denials N` → 連續 N 輪有指令被擋，讀該輪 `.json` 的 `permission_denials` 抄幾條給使用者看（唯讀指令被擋多半是 repo 自己的 hook），**不要建議改任何 settings**。
 4. `title:` → `set_session_title`（`"self"`）；`then:` 說等 `wait-queue` 結束才改的，照它的時機改。
 5. 照 `then:` 做。各動作：
 
 | action | 做什麼 |
 |---|---|
-| `start` | 背景執行 `bash $RR <role>`（`then:` 寫了參數就照抄，例如停滯案的 `decide --stalled <輪>`），結束 turn，說一句「第 n 輪（<實作\|決策>）進行中：<preview>」。工作者結束時你會被叫醒；在那之前不輪詢、不 sleep。會拿整機槽位的實作輪（標題帶 `[獨占]`／`[共用]`／`[獨占:…]`）另外前景跑 `bash $RR wait-queue --max 20` 看它有沒有在排隊，照 `then:` 決定標題 |
+| `start` | 背景執行 `bash $RR <role>`（`then:` 寫了參數就照抄，例如停滯案的 `decide --stalled <輪>`），結束 turn，說一句「第 n 輪（<實作\|決策\|驗收>）進行中：<preview>」。工作者結束時你會被叫醒；在那之前不輪詢、不 sleep。會拿整機槽位的實作輪（標題帶 `[獨占]`／`[共用]`／`[獨占:…]`）另外前景跑 `bash $RR wait-queue --max 20` 看它有沒有在排隊，照 `then:` 決定標題 |
 | `park` | 照「停下等使用者」 |
 | `stop` | 通知並停：標題用 `title:`（第 4 步已設；沒給，例如 `next` 自己跑不起來時，`set_session_title` 寫 `⚠ loop <repo> · <原因>`）、`set_unread` true、推播、在對話裡說明原因與使用者該做什麼，結束 turn；**不放**停靠標記 |
 | `close` | 照「使用者指令」的「收掉」 |
