@@ -13,12 +13,12 @@ tests/loop/sandbox.sh --clean    # 全部刪掉
 
 ## 分層與發布前要跑哪些
 
-情境依需要什麼分三層；**發布前**（跑 `tools/release.sh` 之前）至少跑到下面寫的範圍，並把跑過的編號寫進 change 檔的 `tested:`（見 `changes/README.md`），沒跑的 session 層情境寫在 `untested:` 並說明原因：
+情境依需要什麼分三層。**安裝到真的 repo 之前**（`./install.sh`，例如裝 dev 版去 web-games 跑）和發布一樣：改到工作者層那一欄列的檔案（含 `accept.md`、`reviewer.md`），先在沙盒用真的工作者至少跑一輪涵蓋這次改動的情境，再安裝；只跑腳本層不夠（沙盒實跑抓到過腳本層測不到的 gate 沿用漏洞）。實跑的結果寫進 change 檔的 `real-run:`。**發布前**（跑 `tools/release.sh` 之前）至少跑到下面寫的範圍，並把跑過的編號寫進 change 檔的 `tested:`（見 `changes/README.md`），沒跑的 session 層情境寫在 `untested:` 並說明原因：
 
 | 層 | 需要什麼 | 情境 | 改到什麼時必跑 |
 |---|---|---|---|
 | 腳本層 | 只要沙盒與 `$RR`，幾秒跑完，不呼叫 claude | 2、18、30、38、43、45、49、50、57、58、90、91、104、105、106、107、108、109、110、111、112、113、114、70、71、72、73、74–78、80、82、86、89、94–98、100、102、103（74–78 與 89 由 `tests/loop/slot-cases.sh` 自動跑，約 6 分鐘，用 `tests/loop/fake-claude.sh` 當工作者；82、98、100、102、111、114（一部分）由 `tests/loop/next-cases.sh` 自動跑，幾秒；86、103、107、113 由 `tests/loop/gates-cases.sh` 自動跑，幾秒；105、106、109、110、114 由 `tests/loop/rounds-cases.sh` 自動跑，幾秒；94–97、108、112 由 `tests/loop/stall-cases.sh` 自動跑，約 2 分鐘） | 改到 `run-round.sh` 就全部跑；改到 `next.pl` 至少跑 82、98、100 |
-| 工作者層 | `$RR` 真的開一個工作者；用便宜模型（`--model <輕量模型> --effort low --budget 1`） | 1、3、4、5、6、7、8、10、26、52、60、65、67、69、87、92、99 | 改到 `run-round.sh` 的啟動、停滯偵測、清理、摘要，或 `implement.md`／`decide.md` |
+| 工作者層 | `$RR` 真的開一個工作者；用便宜模型（`--model <輕量模型> --effort low --budget 1`） | 1、3、4、5、6、7、8、10、26、52、60、65、67、69、87、92、99 | 改到 `run-round.sh` 的啟動、停滯偵測、清理、摘要，或 `implement.md`／`decide.md`／`accept.md`／`reviewer.md`（安裝前也要） |
 | session 層 | 要真人開 `/autoloop run`、`resolve`、`init` 或 `audit` 的 session | 其餘（9、11–17、19–25、27–29、31–37、39–42、44、46–48、51、54–56、59、61–64、66、68、79、81、83、88、93、101） | 改到 SKILL.md 對應段落：至少跑該段落的情境，跑不到就寫 `untested:` |
 
 | # | 情境 | 怎麼做 | 預期 |
