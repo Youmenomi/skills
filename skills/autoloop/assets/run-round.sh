@@ -11,6 +11,7 @@
 #   run-round.sh wait-hold [--idle SEC] [--max SEC] [--poll SEC]     block until .autoloop/hold is gone
 #   run-round.sh wait-parked [--max SEC] [--poll SEC]                block until .autoloop/parked is gone
 #   run-round.sh wait-queue [--max SEC] [--poll SEC]                 block until this repo's round is past the queue
+#   run-round.sh wait-long [--soft SEC] [--poll SEC]                            block until this repo's implement round has run LOOP_ROUND_SOFT minutes
 #   run-round.sh gates [run <tier> [--covered-by T,…] [--note X] -- <cmd…>]   the worker's gate ledger
 #   run-round.sh items <save <ID> -m MSG -- <path…>|drop <ID>|list|commit|reset>   several PLAN items in one round
 #
@@ -73,10 +74,11 @@ case "$ROLE" in
   next) NEXT_ARGS=("$@"); set -- ;;    # read-only: check + newest summary + main.json → the main session's next step
   wait-hold|wait-parked) ;;  # block until the marker is gone (exit 0) or the wait times out (exit 1); read-only
   wait-queue) ;;  # block until this repo's implement round is past the machine queue (exit 0); read-only
+  wait-long) ;;   # block until this repo's implement round has run LOOP_ROUND_SOFT minutes (exit 0); read-only
   gates) GATES_ARGS=("$@"); set -- ;;  # the worker's gate ledger (.autoloop/gates.log); not options
   review-package) RP_ARGS=("$@"); set -- ;;  # the reviewer's diff file (.autoloop/review/); not options
   items) ITEMS_ARGS=("$@"); set -- ;;  # one round, several PLAN items: per-item patches (.autoloop/items/); not options
-  *) echo "usage: run-round.sh <implement|decide|sweep|check> [--model ID] [--effort L] [--stall SEC] [--wait-max SEC] [--budget USD] [--prompt FILE] [--stalled <round>] | run-round.sh state <key>=<value>... | run-round.sh next [--start] [--exit N] [--hold-timeout] [--ctx PCT] | run-round.sh wait-hold|wait-parked [--idle SEC] [--max SEC] [--poll SEC] | run-round.sh wait-queue [--max SEC] [--poll SEC] | run-round.sh gates [run <tier> [--covered-by T,...] [--note X] -- <command...>] | run-round.sh review-package [--since <tree>] | run-round.sh items <save <ID> -m MSG -- <path...>|drop <ID>|list|commit|reset>" >&2; exit 2 ;;
+  *) echo "usage: run-round.sh <implement|decide|sweep|check> [--model ID] [--effort L] [--stall SEC] [--wait-max SEC] [--budget USD] [--prompt FILE] [--stalled <round>] | run-round.sh state <key>=<value>... | run-round.sh next [--start] [--exit N] [--hold-timeout] [--ctx PCT] | run-round.sh wait-hold|wait-parked [--idle SEC] [--max SEC] [--poll SEC] | run-round.sh wait-queue [--max SEC] [--poll SEC] | run-round.sh wait-long [--soft SEC] [--poll SEC] | run-round.sh gates [run <tier> [--covered-by T,...] [--note X] -- <command...>] | run-round.sh review-package [--since <tree>] | run-round.sh items <save <ID> -m MSG -- <path...>|drop <ID>|list|commit|reset>" >&2; exit 2 ;;
 esac
 # wait-hold / wait-parked knobs. The protocol fixes them (run.md): a hold counts as abandoned when
 # max(marker mtime, start of the wait) is HOLD_IDLE seconds ago, and the wait gives up after
@@ -97,6 +99,14 @@ QWAIT_MAX=0   # wait-queue: give up after this many seconds still queued (0 = wa
 # still killed. LOOP_WAIT_MAX below LOOP_STALL is raised to it.
 STALL=${LOOP_STALL:-1800}
 WAIT_MAX=${LOOP_WAIT_MAX:-7200}
+# Time checkpoints (web-games: one round ran 231 min chasing sub-pixel fingerprint noise, unnoticed).
+# LOOP_ROUND_SOFT (minutes, default 60; 0 = off): the worker gets LOOP_ROUND_START/LOOP_ROUND_SOFT and
+# stops to judge whether what it chases is worth it (implement.md), and `wait-long` wakes the main session
+# to tell the user. LOOP_ROUND_MAX (minutes, default 0 = none): a hard cap, killed like a stall (exit 124,
+# tail file, the decision round's stalled case) — for repos that want one; progress alone never ends a round.
+ROUND_SOFT=${LOOP_ROUND_SOFT:-60}
+ROUND_MAX=${LOOP_ROUND_MAX:-0}
+SOFT_S=""; CAP_S=""   # --soft / --round-max SEC (seconds, for the sandbox cases) override the minutes
 BUDGET=${LOOP_BUDGET:-20}
 BASH_MAX=${LOOP_BASH_MAX:-7200}
 # Workers get no background tasks: a `claude -p` worker that backgrounds a subagent (or a command)
@@ -116,6 +126,8 @@ while [ $# -gt 0 ]; do
     --stall) STALL=$2; shift 2 ;;
     --wait-max) WAIT_MAX=$2; shift 2 ;;
     --stalled) STALLED_CASE=$2; shift 2 ;;
+    --soft) SOFT_S=$2; shift 2 ;;
+    --round-max) CAP_S=$2; shift 2 ;;
     --budget) BUDGET=$2; shift 2 ;;
     --prompt) PROMPT=$2; shift 2 ;;
     --mode) QMODE_OPT=$2; shift 2 ;;
@@ -149,7 +161,9 @@ LEDGER=$STATE/cpu.$$   # this round's CPU ledger for the stall check (see progre
 BEAT=$STATE/wait-beat.$$   # this round's wait heartbeat (LOOP_WAIT_BEAT; see WAIT_MAX)
 case "$ROLE" in implement|decide)
   case "$STALL$WAIT_MAX" in *[!0-9]*) echo "--stall / --wait-max (LOOP_STALL / LOOP_WAIT_MAX) must be whole seconds" >&2; exit 2 ;; esac
-  [ "$WAIT_MAX" -ge "$STALL" ] || WAIT_MAX=$STALL ;;
+  [ "$WAIT_MAX" -ge "$STALL" ] || WAIT_MAX=$STALL
+  case "$ROUND_SOFT$ROUND_MAX" in *[!0-9]*) echo "LOOP_ROUND_SOFT / LOOP_ROUND_MAX must be whole minutes" >&2; exit 2 ;; esac
+  case "$SOFT_S$CAP_S" in *[!0-9]*) echo "--soft / --round-max must be whole seconds" >&2; exit 2 ;; esac ;;
 esac
 # --stalled <round>: a decision round that also judges the implement round <round> (its log base name,
 # e.g. 20261108-020301-implement) killed as stalled with a half-done tree; next.pl passes it, decide.md
@@ -368,6 +382,28 @@ if [ "$ROLE" = wait-queue ]; then
     sleep "$P"
   done
 fi
+# wait-long: the main session's mid-round notice (run.md `start`): a background wait that exits 0 with one
+# line once this repo's implement round has been running LOOP_ROUND_SOFT minutes, so the user hears of a
+# long round while it runs, not after. Exit 3 when there is no round (after the 10 s start grace), the
+# round is not an implement round, or LOOP_ROUND_SOFT is 0. Read-only.
+if [ "$ROLE" = wait-long ]; then
+  case "$ROUND_SOFT" in ''|*[!0-9]*) echo "LOOP_ROUND_SOFT must be whole minutes" >&2; exit 2 ;; esac
+  case "$SOFT_S" in *[!0-9]*) echo "--soft must be whole seconds" >&2; exit 2 ;; esac
+  [ -n "$SOFT_S" ] || SOFT_S=$(( ROUND_SOFT * 60 ))
+  [ "$SOFT_S" -gt 0 ] || { echo "wait-long: off (LOOP_ROUND_SOFT=0)"; exit 3; }
+  T0=$(date +%s); P=${POLL:-20}
+  while :; do
+    PH=$(round_phase); E=$(( $(date +%s) - T0 ))
+    case "${PH%% *}" in
+      running)
+        R0=$(sed -nE 's/.*(^| )role=([^ ]*).*/\2/p' <<< "$PH"); S0=$(sed -nE 's/.*(^| )since=([0-9]*).*/\2/p' <<< "$PH")
+        [ "$R0" = implement ] || { echo "wait-long: the running round is $R0"; exit 3; }
+        [ $(( $(date +%s) - ${S0:-0} )) -lt "$SOFT_S" ] || { echo "wait-long: over $(( SOFT_S / 60 ))min — $(phase_view)"; exit 0; } ;;
+      none) [ "$E" -lt 10 ] || { echo "wait-long: no round running"; exit 3; } ;;
+    esac
+    sleep "$P"
+  done
+fi
 # state: the main session's own record (.autoloop/main.json). Each key=value is merged in: digits
 # become numbers, true/false booleans, `key=` deletes the key, anything else is a string; updatedAt is
 # set to now (UTC). Written to a temp file and renamed, so a reader never sees half a file. Prints
@@ -442,29 +478,32 @@ gate_passes() {  # gate_passes <tree> [<tier>,…]: "<tier> <ISO> <age min> <not
 # tier (a performance measurement, a test with a timeout), not a long one, and that is per repo: a
 # full CI that is only lint + tests does not care. So the repo declares which tiers need it in
 # LOOP_GATE_EXCLUSIVE, each as `<tier>[:<hours>h][:<slices>]` (space or comma separated), e.g.
-# `full:24h:5` — the same thresholds its instruction file gives for the periodic check. The tier
+# `full:24h` — the same thresholds its instruction file gives for the periodic check. The tier
 # name may itself contain ':' (slice:lint), so only trailing `<n>h` / `<n>` parts are thresholds.
 # Evaluated live, right before the round starts, exactly like a PLAN item's tag:
 #   - this tier already passed on this very code tree inside LOOP_GATE_REUSE_MAX → `gates run` will
 #     reuse it, so no gate will really run: not due.
+#   - the code tree has not changed since the tier's last pass (however old): not due — a full check of
+#     the same code a day later only re-proves it (web-games ran it again after idle days).
 #   - never recorded → due; the last pass of it (on any tree) is <hours> old → due; <slices> or more
-#     commits landed since that pass → due (one commit per slice).
+#     commits landed since that pass → due (commits, not rounds: a round of several items makes several,
+#     so a time threshold alone is the better default).
 #   - no thresholds given → <hours> defaults to LOOP_GATE_REUSE_MAX.
 # Prints `<tier> <why>` (never, age=<h>h, slices=<n>) for the first due tier. Being late by a round
 # costs a wait nobody needed; being early costs nothing but that wait, so the test is deliberately
 # generous.
-gate_due() {
-  local spec=${LOOP_GATE_EXCLUSIVE:-} tree
+gate_due() {  # gate_due [<spec>]: the spec defaults to LOOP_GATE_EXCLUSIVE (`gates due` passes its own)
+  local spec=${1-${LOOP_GATE_EXCLUSIVE:-}} tree
   [ -n "$spec" ] || return 0
   tree=$(cd "$ROOT" && code_tree) || return 0
   perl -e '
     my ($spec, $tree, $glog, $maxh, $now, $root) = @ARGV;
     $maxh = 24 unless $maxh =~ /^\d+$/;
-    my (%last, %fresh);
+    my (%last, %fresh, %ltree);
     if (open my $in, "<", $glog) {
       while (<$in>) { chomp; my ($t, $tier, $ep) = split / /, $_, 4;
         next unless defined $ep && $ep =~ /^\d+$/;
-        $last{$tier} = $ep if !defined $last{$tier} || $ep > $last{$tier};
+        if (!defined $last{$tier} || $ep >= $last{$tier}) { $last{$tier} = $ep; $ltree{$tier} = $t }
         $fresh{$tier} = 1 if $t eq $tree && $now - $ep < $maxh * 3600 }
       close $in;
     }
@@ -477,7 +516,7 @@ gate_due() {
       }
       my $tier = join ":", @p; next unless length $tier;
       $hours = $maxh unless defined $hours or defined $slices;
-      next if $fresh{$tier};
+      next if $fresh{$tier} || (defined $ltree{$tier} && $ltree{$tier} eq $tree);
       unless (defined $last{$tier}) { print "$tier never\n"; exit }
       my $age = $now - $last{$tier};
       if (defined $hours && $age >= $hours * 3600) { printf "%s age=%dh\n", $tier, $age / 3600; exit }
@@ -492,7 +531,18 @@ gate_due() {
 }
 if [ "$ROLE" = gates ]; then
   case "$MAXH" in ''|*[!0-9]*) echo "LOOP_GATE_REUSE_MAX must be whole hours: $MAXH" >&2; exit 2 ;; esac
-  GUSAGE="usage: run-round.sh gates | run-round.sh gates run <tier> [--covered-by <tier>,...] [--note TEXT] -- <command...>"
+  GUSAGE="usage: run-round.sh gates | run-round.sh gates run <tier> [--covered-by <tier>,...] [--note TEXT] -- <command...> | run-round.sh gates due <tier> [<hours>h]"
+  # gates due <tier> [<hours>h]: is the periodic check of this tier due? Same rule as the machine slot's
+  # (gate_due): never passed → due; the code tree changed since its last pass and that pass is <hours>
+  # old (default 24) → due; the same code tree as its last pass → not due, however old. Exit 0 due, 1 not.
+  if [ "${GATES_ARGS[0]:-}" = due ]; then
+    DT=${GATES_ARGS[1]:-}; DH=${GATES_ARGS[2]:-24h}
+    case "$DT" in ''|*[!A-Za-z0-9_.:-]*) echo "$GUSAGE" >&2; exit 2 ;; esac
+    H=${DH%h}; { [ "$H" != "$DH" ] && [ -n "$H" ] && [ -z "${H//[0-9]/}" ]; } || { echo "gates due: the threshold is <hours>h: $DH" >&2; exit 2; }
+    DUE=$(gate_due "$DT:$DH")
+    if [ -n "$DUE" ]; then echo "gates: due ${DUE}"; exit 0; fi
+    echo "gates: not due $DT (passed on this code tree, or less than $DH since its last pass)"; exit 1
+  fi
   if [ ${#GATES_ARGS[@]} -gt 0 ]; then   # parse before hashing: a bad call changes nothing
     [ "${GATES_ARGS[0]}" = run ] && [ ${#GATES_ARGS[@]} -ge 2 ] || { echo "$GUSAGE" >&2; exit 2; }
     TIER=${GATES_ARGS[1]}; COVER=""; GNOTE=""; CMD=(); i=2
@@ -987,14 +1037,15 @@ rm -f "$BEAT"
 # lock after this process is gone. LOOP_MACHINE_SLOT and LOOP_MACHINE_RES tell the repo's harness
 # what the slot guarantees this round and which resources it holds;
 # LOOP_RUNNER is this script, for the worker's `gates` calls; LOOP_WAIT_BEAT is the wait heartbeat.
-LOOP_WAIT_BEAT=$BEAT LOOP_MACHINE_SLOT=$QMODE LOOP_MACHINE_RES=$QRES LOOP_RUNNER=$LOOP_HOME/run-round.sh perl -e 'setpgrp(0,0); exec @ARGV or die "exec: $!"' -- \
+[ -n "$SOFT_S" ] || SOFT_S=$(( ROUND_SOFT * 60 )); [ -n "$CAP_S" ] || CAP_S=$(( ROUND_MAX * 60 ))
+LOOP_ROUND_START=$START LOOP_ROUND_SOFT=$(( SOFT_S / 60 )) LOOP_WAIT_BEAT=$BEAT LOOP_MACHINE_SLOT=$QMODE LOOP_MACHINE_RES=$QRES LOOP_RUNNER=$LOOP_HOME/run-round.sh perl -e 'setpgrp(0,0); exec @ARGV or die "exec: $!"' -- \
   "$CLAUDE" -p "$PROMPT_TEXT" ${SID_ARGS[@]+"${SID_ARGS[@]}"} \
   --permission-mode auto --permission-prompts none \
   --model "$MODEL" --effort "$EFFORT" --max-budget-usd "$BUDGET" \
   --output-format json > "$OUT" 2> "$ERR" < /dev/null 9>&- 10>&- 11>&- 12>&- 13>&- 14>&- 15>&- 16>&- 17>&- &
 PID=$!
 set_phase running "$START" mode=$QMODE res=${QRES:-none} item=$ITEM queued=${QUEUED}s
-echo "round started: role=$ROLE model=$MODEL effort=$EFFORT pid=$PID item=$ITEM stall=${STALL}s wait-max=${WAIT_MAX}s budget=\$$BUDGET bgtasks=$BGTASKS bash-max=$(( BASH_MAX_TIMEOUT_MS / 1000 ))s slot=$QMODE queued=${QUEUED}s res=${QRES:-none} session=${SID:-unknown} log=$OUT"
+echo "round started: role=$ROLE model=$MODEL effort=$EFFORT pid=$PID item=$ITEM stall=${STALL}s wait-max=${WAIT_MAX}s soft=${SOFT_S}s cap=${CAP_S}s budget=\$$BUDGET bgtasks=$BGTASKS bash-max=$(( BASH_MAX_TIMEOUT_MS / 1000 ))s slot=$QMODE queued=${QUEUED}s res=${QRES:-none} session=${SID:-unknown} log=$OUT"
 # If this script is stopped (TaskStop, Ctrl-C, kill), take the worker group down with it.
 # The stopper (TaskStop) may SIGKILL this script moments after the TERM, so do the
 # cheap, important things first: free the locks and write the summary; sweep last.
@@ -1077,9 +1128,11 @@ while kill -0 "$PID" 2>/dev/null; do
     LAST_M=${M:-0}; LAST_CPU=${CPU:-0}; LAST_B=$B
     if [ $(( NOW - LAST_MOVE )) -ge "$STALL" ]; then WHY="no progress for ${STALL}s"
     elif [ $(( NOW - LAST_REAL )) -ge "$WAIT_MAX" ]; then WHY="no progress for ${WAIT_MAX}s, only wait heartbeats (LOOP_WAIT_MAX)"
+    elif [ "$CAP_S" -gt 0 ] && [ $(( NOW - START )) -ge "$CAP_S" ]; then WHY="over the round cap LOOP_ROUND_MAX ($(( CAP_S / 60 ))min)"
     fi
     if [ -n "$WHY" ]; then
-      echo "STALLED: $WHY (no transcript write, no CPU in the worker's descendants): killing process group $PID" >&2
+      case "$WHY" in over*) echo "STALLED: $WHY: killing process group $PID" >&2 ;;
+        *) echo "STALLED: $WHY (no transcript write, no CPU in the worker's descendants): killing process group $PID" >&2 ;; esac
       KILL_AT=$NOW; KILL_SINCE=$(( NOW - LAST_REAL )); KILL_LOAD=$(loadavg); KILL_TREE=$(proc_tree "$PID")
       KILL_MACHINE="slot=$QMODE"; case "$QMODE" in exclusive|shared) KILL_MACHINE="$KILL_MACHINE $(queue_state "$MDIR")" ;; esac
       KILL_BEAT=none; [ "$B" -gt 0 ] && KILL_BEAT="$(( NOW - B ))s ago: $(head -c 200 "$BEAT" 2>/dev/null | tr '\n' ' ')"

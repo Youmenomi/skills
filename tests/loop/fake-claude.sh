@@ -4,6 +4,7 @@
 # Other arguments are ignored. Nothing in the repo is touched unless asked:
 # FAKE_CLAUDE_FDS=<file>: also write the open fds and LOOP_MACHINE_RES there (a worker must not inherit the lock fds).
 # FAKE_CLAUDE_PROMPT=<file>: write the -p prompt there.
+# FAKE_CLAUDE_ENV=<file>: write LOOP_ROUND_START and LOOP_ROUND_SOFT there.
 # FAKE_CLAUDE_TRANSCRIPT=1: write a transcript for --session-id (under $CLAUDE_CONFIG_DIR/projects/fake-loop/):
 #   a Read that returned, then a Bash gate call that never does (what a worker stuck in a gate leaves).
 # FAKE_CLAUDE_DIRTY=1: leave an untracked half.txt in the repo (half-done work).
@@ -12,6 +13,7 @@ s=${FAKE_CLAUDE_SLEEP:-5}
 sid=""; prompt=""
 while [ $# -gt 0 ]; do case "$1" in --session-id) sid=$2; shift 2 ;; -p) prompt=$2; shift 2 ;; *) shift ;; esac; done
 [ -n "${FAKE_CLAUDE_FDS:-}" ] && { ls /dev/fd; echo "res=${LOOP_MACHINE_RES-unset}"; } > "$FAKE_CLAUDE_FDS"
+[ -n "${FAKE_CLAUDE_ENV:-}" ] && echo "start=${LOOP_ROUND_START-unset} soft=${LOOP_ROUND_SOFT-unset}" > "$FAKE_CLAUDE_ENV"
 [ -n "${FAKE_CLAUDE_PROMPT:-}" ] && printf '%s' "$prompt" > "$FAKE_CLAUDE_PROMPT"
 if [ -n "${FAKE_CLAUDE_TRANSCRIPT:-}" ] && [ -n "$sid" ]; then
   d=${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects/fake-loop; mkdir -p "$d"; t=$(date -u +%Y-%m-%dT%H:%M:%S.000Z)

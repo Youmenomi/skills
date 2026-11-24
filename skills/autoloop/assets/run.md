@@ -17,6 +17,7 @@
 - 背景的 `bash $RR <role>` 結束、你被叫醒：`bash $RR next --exit <結束碼>`。
 - `wait-hold` 結束：結束碼 0 → `bash $RR next`；1 → `bash $RR next --hold-timeout`。
 - `wait-parked` 結束、寫完使用者的決定、使用者說「繼續」：`bash $RR next`。
+- 背景的 `wait-long` 結束：結束碼 0 → 推播一則 `[<repo>] 第 n 輪 <item> 已跑 <N> 分鐘（超過 LOOP_ROUND_SOFT），工作者會自己判斷要不要拆；要停就說「立刻停」`（它印的那一行有 item 與分鐘），對話裡也寫一句，不改標題、不做別的，結束 turn；其他結束碼 → 什麼都不做。
 - 背景的 `wait-queue` 結束：結束碼 0 → `bash $RR next`；3 → 什麼都不做。前景的 `wait-queue --max 20` 照 `start` 的 `then:`。
 
 **輸出怎麼用**，依序：
@@ -101,7 +102,7 @@ Claude Code 會把長對話換成摘要。壓縮後 SKILL.md 原文還在，本�
 - 下一步只照 `bash $RR next` 的輸出做，不自己套判斷；它沒涵蓋的情況停下問使用者。
 - 任何你自己決定停下的情況（`next` 無法執行、Bash 因磁碟滿或權限無法啟動、工作者失敗後 `next` 跑不起來），結束 turn 前依序做完四件事：改標題（`⚠ loop <repo> · <原因>`）、`set_unread` true、推播（一次停一則）、在對話裡說明原因與使用者該做什麼。
 - 每輪只留一行摘要；不讀整個 JSON、不讀大型歷史文件；不自己 grep 進度檔。
-- Bash 呼叫只有 `bash $RR next …`、`check`、`state …`、`<role>`、`wait-hold`、`wait-parked`、`wait-queue …`、`sweep`，照字面寫、不加前綴（寫入決定、收掉時的 `rm`、TaskStop 不在此限）。
+- Bash 呼叫只有 `bash $RR next …`、`check`、`state …`、`<role>`、`wait-hold`、`wait-parked`、`wait-queue …`、`wait-long`、`sweep`，照字面寫、不加前綴（寫入決定、收掉時的 `rm`、TaskStop 不在此限）。
 - 不改程式碼、不跑 gates、不 push、不建立排程任務、不改任何 settings；門檻、模型、停滯時間不在對話裡臨時改。
 - 不替使用者做 AUTH 決定；提案要使用者核准才進 PLAN；不因為「看起來很明顯」就跳過通知。
 - 一個 repo 同時只有一個主 session、一個工作者；`round.pid` 回 BUSY 就等，不強殺。暫停標記只在 `next` 回 `clear-hold` 時清，從不清 STOP、不刪別人的標記。

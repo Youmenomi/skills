@@ -358,8 +358,8 @@ my $tag = $nextlabel ne "" ? " $nextlabel" : "";
 title("▶ loop $REPO · 第${n}輪 實作$tid$tag 進行中$person");
 # A round that takes the machine slot may queue: the title waits until it is known whether it does.
 if ($tag ne "") {
-  then("背景執行 bash \$RR implement，接著前景跑 bash \$RR wait-queue --max 20，等它結束才改標題：結束碼 0 → 照 title: 改標題，結束 turn，說一句「第 $n 輪（實作$tag）進行中：$preview」；結束碼 1（還在排隊）→ 跑 next，照它的 queued 做（標題換成排隊中）；結束碼 3 → 結束 turn（輪次已結束或沒開成，會叫醒你）。");
+  then("背景執行 bash \$RR implement，再背景執行 bash \$RR wait-long（這一輪的長時間提醒），接著前景跑 bash \$RR wait-queue --max 20，等它結束才改標題：結束碼 0 → 照 title: 改標題，結束 turn，說一句「第 $n 輪（實作$tag）進行中：$preview」；結束碼 1（還在排隊）→ 跑 next，照它的 queued 做（標題換成排隊中）；結束碼 3 → 結束 turn（輪次已結束或沒開成，會叫醒你）。");
 } else {
-  then("背景執行 bash \$RR implement，結束 turn，說一句「第 $n 輪（實作）進行中：$preview」。");
+  then("背景執行 bash \$RR implement，再背景執行 bash \$RR wait-long（這一輪的長時間提醒），結束 turn，說一句「第 $n 輪（實作）進行中：$preview」。");
 }
 emit("start", $open{waiting} > 0 ? "有 $open{waiting} 項等使用者但不擋" : "照 PLAN", role => "implement", round => $n, preview => $preview);

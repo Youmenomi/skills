@@ -1,5 +1,5 @@
 #!/bin/bash
-# gates-cases.sh — script-layer cases 86 and 103 of tests/loop/CASES.md (`run-round.sh gates`, and the
+# gates-cases.sh — script-layer cases 86, 103 and 107 of tests/loop/CASES.md (`run-round.sh gates`, and the
 # machine slot a due load-sensitive gate tier takes), automated.
 # Builds throwaway git repos under .sandbox/gates-<ts>/ (no skill install needed: `gates` needs no
 # marker), records and queries passes, and checks the tree hash ignores what it should and nothing
@@ -119,7 +119,9 @@ want "passed on this tree: shared again (gates would reuse)" "[ \"\$(LOOP_GATE_E
 want "LOOP_QUEUE_MODE=off is never raised" "[ \"\$(LOOP_GATE_EXCLUSIVE=full LOOP_QUEUE_MODE=off mode)\" = 'off none' ]"
 EP=$(( $(date +%s) - 30 * 3600 ))   # the same pass, 30 h ago: too old to reuse, so the gate would run
 perl -pi -e "s/^(\S+ full) \d+ /\$1 $EP /" .autoloop/gates.log
-want "30 h old pass: due by age, exclusive" "[ \"\$(LOOP_GATE_EXCLUSIVE=full mode)\" = 'exclusive full:age=30h' ]"
+want "30 h old pass on this same code tree: not due (nothing changed)" "[ \"\$(LOOP_GATE_EXCLUSIVE=full mode)\" = 'shared none' ]"
+echo a2 > src/a; git add -A; git -c user.name=t -c user.email=t@l commit -qm a2
+want "30 h old pass, code changed since: due by age, exclusive" "[ \"\$(LOOP_GATE_EXCLUSIVE=full mode)\" = 'exclusive full:age=30h' ]"
 want "a wider window of its own keeps it shared" "[ \"\$(LOOP_GATE_EXCLUSIVE=full:48h mode)\" = 'shared none' ]"
 want "LOOP_GATE_REUSE_MAX is the default window" "[ \"\$(LOOP_GATE_EXCLUSIVE=full LOOP_GATE_REUSE_MAX=48 mode)\" = 'shared none' ]"
 # slices: commits since that pass, with an age threshold that is not reached
@@ -129,11 +131,30 @@ want "1 commit since, threshold 2: shared" "[ \"\$(LOOP_GATE_EXCLUSIVE=full:999h
 echo c > src/c; git add -A; git -c user.name=t -c user.email=t@l commit -qm s2
 want "2 commits since, threshold 2: due by slices" "[ \"\$(LOOP_GATE_EXCLUSIVE=full:999h:2 mode)\" = 'exclusive full:slices=2' ]"
 want "thresholds in either order" "[ \"\$(LOOP_GATE_EXCLUSIVE=full:2:999h mode)\" = 'exclusive full:slices=2' ]"
+sleep 1   # rev-list --since is per second: keep s2 out of the second this pass is recorded in
 bash "$RR" gates run slice:lint -- true >/dev/null
 echo z > src/z; git add -A; git -c user.name=t -c user.email=t@l commit -qm s3
 want "a tier name with a colon still parses" "[ \"\$(LOOP_GATE_EXCLUSIVE=slice:lint:999h:2 mode)\" = 'shared none' ] && [ \"\$(LOOP_GATE_EXCLUSIVE=slice:lint:999h:1 mode)\" = 'exclusive slice:lint:slices=1' ]"
 want "several tiers: the first due one is named" "[ \"\$(LOOP_GATE_EXCLUSIVE='full:48h other' mode)\" = 'exclusive other:never' ]"
 want "no gates.log at all: declared tier is due" "rm -f .autoloop/gates.log; [ \"\$(LOOP_GATE_EXCLUSIVE=full mode)\" = 'exclusive full:never' ]"
+
+
+echo "== 107 gates due: the periodic check runs only on changed code"
+mkrepo e
+OUT=$(bash "$RR" gates due full); RC=$?
+want "never passed: due" "[ $RC -eq 0 ] && [ \"\$OUT\" = 'gates: due full never' ]"
+bash "$RR" gates run full -- true >/dev/null
+OUT=$(bash "$RR" gates due full); RC=$?
+want "just passed on this tree: not due" "[ $RC -eq 1 ] && echo \"\$OUT\" | grep -q '^gates: not due full'"
+perl -pi -e "s/^(\S+ full) \d+ /\$1 $(( $(date +%s) - 30 * 3600 )) /" .autoloop/gates.log
+want "30 h old, same code tree: still not due" "bash \"$RR\" gates due full >/dev/null; [ \$? -eq 1 ]"
+echo a3 > src/a
+OUT=$(bash "$RR" gates due full); RC=$?
+want "30 h old, code changed (uncommitted counts too): due by age" "[ $RC -eq 0 ] && [ \"\$OUT\" = 'gates: due full age=30h' ]"
+want "a 48h threshold: not due yet" "bash \"$RR\" gates due full 48h >/dev/null; [ \$? -eq 1 ]"
+echo d2 > docs/d
+want "only docs changed: the code tree is the same" "git checkout -q src/a; bash \"$RR\" gates due full >/dev/null; [ \$? -eq 1 ]"
+want "bad threshold: exit 2" "bash \"$RR\" gates due full 24 >/dev/null 2>&1; [ \$? -eq 2 ]"
 
 echo "$PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

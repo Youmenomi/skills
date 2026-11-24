@@ -23,10 +23,10 @@ want() { if eval "$2"; then ok "$1"; else bad "$1 — [$2]"; fi; }   # want "<la
 sb() { echo "$REPO/.sandbox/stall-$TS-$1"; }
 # keep the BUILD that was there before (see slot-cases.sh) and align the sandboxes' markers with it
 OLDBUILD=$(cat "$REPO/skills/autoloop/assets/BUILD" 2>/dev/null)
-for n in a b c d; do "$REPO/tests/loop/sandbox.sh" "stall-$TS-$n" >/dev/null || { echo "sandbox $n failed"; exit 1; }; done
+for n in a b c d e; do "$REPO/tests/loop/sandbox.sh" "stall-$TS-$n" >/dev/null || { echo "sandbox $n failed"; exit 1; }; done
 [ -n "$OLDBUILD" ] && echo "$OLDBUILD" > "$REPO/skills/autoloop/assets/BUILD"
 B=$(cat "$REPO/skills/autoloop/assets/BUILD")
-for n in a b c d; do
+for n in a b c d e; do
   perl -pi -e 's/"build":"[^"]*"/"build":"'"$B"'"/' "$(sb $n)/.claude/autoloop.json"
   git -C "$(sb $n)" -c user.name=t -c user.email=t@l commit -qam "build" 2>/dev/null
 done
@@ -99,6 +99,25 @@ sleep 3; kill $PE 2>/dev/null; wait $PE 2>/dev/null
 want "wait-max below the stall window is raised to it" "grep -q 'stall=30s wait-max=30s ' '$OUT/e.out'"
 LOOP_ROOT=$(sb a) bash "$RR" implement --model fake --effort low --stall 3x > "$OUT/f.out" 2>&1; R=$?
 want "a stall that is not whole seconds → exit 2" "[ $R = 2 ] && has '$OUT/f.out' 'whole seconds'"
+
+echo "108 time checkpoints: wait-long and the round cap"
+T1=$(date +%s)
+( cd "$(sb e)" && FAKE_CLAUDE_BEAT=5 FAKE_CLAUDE_SLEEP=300 FAKE_CLAUDE_ENV=$OUT/g.env LOOP_ROOT=$(sb e) \
+    bash "$RR" implement --model fake --effort low --stall 30 --wait-max 600 --round-max 40 > "$OUT/g.out" 2>&1; echo $? > "$OUT/g.rc"; date +%s > "$OUT/g.end" ) &
+O=$(cd "$(sb e)" && LOOP_ROOT=$(sb e) bash "$RR" wait-long --soft 8 --poll 1); R=$?; EW=$(( $(date +%s) - T1 ))
+want "wait-long wakes once the implement round has run --soft 8 s ($EW s)" "[ $R = 0 ] && [ $EW -ge 8 ] && [ $EW -le 20 ] && grep -q '^wait-long: over 0min — running implement' <<< \"\$O\""
+want "the worker got LOOP_ROUND_START and LOOP_ROUND_SOFT (60 min default)" "grep -qE '^start=[0-9]+ soft=60$' '$OUT/g.env'"
+want "started line prints soft and cap" "grep -q 'soft=3600s cap=40s ' '$OUT/g.out'"
+wait
+EG=$(( $(cat "$OUT/g.end") - T1 ))
+want "a busy round past the cap is killed, exit 124 at ~40–70 s ($EG s)" "[ \"\$(cat '$OUT/g.rc')\" = 124 ] && [ $EG -ge 40 ] && [ $EG -le 75 ]"
+want "summary names the round cap" "summary g | grep -qF 'STALLED (over the round cap LOOP_ROUND_MAX'"
+O=$(cd "$(sb e)" && LOOP_ROOT=$(sb e) bash "$RR" wait-long --soft 8 --poll 1); R=$?
+want "wait-long with no round: exit 3" "[ $R = 3 ] && [ \"\$O\" = 'wait-long: no round running' ]"
+O=$(cd "$(sb e)" && LOOP_ROUND_SOFT=0 LOOP_ROOT=$(sb e) bash "$RR" wait-long); R=$?
+want "LOOP_ROUND_SOFT=0: wait-long is off, exit 3" "[ $R = 3 ] && grep -q 'off' <<< \"\$O\""
+LOOP_ROOT=$(sb e) bash "$RR" implement --model fake --effort low --round-max 1m > "$OUT/h.out" 2>&1; R=$?
+want "a round cap that is not whole seconds → exit 2" "[ $R = 2 ] && has '$OUT/h.out' 'whole seconds'"
 pkill -9 -f "fake-claude.sh" 2>/dev/null
 
 echo
