@@ -240,6 +240,9 @@ ACCEPT_DIR=$ROOT/${LOOP_ACCEPT_DIR:-docs/progress/accept}
 plan_accept() {  # "<ID>|<milestone name>" of the first DONE item marked `- 里程碑：` with no report <ACCEPT_DIR>/<ID>.md yet ("" = none)
   AD=$ACCEPT_DIR plan_scan accept
 }
+plan_unblock() {  # "<ID>,<ID>…" BLOCKED items waiting only on PLAN items that are all DONE now ("" = none)
+  plan_scan unblock
+}
 plan_scan() {
   # Items: a heading `## <ID> …` (2–4 #). The status is the last TODO/DONE/BLOCKED word in the heading after
   # the ID (the ID itself never counts: OPS-X-BLOCKED is an ID, not a status), or, for a heading without
@@ -256,6 +259,11 @@ plan_scan() {
   # any member says so; its resources are the union.
   # Milestone: `- 里程碑：<name>｜完成後：…` (`- milestone:`) marks the item that completes a usable state;
   # once it is DONE and <ACCEPT_DIR>/<ID>.md does not exist, an accept round is due (mode accept).
+  # Unblock: a BLOCKED item whose `- 阻擋：` (`- blocked-by:`) line names only PLAN items (ID-shaped words:
+  # an uppercase letter, then -parts), every one of them DONE, and nothing waiting on the user (no
+  # NEEDS-USER ID — it is not a PLAN item — and no 等使用者/NEEDS-USER), is not blocked any more: next and
+  # rounds count it as TODO, and the implement round flips it back (implement.md step 2). A name that is
+  # not a PLAN item (deleted, a typo, an acceptance ID) keeps it BLOCKED: only a sure case is released.
   perl -CSD -Mutf8 -e '
     my $want = shift; my (@it, %ix, $cur, $hs);
     sub names { my ($x, $v) = @_; my $fm; for (grep { length } split /[\s,，、]+/, $v) { if (/^(整機|整机|machine)$/i) { $fm = "exclusive" } else { $x->{res}{lc $_} = 1 } } $fm }
@@ -271,7 +279,13 @@ plan_scan() {
         else { $v =~ s/[（(].*//; my $x = names($cur, $v); $cur->{fm} = $x if $x } }   # (a parenthesised note after the names is not a name)
       if (/^\s*[-*]\s*(?:里程碑|milestone)\s*[:：]\s*\**(.*)/i) { (my $v = $1) =~ s/\*+//g; $v =~ s/[｜|].*//; $v =~ s/\s+$//; $cur->{ms} = length $v ? $v : "-" }
       if (/^\s*[-*]\s*(?:同輪|同轮|same[- ]round)\s*[:：]\s*\**(.*)/i) { my $v = $1; $v =~ s/\*+//g; $v =~ s/[（(].*//; push @{$cur->{grp}}, grep { length } split /[\s,，、]+/, $v }
+      if (/^\s*[-*]\s*(?:阻擋|阻挡|blocked[- ]by)\s*[:：]\s*(.*)/i) { $cur->{blk} = (defined $cur->{blk} ? "$cur->{blk} " : "") . $1 }
     }
+    my @ub; for my $x (@it) { next unless $x->{st} eq "BLOCKED" && defined $x->{blk} && $x->{blk} !~ /等使用者|NEEDS-USER/i;
+      my @t = $x->{blk} =~ /(?<![A-Za-z0-9_-])([A-Z][A-Z0-9]*(?:-[A-Za-z0-9]+)+)/g; next unless @t;
+      next if grep { !defined $ix{$_} || $it[$ix{$_}]{st} ne "DONE" } @t; push @ub, $x }
+    if ($want eq "unblock") { print join ",", map { $_->{id} } @ub; exit }
+    $_->{st} = "TODO" for @ub;
     my %rel; for my $x (@it) { for (@{$x->{grp}}) { $rel{$x->{id}}{$_} = 1; $rel{$_}{$x->{id}} = 1 } }
     sub round { my $k = shift; my $h = $it[$k]; my @m = ($k);
       my %g = ($h->{id} => 1); for (my $j = $k + 1; $j < @it; $j++) { my $y = $it[$j]; last unless grep { $rel{$_}{$y->{id}} } keys %g; $g{$y->{id}} = 1; push @m, $j if $y->{st} eq "TODO" }
@@ -930,6 +944,9 @@ if [ "$ROLE" = check ]; then  # init's diagnosis: same rules as a real round, no
   # accept=<ID>|none: the first DONE milestone item (`- 里程碑：`) whose acceptance report
   # (LOOP_ACCEPT_DIR, default docs/progress/accept/<ID>.md) is not there yet: next.pl starts an accept round.
   AC=$(plan_accept | cut -d'|' -f1); [ -n "$AC" ] || AC=none
+  # unblock=<ID>,<ID>…|none: BLOCKED items whose 阻擋 line names only PLAN items that are all DONE now
+  # (plan_scan): next=/rounds= already count them as TODO; the implement round flips them back.
+  UB=$(plan_unblock); [ -n "$UB" ] || UB=none
   RN=$(plan_rounds); RNL=${RN#*|}; RNS="[${RN%%|*}:${RNL:+ $RNL}]"; [ -n "$RN" ] || RNS="[?]"
   # machine=[mode:<exclusive|shared|off> held:<repo>/<mode>/<age> … waiting:<n>]: the mode this repo's
   # next implement round would take, and who holds / waits for the machine slot right now.
@@ -1021,7 +1038,7 @@ if [ "$ROLE" = check ]; then  # init's diagnosis: same rules as a real round, no
   sweep dry
   MK=missing; [ -f "$MARKER" ] && MK="${MV:-none}/$MB"
   PF=$PROFILE; case "$PF" in strict|explore) ;; *) PF="invalid($PF)" ;; esac
-  echo "check: version=$VERSION build=$BUILD marker=$MK root=$ROOT perl=$P claude=$C bgtasks=$BGTASKS round-running=$B round-phase=[$(phase_view)] loop-lock=$L stop=$S hold=$H hold-session=$HS parked=$K ignored=$IGN models=[$M] profile=$PF agents=[$AG] waits=[$WT] open=[$O] new-ids=[$NI] resolved=$RS next=$NX rounds=$RNS accept=$AC pending=$PN answered=${AN:-0} recent=[$RC] dirty=$D ctx=$CX compacted=$CC reread=$RD machine=[mode:$QM gate:$QG $MS] res=[$QRV] would-kill=[${KILLED# }]"
+  echo "check: version=$VERSION build=$BUILD marker=$MK root=$ROOT perl=$P claude=$C bgtasks=$BGTASKS round-running=$B round-phase=[$(phase_view)] loop-lock=$L stop=$S hold=$H hold-session=$HS parked=$K ignored=$IGN models=[$M] profile=$PF agents=[$AG] waits=[$WT] open=[$O] new-ids=[$NI] resolved=$RS next=$NX rounds=$RNS accept=$AC unblock=$UB pending=$PN answered=${AN:-0} recent=[$RC] dirty=$D ctx=$CX compacted=$CC reread=$RD machine=[mode:$QM gate:$QG $MS] res=[$QRV] would-kill=[${KILLED# }]"
   [ "$WT" = ok ] || [ "$WT" = '?' ] || echo "warn: wait limit at or above the stall window: $WT — a repo script waiting that long without writing \$LOOP_WAIT_BEAT is killed as stalled (LOOP_STALL); past LOOP_WAIT_MAX it is killed even with the heartbeat. Make the script write the heartbeat while it waits, or lower its limit."
   [ "$RD" = yes ] && echo "reread: this session was compacted (compacted=$CC, main.json records $RC0). Before anything else: Read $LOOP_HOME/run.md in full and follow its section 上下文被壓縮之後 (reload the desktop-app tools, restore heldDecision/errStreak/ctxNotified from .autoloop/main.json, then record compacted=$CC with the state subcommand)."
   exit 0

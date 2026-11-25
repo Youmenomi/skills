@@ -1,5 +1,5 @@
 #!/bin/bash
-# rounds-cases.sh — script-layer cases 105, 106, 109, 110 and 114 of tests/loop/CASES.md (one round, several PLAN items),
+# rounds-cases.sh — script-layer cases 105, 106, 109, 110, 114 and 115 of tests/loop/CASES.md (one round, several PLAN items),
 # automated. 105: `check`'s next=/rounds=/machine=/res= from PLAN `- 同輪：` groups. 106: `run-round.sh items`
 # (save / list / drop / commit / reset) in throwaway git repos. Never calls claude. Exit 0 = all passed.
 #
@@ -65,6 +65,24 @@ O=$(bash "$RR" accept --model m --effort low 2>&1); R=$?
 want "accept with no milestone due: exit 2, says why, no lock left" "[ $R = 2 ] && grep -q 'no DONE milestone' <<< \"\$O\" && [ ! -e .autoloop/round.pid ]"
 O=$(bash "$RR" implement --model m --effort low --milestone T-01 2>&1); R=$?
 want "--milestone on implement: exit 2" "[ $R = 2 ] && grep -q 'accept rounds only' <<< \"\$O\""
+
+echo "== 115 check: unblock= (BLOCKED only on PLAN items that are DONE)"
+plan "### T-01 a — DONE" "### T-02 b — BLOCKED\n- 阻擋：T-01（等它做完）" "### T-03 c — TODO"
+want "blocked on a DONE item: unblock=T-02, next/rounds count it" "[ \"\$(field unblock)\" = T-02 ] && [ \"\$(field next)\" = T-02 ] && [ \"\$(field rounds)\" = '[2: T-02 T-03]' ]"
+plan "### T-01 a — TODO" "### T-02 b — BLOCKED\n- 阻擋：T-01" "### T-03 c — TODO"
+want "blocked on a TODO item: stays blocked" "[ \"\$(field unblock)\" = none ] && [ \"\$(field next)\" = T-01 ] && [ \"\$(field rounds)\" = '[2: T-01 T-03]' ]"
+plan "### T-01 a — DONE" "### T-02 b — BLOCKED\n- 阻擋：NU-12（等使用者決定）" "### T-03 c — TODO"
+want "blocked on a NEEDS-USER item: stays blocked" "[ \"\$(field unblock)\" = none ] && [ \"\$(field next)\" = T-03 ]"
+plan "### T-01 a — DONE" "### T-02 b — BLOCKED\n- 阻擋：T-01、NU-12（前置 T-01 等它）" "### T-03 c — TODO"
+want "a PLAN item and a NEEDS-USER item: stays blocked" "[ \"\$(field unblock)\" = none ]"
+plan "### T-01 a — DONE" "### T-02 b — BLOCKED\n- 阻擋：T-01、T-09（已刪）" "### T-03 c — TODO"
+want "a name not in PLAN: stays blocked" "[ \"\$(field unblock)\" = none ]"
+plan "### T-01 a — DONE" "### T-02 b — BLOCKED\n- 阻擋：等使用者回覆素材" "### T-03 c — BLOCKED\n- 阻擋：外部服務還沒開"
+want "no PLAN item named, or waiting on the user: stays blocked" "[ \"\$(field unblock)\" = none ] && [ \"\$(field next)\" = none ]"
+plan "### T-01 a — DONE" "### T-02 b — DONE" "### T-03 c\n- 狀態：BLOCKED\n- blocked-by: T-01, T-02" "### T-04 d — BLOCKED\n- 阻擋：T-01\n- 同輪：T-05" "### T-05 e — TODO\n- 同輪：T-04"
+want "status line, English field, several items; released item heads its group" "[ \"\$(field unblock)\" = T-03,T-04 ] && [ \"\$(field next)\" = T-03 ] && [ \"\$(field rounds)\" = '[2: T-03 T-04+T-05]' ]"
+plan "### T-01 a — DONE" "### T-02 b — BLOCKED"
+want "BLOCKED without a 阻擋 line: stays blocked" "[ \"\$(field unblock)\" = none ]"
 
 echo "== 109 check: answered items are not pending"
 printf '\n## 等你（不擋 loop）\n- [決定] NU-116 a：擋住 UI-79\n- [核准] 提案 UI-97 b：x\n- [目視] 看 c\n' >> docs/progress/STATUS.md
