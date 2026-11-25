@@ -374,6 +374,21 @@ OUT=$(bash $RR wait-round --max 5 --poll 1 2>&1); RC=$?
 want "wait-round with a dead pid in round.pid → exit 0" "[ $RC = 0 ]"
 reset
 
+echo "118 next: not enough free disk"
+reset
+LOOP_DISK_MIN=9999999G nx --start
+want "low disk at the opening: stop, no round" "has 'next: action=stop' && has 'reason=磁碟只剩' && ! has 'role=implement'"
+want "title says how much is left" "line title | grep -qE '^⚠ loop $NAME · 磁碟只剩 [0-9.]+[MG]\$'"
+want "then: do not delete files yourself" "line then | grep -q '不要自己刪檔' && line then | grep -q 'LOOP_DISK_MIN'"
+apply; sum ERROR exit=0
+LOOP_DISK_MIN=9999999G nx --exit 78
+want "after a round (worker wrote nothing): the disk stop, not the error count" "has 'reason=磁碟只剩' && has 'summary: #'"
+LOOP_DISK_MIN=lots nx
+want "a value it cannot read: stop and say so" "has 'next: action=stop' && has 'LOOP_DISK_MIN 的值不對'"
+nx
+want "enough space again: the next round starts" "has 'action=start role=implement'"
+reset
+
 echo
 echo "passed=$PASS failed=$FAIL   (sandbox $SB; tests/loop/sandbox.sh --clean removes it)"
 [ "$FAIL" = 0 ]

@@ -1,0 +1,7 @@
+---
+type: minor
+real-run: 沙盒 rw-disk-1（harness 加第 6 節「證據與暫存」與一支 `snap.sh`：建置複本＋20 張假截圖寫到 `${LOOP_SCRATCH:-tmp/snap}`；T-01 要附 `shot-03.png` 當證據），claude-haiku-5-5 low、每輪上限 1 美元，3 輪共約 0.06 美元。情境 1＋119：實作輪 CONTINUE、38 秒，snap 輸出進了 `.autoloop/scratch/<ts>-implement/`（沒有 `tmp/snap`），只把 `shot-03.png` 複製到 `artifacts/evidence/T-01/` 並 commit，切片記錄引用複製後的路徑，輪次結束後暫存目錄已刪。驗收輪（T-01 標里程碑）：在暫存目錄的副本上跑 gate 與 snap、工作樹沒動，報告 commit，暫存目錄已刪；第一次報告的證據欄寫了一個省略號形式的暫存路徑當說明（「中間產物，不引用」），於是把 `implement.md`／`accept.md` 改成「不在文件裡寫暫存目錄的路徑，沒有就寫『無』」，重跑驗收輪：報告只引用進版控的路徑，沒有任何暫存路徑。
+tested: 118、119（disk-cases.sh 20 項、next-cases.sh 全部 149 項通過）、1、119（工作者層，見 real-run）；rounds-cases 67、gates-cases 70、stall-cases 48、slot-cases 80 全過
+untested: init 的「證據與暫存」診斷與第 17 章節、run 主 session 收到磁碟停止後的通知（session 層，要真人開 `/autoloop init`、`/autoloop run`）；真的磁碟不足只在腳本層用 `LOOP_DISK_MIN=9999999G` 模擬
+---
+磁碟與證據保留（web-games：loop 自己的截圖與建置複本 25 天累積 44G 把磁碟塞滿，下一輪工作者寫不出任何輸出，只留一行沒有線索的 `ERROR (no JSON …)`）：執行器開輪前量 repo 所在磁碟，可用空間低於 `LOOP_DISK_MIN`（預設 5G，`0` 關）就不開輪、結束碼 78，`check` 印 `disk=ok|low|off|invalid`，`next` 照「停下」通知並說不要自己刪檔，`no JSON` 的摘要附當時可用空間；每輪給工作者一個暫存目錄 `LOOP_SCRATCH`（`.autoloop/scratch/<時間>-<角色>/`），以 CONTINUE 結束就刪，其他結果留給 resolve、下一輪開始時只留最新 `LOOP_SCRATCH_KEEP`（預設 2）份；`.autoloop/logs/`、`review/` 超過 `LOOP_LOG_DAYS`（預設 30）天的檔自動清（摘要行留著）。協定：`implement.md`、`accept.md` 把能重建或只在本輪要看的東西（建置複本、整套截圖、裁圖、看圖清單檔）寫到暫存目錄，被文件引用的才複製到證據目錄，引用寫到檔案、不指向暫存目錄，工作者不刪任何東西；init 新增指令檔第 17 章節「證據與暫存」與對應的診斷（準備指令改輸出位置、文件檢查擋暫存路徑、量已累積的證據目錄但不刪），報告的 repo 規則表多一列。

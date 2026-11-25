@@ -27,6 +27,7 @@
 #             76 on hold: /autoloop resolve is writing a decision (.autoloop/hold); start nothing
 #             77 mismatch: the repo's .claude/autoloop.json version/build differs from this skill's
 #                VERSION/BUILD (the skill was reinstalled): run /autoloop init, then a new /autoloop run
+#             78 not enough free disk space (LOOP_DISK_MIN; check prints disk=low:<free><<min>): start nothing
 #             130 the round was interrupted (TaskStop, Ctrl-C, kill)
 #             124 the worker stalled (no progress for the stall window, or only wait heartbeats for
 #                 LOOP_WAIT_MAX) and was killed; .autoloop/logs/<ts>-<role>.tail.txt says where it was
@@ -44,9 +45,11 @@
 #     (the app's own processes and this script's ancestors are never touched)
 #   - a .loop.lock left behind by a dead worker is removed
 #   - the worker's JSON goes to .autoloop/logs/<ts>-<role>.json, a one-line summary next to it
+#   - the worker gets its own scratch directory (LOOP_SCRATCH), removed when the round ends with CONTINUE;
+#     no round starts with less than LOOP_DISK_MIN free
 #
 # Everything autoloop itself keeps in the repo lives in .autoloop/ (gitignored): round.pid, phase, hold,
-# parked, main.json (the main session's), gates.log (the workers'), logs/. STOP and .loop.lock stay at the root: the repo's own
+# parked, main.json (the main session's), gates.log (the workers'), logs/, scratch/. STOP and .loop.lock stay at the root: the repo's own
 # harness (start script, instruction file, gate heartbeat) uses them. The harness only tests whether
 # STOP exists; autoloop writers put one line in it (`by=resolve|run|decide|accept session=<id> at=<ISO> ...`)
 # so `check` can say whose it is. An empty or unrecognised STOP counts as the user's.
@@ -128,6 +131,33 @@ PROFILE=${LOOP_PROFILE:-strict}
 SOFT_S=""; CAP_S=""   # --soft / --round-max SEC (seconds, for the sandbox cases) override the minutes
 BUDGET=${LOOP_BUDGET:-20}
 BASH_MAX=${LOOP_BASH_MAX:-7200}
+# Disk and scratch (web-games: 44G of the loop's own screenshots and build copies filled the disk; the
+# next worker wrote 0 bytes and the round became `ERROR (no JSON; exit=0; stderr: )`).
+# LOOP_DISK_MIN: free space on the repo's disk below which no round starts (exit 78; check's disk=low:…,
+# next stops). `5G`, `500M`, a bare number is gigabytes; 0 = off. Measured after old scratch is pruned.
+# LOOP_SCRATCH: each round's own directory, .autoloop/scratch/<ts>-<role>/, for what can be rebuilt or is
+# only looked at inside the round (build copies, whole screenshot sets, crops, checklist files); the
+# protocol copies what a document cites into the repo's evidence directory. Removed when the round ends
+# with CONTINUE; kept otherwise (a stop, error, stall or interrupt: resolve may want to look), and at
+# the next round's start only the newest LOOP_SCRATCH_KEEP (default 2) kept ones survive.
+# LOOP_LOG_DAYS (default 30; 0 = never): logs/ and review/ files older than this are removed at a round's
+# start; the one-line .summary files stay (round-cost and next read them).
+DISK_MIN_RAW=${LOOP_DISK_MIN:-5G}
+SCRATCH_KEEP=${LOOP_SCRATCH_KEEP:-2}
+LOG_DAYS=${LOOP_LOG_DAYS:-30}
+disk_min_mb() {  # LOOP_DISK_MIN in MB ("" when the value is not understood)
+  [[ "$DISK_MIN_RAW" =~ ^0*([0-9]{1,7})([MmGg]?)$ ]] || return 0
+  case "${BASH_REMATCH[2]}" in [Mm]) echo "$(( 10#${BASH_REMATCH[1]} ))" ;; *) echo "$(( 10#${BASH_REMATCH[1]} * 1024 ))" ;; esac
+}
+disk_free_mb() { df -Pk "$ROOT" 2>/dev/null | awk 'NR == 2 && $4 ~ /^[0-9]+$/ { print int($4 / 1024) }'; }
+fmt_mb() { awk -v m="$1" 'BEGIN { if (m >= 10240) printf "%dG", m / 1024; else if (m >= 1024) printf "%.1fG", m / 1024; else printf "%dM", m }'; }
+disk_view() {  # ok:<free> | low:<free><<min> | off | ? | invalid(<value>)
+  local min free; min=$(disk_min_mb)
+  [ -n "$min" ] || { echo "invalid($DISK_MIN_RAW)"; return; }
+  [ "$min" -gt 0 ] || { echo off; return; }
+  free=$(disk_free_mb); [ -n "$free" ] || { echo '?'; return; }
+  if [ "$free" -lt "$min" ]; then echo "low:$(fmt_mb "$free")<$(fmt_mb "$min")"; else echo "ok:$(fmt_mb "$free")"; fi
+}
 # Workers get no background tasks: a `claude -p` worker that backgrounds a subagent (or a command)
 # and ends its turn loses it, since the process exits with the turn. CLAUDE_CODE_DISABLE_BACKGROUND_TASKS
 # removes the run_in_background option from the Agent and Bash tools for the worker only (your own
@@ -185,6 +215,8 @@ case "$ROLE" in implement|decide|accept)
   case "$ROUND_SOFT$ROUND_MAX" in *[!0-9]*) echo "LOOP_ROUND_SOFT / LOOP_ROUND_MAX must be whole minutes" >&2; exit 2 ;; esac
   [[ "$WORKER_CTX" =~ ^[1-9][0-9]?$|^100$ ]] || { echo "LOOP_WORKER_CTX must be a percentage 1–100" >&2; exit 2; }
   case "$PROFILE" in strict|explore) ;; *) echo "LOOP_PROFILE must be strict or explore: $PROFILE" >&2; exit 2 ;; esac
+  [ -n "$(disk_min_mb)" ] || { echo "LOOP_DISK_MIN must be like 5G, 500M or 0 (off): $DISK_MIN_RAW" >&2; exit 2; }
+  case "$SCRATCH_KEEP$LOG_DAYS" in *[!0-9]*) echo "LOOP_SCRATCH_KEEP / LOOP_LOG_DAYS must be whole numbers" >&2; exit 2 ;; esac
   case "$SOFT_S$CAP_S" in *[!0-9]*) echo "--soft / --round-max must be whole seconds" >&2; exit 2 ;; esac ;;
 esac
 # --stalled <round>: a decision round that also judges the implement round <round> (its log base name,
@@ -781,6 +813,8 @@ if [ "$ROLE" = settings ]; then
       [LOOP_BUDGET => "20", "每輪費用上限（美元）"], [LOOP_STALL => "1800", "沒進展多久算停滯（秒）"],
       [LOOP_WAIT_MAX => "7200", "只有等待心跳最多撐多久（秒）"], [LOOP_BASH_MAX => "7200", "單次指令上限（秒）"],
       [LOOP_ROUND_SOFT => "60", "時間檢查點（分鐘，0 關）"], [LOOP_ROUND_MAX => "0", "單輪硬上限（分鐘，0 不設）"],
+      [LOOP_DISK_MIN => "5G", "可用空間低於這個就不開輪（0 關）"], [LOOP_SCRATCH_KEEP => "2", "沒正常結束的輪留幾份暫存目錄"],
+      [LOOP_LOG_DAYS => "30", "logs／review 留幾天（摘要行不刪，0 不刪）"],
       [LOOP_WORKER_CTX => "40", "工作者上下文門檻（%）"], [LOOP_CTX_WINDOW => "自動（照上一輪結果）", "上下文視窗（token）"],
       [LOOP_GATE_IGNORE => "docs", "算程式碼樹時扣掉的路徑"], [LOOP_GATE_REUSE_MAX => "24", "gate PASS 沿用多久（小時）"],
       [LOOP_GATE_EXCLUSIVE => "無", "到期那輪要獨占整機的 gate 級別"], [LOOP_PRODUCT_IDS => "無（沒有大局提醒）", "產品項目 ID 的 regex"],
@@ -1064,7 +1098,7 @@ if [ "$ROLE" = check ]; then  # init's diagnosis: same rules as a real round, no
   sweep dry
   MK=missing; [ -f "$MARKER" ] && MK="${MV:-none}/$MB"
   PF=$PROFILE; case "$PF" in strict|explore) ;; *) PF="invalid($PF)" ;; esac
-  echo "check: version=$VERSION build=$BUILD marker=$MK root=$ROOT perl=$P claude=$C bgtasks=$BGTASKS round-running=$B round-phase=[$(phase_view)] loop-lock=$L stop=$S hold=$H hold-session=$HS parked=$K ignored=$IGN models=[$M] profile=$PF agents=[$AG] waits=[$WT] open=[$O] new-ids=[$NI] resolved=$RS next=$NX rounds=$RNS accept=$AC unblock=$UB round-cost=$RC2 pending=$PN answered=${AN:-0} recent=[$RC] dirty=$D ctx=$CX compacted=$CC reread=$RD machine=[mode:$QM gate:$QG $MS] res=[$QRV] would-kill=[${KILLED# }]"
+  echo "check: version=$VERSION build=$BUILD marker=$MK root=$ROOT perl=$P claude=$C bgtasks=$BGTASKS round-running=$B round-phase=[$(phase_view)] loop-lock=$L stop=$S hold=$H hold-session=$HS parked=$K ignored=$IGN models=[$M] profile=$PF agents=[$AG] waits=[$WT] open=[$O] new-ids=[$NI] resolved=$RS next=$NX rounds=$RNS accept=$AC unblock=$UB round-cost=$RC2 pending=$PN answered=${AN:-0} recent=[$RC] dirty=$D disk=$(disk_view) ctx=$CX compacted=$CC reread=$RD machine=[mode:$QM gate:$QG $MS] res=[$QRV] would-kill=[${KILLED# }]"
   [ "$WT" = ok ] || [ "$WT" = '?' ] || echo "warn: wait limit at or above the stall window: $WT — a repo script waiting that long without writing \$LOOP_WAIT_BEAT is killed as stalled (LOOP_STALL); past LOOP_WAIT_MAX it is killed even with the heartbeat. Make the script write the heartbeat while it waits, or lower its limit."
   [ "$RD" = yes ] && echo "reread: this session was compacted (compacted=$CC, main.json records $RC0). Before anything else: Read $LOOP_HOME/run.md in full and follow its section 上下文被壓縮之後 (reload the desktop-app tools, then record compacted=$CC with the state subcommand; next reads the counters and a pending 停 from .autoloop/main.json itself)."
   exit 0
@@ -1180,6 +1214,28 @@ if { [ "$ROLE" = implement ] || [ "$ROLE" = accept ]; } && [ "$QMODE" != off ]; 
   fi
 fi
 
+# --- disk and scratch (see LOOP_DISK_MIN above) ------------------------------------
+# Old scratch first (it is the loop's own and may be what filled the disk), then old logs, then measure.
+SCRATCH_DIR=$STATE/scratch
+if [ -d "$SCRATCH_DIR" ]; then
+  ls -1 "$SCRATCH_DIR" 2>/dev/null | sort -r | tail -n +$(( SCRATCH_KEEP + 1 )) | while IFS= read -r d; do
+    [ -n "$d" ] && rm -rf "${SCRATCH_DIR:?}/$d"; done
+fi
+if [ "$LOG_DAYS" -gt 0 ]; then
+  find "$LOGDIR" -type f ! -name '*.summary' -mtime +"$LOG_DAYS" -delete 2>/dev/null
+  [ -d "$STATE/review" ] && find "$STATE/review" -type f -mtime +"$LOG_DAYS" -delete 2>/dev/null
+fi
+DISK=$(disk_view)
+case "$DISK" in low:*)
+  DV=${DISK#low:}; echo "DISK: only ${DV%%<*} free on the repo's disk, LOOP_DISK_MIN is ${DV#*<} — not starting a round" >&2
+  rm -f "$RUNLOCK" "$PHASE" ${HOLDERS[@]+"${HOLDERS[@]}"}; exit 78 ;;
+esac
+SCRATCH=$SCRATCH_DIR/$TS-$ROLE
+mkdir -p "$SCRATCH" || { echo "cannot create $SCRATCH" >&2; rm -f "$RUNLOCK" "$PHASE" ${HOLDERS[@]+"${HOLDERS[@]}"}; exit 2; }
+scratch_done() {  # remove this round's scratch when the round ended normally (or left it empty)
+  case "${1:-}" in "LOOP-STATUS: CONTINUE"*) rm -rf "$SCRATCH" ;; *) rmdir "$SCRATCH" 2>/dev/null ;; esac; return 0
+}
+
 # --- launch the worker in its own process group --------------------------------
 START=$(date +%s)
 [ "$BGTASKS" = on ] || export CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1
@@ -1202,10 +1258,11 @@ rm -f "$BEAT"
 # fd 9 (the slot) and 10–17 (resources) are closed for the worker: a leftover child must not carry a
 # lock after this process is gone. LOOP_MACHINE_SLOT and LOOP_MACHINE_RES tell the repo's harness
 # what the slot guarantees this round and which resources it holds;
-# LOOP_RUNNER is this script, for the worker's `gates` calls; LOOP_WAIT_BEAT is the wait heartbeat.
+# LOOP_RUNNER is this script, for the worker's `gates` calls; LOOP_WAIT_BEAT is the wait heartbeat;
+# LOOP_SCRATCH is this round's scratch directory.
 [ -n "$SOFT_S" ] || SOFT_S=$(( ROUND_SOFT * 60 )); [ -n "$CAP_S" ] || CAP_S=$(( ROUND_MAX * 60 ))
 CTXWIN=${LOOP_CTX_WINDOW:-$(awk -v m="$MODEL" '$1 == m { w = $2 } END { print w }' "$STATE/ctx-window" 2>/dev/null)}
-LOOP_PROFILE=$PROFILE LOOP_CTX_WINDOW=$CTXWIN LOOP_WORKER_CTX=$WORKER_CTX LOOP_ROUND_START=$START LOOP_ROUND_SOFT=$(( SOFT_S / 60 )) LOOP_WAIT_BEAT=$BEAT LOOP_MACHINE_SLOT=$QMODE LOOP_MACHINE_RES=$QRES LOOP_RUNNER=$LOOP_HOME/run-round.sh perl -e 'setpgrp(0,0); exec @ARGV or die "exec: $!"' -- \
+LOOP_PROFILE=$PROFILE LOOP_CTX_WINDOW=$CTXWIN LOOP_WORKER_CTX=$WORKER_CTX LOOP_ROUND_START=$START LOOP_ROUND_SOFT=$(( SOFT_S / 60 )) LOOP_WAIT_BEAT=$BEAT LOOP_SCRATCH=$SCRATCH LOOP_MACHINE_SLOT=$QMODE LOOP_MACHINE_RES=$QRES LOOP_RUNNER=$LOOP_HOME/run-round.sh perl -e 'setpgrp(0,0); exec @ARGV or die "exec: $!"' -- \
   "$CLAUDE" -p "$PROMPT_TEXT" ${SID_ARGS[@]+"${SID_ARGS[@]}"} \
   --permission-mode auto --permission-prompts none \
   --model "$MODEL" --effort "$EFFORT" --max-budget-usd "$BUDGET" \
@@ -1221,6 +1278,7 @@ on_signal() {
   kill -TERM -- "-$PID" 2>/dev/null
   rm -f "$ROOT/.loop.lock" "$RUNLOCK" "$PHASE" "$LEDGER" "$LEDGER.tmp" "$BEAT" ${HOLDERS[@]+"${HOLDERS[@]}"}
   echo "$TS $ROLE $MODEL exit=130 $(( $(date +%s) - START ))s queued=${QUEUED}s interrupted | LOOP-STATUS: INTERRUPTED — run-round was stopped by a signal; worker group $PID killed" | tee "$SUM"
+  scratch_done "LOOP-STATUS: INTERRUPTED"
   kill -KILL -- "-$PID" 2>/dev/null
   sweep
   exit 130
@@ -1417,7 +1475,8 @@ elif PARSED=$(perl -MJSON::PP -0777 -ne '   # perl core module: no jq needed
     { awk -v m="$MODEL" '$1 != m' "$STATE/ctx-window" 2>/dev/null; echo "$MODEL $W"; } > "$STATE/ctx-window.$$" && mv "$STATE/ctx-window.$$" "$STATE/ctx-window"
   fi
 else
-  STATUS="LOOP-STATUS: ERROR (no JSON; exit=$EXIT; stderr: $(head -c 200 "$ERR" | tr '\n' ' '))"
+  # a worker that wrote nothing at all is most often a full disk: say how much was free at the end
+  STATUS="LOOP-STATUS: ERROR (no JSON; exit=$EXIT; stderr: $(head -c 200 "$ERR" | tr '\n' ' '); disk=$(disk_view))"
   IS_ERR=true; DENIALS=0; COST=0; TURNS=0; SUBAGENTS=none
 fi
 # dirty=yes|no: the worker left uncommitted changes (a half-done slice nobody recorded, or the
@@ -1425,5 +1484,6 @@ fi
 DIRTY=no; [ -n "$(git -C "$ROOT" status --porcelain 2>/dev/null)" ] && DIRTY=yes
 SUMMARY="$TS $ROLE $MODEL exit=$EXIT ${ELAPSED}s queued=${QUEUED}s slot=$QMODE res=${QRES:-none} turns=$TURNS cost=\$$COST is_error=$IS_ERR denials=$DENIALS subagents=[$SUBAGENTS] dirty=$DIRTY item=$ITEM killed=[${KILLED# }]$LOCK_NOTE | $STATUS"
 echo "$SUMMARY" | tee "$SUM"
+scratch_done "$STATUS"
 [ "$STALLED" = 1 ] && exit 124
 exit 0

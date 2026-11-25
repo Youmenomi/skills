@@ -53,7 +53,7 @@ my ($line) = $ck =~ /^(check:.*)$/m;
 die "next: no check line\n" unless defined $line;
 sub f { my $k = shift; return $1 if $line =~ /(?:^|\s)\Q$k\E=\[([^\]]*)\]/; return $1 if $line =~ /(?:^|\s)\Q$k\E=(\S+)/; return "" }
 my %c = map { $_ => f($_) } qw(version build marker round-running round-phase machine res stop hold hold-session parked ignored models profile
-  agents waits open new-ids resolved next accept pending answered recent dirty ctx compacted reread);
+  agents waits open new-ids resolved next accept pending answered recent dirty disk ctx compacted reread);
 my %open = (new => 0, waiting => 0, halt => 0);
 $open{$1} = $2 while $c{open} =~ /(new|waiting|halt):(\d+)/g;
 my $opentotal = $open{new} + $open{waiting} + $open{halt};
@@ -353,6 +353,16 @@ if ($accept eq "" && $open{new} == 0 && $c{next} eq "none" && !$stallcase && !((
   park("PLAN 沒有可做的項目") if $open{waiting} > 0;
   stop("PLAN 做完了（$round 輪）", "✓");
 }
+
+# Not enough free disk (LOOP_DISK_MIN; run-round refuses with exit 78 too): a worker would write nothing
+# and end as a clueless ERROR (web-games 2026-11-25: 166MB left, 312 s for `no JSON`). Freeing space is the user's call.
+if (($c{disk} // "") =~ /^low:(\S+)<(\S+)$/) {
+  my ($free, $min) = ($1, $2);
+  title("⚠ loop $REPO · 磁碟只剩 $free");
+  then("通知並停：set_unread true、推播一則、在對話裡說明 repo 所在磁碟只剩 $free（低於 LOOP_DISK_MIN $min），不開輪；不要自己刪檔騰空間，請使用者決定清什麼（.autoloop/scratch/ 裡是沒正常結束的輪次留下的暫存，可以先看它；repo 的證據目錄要不要清由使用者決定），結束 turn；不放停靠標記。使用者說「繼續」時再跑 next。");
+  emit("stop", "磁碟只剩 $free");
+}
+if (($c{disk} // "") =~ /^invalid/) { stop("LOOP_DISK_MIN 的值不對（$c{disk}），要像 5G、500M 或 0：請改 .claude/settings.json 的 env") }
 
 my $n = $round + 1;
 st("sessionId=$sid") if $sid ne "" && !$opt{start};

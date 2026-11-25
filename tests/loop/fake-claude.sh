@@ -13,6 +13,8 @@
 #   a Read that returned, then a Bash gate call that never does (what a worker stuck in a gate leaves).
 # FAKE_CLAUDE_DIRTY=1: leave an untracked half.txt in the repo (half-done work).
 # FAKE_CLAUDE_BEAT=<sec>: write "waiting for load" into $LOOP_WAIT_BEAT every <sec> seconds while sleeping.
+# FAKE_CLAUDE_SCRATCH=<file>: write a file into $LOOP_SCRATCH and the scratch path into <file>.
+# FAKE_CLAUDE_STATUS=<WORD>: the LOOP-STATUS word (default CONTINUE). FAKE_CLAUDE_NOJSON=1: print nothing.
 s=${FAKE_CLAUDE_SLEEP:-5}
 sid=""; prompt=""
 model=""
@@ -29,12 +31,16 @@ if [ -n "${FAKE_CLAUDE_TRANSCRIPT:-}" ] && [ -n "$sid" ]; then
   } > "$d/$sid.jsonl"
 fi
 [ -n "${FAKE_CLAUDE_DIRTY:-}" ] && echo half > half.txt
+if [ -n "${FAKE_CLAUDE_SCRATCH:-}" ]; then
+  echo "${LOOP_SCRATCH-unset}" > "$FAKE_CLAUDE_SCRATCH"; [ -d "${LOOP_SCRATCH:-}" ] && echo shot > "$LOOP_SCRATCH/shot.png"
+fi
 BP=""
 if [ -n "${FAKE_CLAUDE_BEAT:-}" ] && [ -n "${LOOP_WAIT_BEAT:-}" ]; then
   ( while :; do echo "waiting for load" > "$LOOP_WAIT_BEAT"; sleep "$FAKE_CLAUDE_BEAT"; done ) & BP=$!
 fi
 sleep "$s"
 [ -n "$BP" ] && kill "$BP" 2>/dev/null
+[ -n "${FAKE_CLAUDE_NOJSON:-}" ] && exit 0
 MU=""
 [ -n "${FAKE_CLAUDE_CTXWIN:-}" ] && MU=$(printf ',"modelUsage":{"other-sub":{"inputTokens":5,"cacheReadInputTokens":10,"contextWindow":111},"%s":{"inputTokens":4,"cacheReadInputTokens":5000,"cacheCreationInputTokens":300,"contextWindow":%s}}' "${FAKE_CLAUDE_CTXKEY:-$model}" "$FAKE_CLAUDE_CTXWIN")
-printf '{"type":"result"%s,"is_error":false,"num_turns":1,"total_cost_usd":0.01,"permission_denials":[],"result":"fake worker slept %ss\\nLOOP-STATUS: CONTINUE — fake worker (slept %ss)"}\n' "$MU" "$s" "$s"
+printf '{"type":"result"%s,"is_error":false,"num_turns":1,"total_cost_usd":0.01,"permission_denials":[],"result":"fake worker slept %ss\\nLOOP-STATUS: %s — fake worker (slept %ss)"}\n' "$MU" "$s" "${FAKE_CLAUDE_STATUS:-CONTINUE}" "$s"
