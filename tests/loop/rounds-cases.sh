@@ -1,5 +1,5 @@
 #!/bin/bash
-# rounds-cases.sh — script-layer cases 105, 106, 109, 110, 114 and 115 of tests/loop/CASES.md (one round, several PLAN items),
+# rounds-cases.sh — script-layer cases 105, 106, 109, 110, 114, 115 and 116 of tests/loop/CASES.md (one round, several PLAN items),
 # automated. 105: `check`'s next=/rounds=/machine=/res= from PLAN `- 同輪：` groups. 106: `run-round.sh items`
 # (save / list / drop / commit / reset) in throwaway git repos. Never calls claude. Exit 0 = all passed.
 #
@@ -83,6 +83,24 @@ plan "### T-01 a — DONE" "### T-02 b — DONE" "### T-03 c\n- 狀態：BLOCKED
 want "status line, English field, several items; released item heads its group" "[ \"\$(field unblock)\" = T-03,T-04 ] && [ \"\$(field next)\" = T-03 ] && [ \"\$(field rounds)\" = '[2: T-03 T-04+T-05]' ]"
 plan "### T-01 a — DONE" "### T-02 b — BLOCKED"
 want "BLOCKED without a 阻擋 line: stays blocked" "[ \"\$(field unblock)\" = none ]"
+
+echo "== 116 check: round-cost= (recent finished implement rounds)"
+L=.autoloop/logs; rm -rf "$L"; mkdir -p "$L"
+want "no logs: round-cost=none" "[ \"\$(field round-cost)\" = none ]"
+sm() { printf '%s implement m exit=0 %ss queued=0s slot=shared res=none turns=9 cost=$%s is_error=false denials=0 subagents=[none] dirty=no item=T-01 killed=[] | LOOP-STATUS: %s\n' "$1" "$2" "$3" "$4" > "$L/$1-implement.summary"; }
+sm 20260101-000001 600 2.00 'CONTINUE — T-01 done'
+sm 20260101-000002 1200 4.00 'CONTINUE — T-02 done'
+sm 20260101-000003 1800 6.00 'CONTINUE — T-03 done'
+sm 20260101-000004 2400 8.00 'CONTINUE — T-04 done'
+sm 20260101-000005 3000 10.00 'CONTINUE — T-05 done'
+sm 20260101-000006 60 0.30 'CONTINUE — 已套用 NU-1，PLAN 沒有 TODO'
+sm 20260101-000007 900 3.00 'ERROR — gate failed'
+sm 20260101-000008 5 0 'STOPPED — STOP file'
+printf 'x decide m exit=0 99999s queued=0s cost=$99 | LOOP-STATUS: CONTINUE — d\n' > "$L/20260101-000009-decide.summary"
+want "five finished slices: n, p25, median (apply-only, ERROR, STOPPED, decide left out)" "[ \"\$(field round-cost)\" = '[n:5 p25:20min/\$4.00 median:30min/\$6.00]' ]"
+for i in $(seq 10 34); do sm 20260102-0000$i 6000 50.00 'CONTINUE — big'; done
+want "only the last 20 count" "[ \"\$(field round-cost)\" = '[n:20 p25:100min/\$50.00 median:100min/\$50.00]' ]"
+rm -rf "$L"
 
 echo "== 109 check: answered items are not pending"
 printf '\n## 等你（不擋 loop）\n- [決定] NU-116 a：擋住 UI-79\n- [核准] 提案 UI-97 b：x\n- [目視] 看 c\n' >> docs/progress/STATUS.md

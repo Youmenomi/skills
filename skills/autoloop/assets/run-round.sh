@@ -947,6 +947,19 @@ if [ "$ROLE" = check ]; then  # init's diagnosis: same rules as a real round, no
   # unblock=<ID>,<ID>…|none: BLOCKED items whose 阻擋 line names only PLAN items that are all DONE now
   # (plan_scan): next=/rounds= already count them as TODO; the implement round flips them back.
   UB=$(plan_unblock); [ -n "$UB" ] || UB=none
+  # round-cost=[n:<N> p25:<min>min/$<cost> median:<min>min/$<cost>]|none: the last 20 implement rounds that
+  # finished a slice (LOOP-STATUS: CONTINUE, not an apply-only "PLAN 沒有 TODO" round), from .autoloop/logs
+  # summaries. p25 is about one round's fixed cost (build, gates, review, record): what a round that is
+  # not merged costs extra (SKILL.md 排輪); median is a usual round, for "does it fit in one round".
+  RC2=$(cd "$STATE/logs" 2>/dev/null && ls -1 -- *-implement.summary 2>/dev/null | sort | tail -n 200 | perl -ne '
+    chomp; open my $f, "<", $_ or next; my $l = <$f>; close $f; next unless defined $l;
+    next unless $l =~ /\| LOOP-STATUS: CONTINUE/ && $l !~ /沒有 TODO|no TODO/;
+    my ($t) = $l =~ / exit=\d+ (\d+)s /; my ($c) = $l =~ / cost=\$([\d.]+) /; next unless defined $t && defined $c && $c > 0;
+    push @r, [$t, $c];
+    END { @r = @r[-20 .. -1] if @r > 20; exit unless @r; my @t = sort { $a <=> $b } map { $_->[0] } @r; my @c = sort { $a <=> $b } map { $_->[1] } @r;
+      my $q = sub { my ($a, $p) = @_; $a->[int($p * $#$a + 0.5)] };
+      printf "[n:%d p25:%dmin/\$%.2f median:%dmin/\$%.2f]", scalar @r, $q->(\@t, .25) / 60 + .5, $q->(\@c, .25), $q->(\@t, .5) / 60 + .5, $q->(\@c, .5) }')
+  [ -n "$RC2" ] || RC2=none
   RN=$(plan_rounds); RNL=${RN#*|}; RNS="[${RN%%|*}:${RNL:+ $RNL}]"; [ -n "$RN" ] || RNS="[?]"
   # machine=[mode:<exclusive|shared|off> held:<repo>/<mode>/<age> … waiting:<n>]: the mode this repo's
   # next implement round would take, and who holds / waits for the machine slot right now.
@@ -1038,7 +1051,7 @@ if [ "$ROLE" = check ]; then  # init's diagnosis: same rules as a real round, no
   sweep dry
   MK=missing; [ -f "$MARKER" ] && MK="${MV:-none}/$MB"
   PF=$PROFILE; case "$PF" in strict|explore) ;; *) PF="invalid($PF)" ;; esac
-  echo "check: version=$VERSION build=$BUILD marker=$MK root=$ROOT perl=$P claude=$C bgtasks=$BGTASKS round-running=$B round-phase=[$(phase_view)] loop-lock=$L stop=$S hold=$H hold-session=$HS parked=$K ignored=$IGN models=[$M] profile=$PF agents=[$AG] waits=[$WT] open=[$O] new-ids=[$NI] resolved=$RS next=$NX rounds=$RNS accept=$AC unblock=$UB pending=$PN answered=${AN:-0} recent=[$RC] dirty=$D ctx=$CX compacted=$CC reread=$RD machine=[mode:$QM gate:$QG $MS] res=[$QRV] would-kill=[${KILLED# }]"
+  echo "check: version=$VERSION build=$BUILD marker=$MK root=$ROOT perl=$P claude=$C bgtasks=$BGTASKS round-running=$B round-phase=[$(phase_view)] loop-lock=$L stop=$S hold=$H hold-session=$HS parked=$K ignored=$IGN models=[$M] profile=$PF agents=[$AG] waits=[$WT] open=[$O] new-ids=[$NI] resolved=$RS next=$NX rounds=$RNS accept=$AC unblock=$UB round-cost=$RC2 pending=$PN answered=${AN:-0} recent=[$RC] dirty=$D ctx=$CX compacted=$CC reread=$RD machine=[mode:$QM gate:$QG $MS] res=[$QRV] would-kill=[${KILLED# }]"
   [ "$WT" = ok ] || [ "$WT" = '?' ] || echo "warn: wait limit at or above the stall window: $WT — a repo script waiting that long without writing \$LOOP_WAIT_BEAT is killed as stalled (LOOP_STALL); past LOOP_WAIT_MAX it is killed even with the heartbeat. Make the script write the heartbeat while it waits, or lower its limit."
   [ "$RD" = yes ] && echo "reread: this session was compacted (compacted=$CC, main.json records $RC0). Before anything else: Read $LOOP_HOME/run.md in full and follow its section 上下文被壓縮之後 (reload the desktop-app tools, restore heldDecision/errStreak/ctxNotified from .autoloop/main.json, then record compacted=$CC with the state subcommand)."
   exit 0
