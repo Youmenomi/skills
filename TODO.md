@@ -47,6 +47,19 @@
 - 決策輪與 `claude -p` 啟動本身的尖峰沒排；各 repo「負載高就停」的開場門檻要自己改成看 `LOOP_MACHINE_SLOT` 並等待重試（init 會建議）。
 - 效能政策（每切片成本只記錄、成本翻倍才擋…）屬各 repo 的驗收條件，由使用者在該 repo 決定。
 
+## 執行器換成 `claude --bg`（實驗記錄 2026-10-19）
+
+問題：`claude -p` 回合結束程序就退出，工作者的背景子代理與背景指令跟著死，所以現在關背景、拉高 Bash 上限、要求全前景。`--bg` 是沒有終端機的完整 session，文件說背景工作會留著。在 skills repo 用 haiku/low 實測三個 `--bg` 工作者，結果：
+
+- **背景指令會留著，而且列表看得出來**：工作者把 `sleep 45` 丟背景後結束回合，`claude agents --json` 在那 45 秒內一直是 `state=working status=busy`，sleep 結束、工作者被叫醒做完後才變 `done/idle`。和桌面 app 的 session 不同（app 的 session 丟背景後立刻顯示 idle）。執行器可以直接用 `state=done` 當「這輪結束」，不必再靠 LOOP-STATUS 行判斷有沒有做完（狀態行仍要取，當結果）。
+- **參數**：`--model`、`--effort`、`--permission-mode auto` 生效（banner 顯示 Haiku 5.5 with low effort、auto mode on）；`--permission-prompts none`、`--max-budget-usd` 不報錯但看不出有沒有生效；`--session-id` **被忽略**（印 warning），改用 `claude agents --json` 回的 `sessionId`（前 8 碼就是 `--bg` 印的 id）找 transcript。工作者環境裡 `CLAUDE_EFFORT` 是空的（`-p` 有設），只影響靠它偵測強度的地方。
+- **費用看不到**：transcript、`agents --json`、`~/.claude/jobs/` 都沒有任何 cost 欄位；只有 transcript 每則回覆的 usage（token 數），`claude logs` 是終端機畫面的 ANSI 傾印，不能解析。`-p` 的 `total_cost_usd` 本來就是用 token 乘單價算的，執行器自己加總 usage 乘單價即可，被拒次數與子代理統計則拿不到。
+- **程序**：工作者是預先 spawn 的 `claude bg-spare` 程序被認領，pgid 等於自己的 pid，所以群組 kill 可用。Bash 工具的指令在另一個群組（和 `-p`、app session 一樣）。
+- **`claude stop`**：殺掉 claude 程序本身，**不殺**它背景留下的指令（`tail -f /dev/null` 活著），sweep 仍然必要。`claude rm` 對 done 與 stopped 的 session 都能刪，`~/.claude/jobs/<id>` 一起清掉。做完的 session 在 rm 之前一直留在列表。
+- 需要 workspace trusted（repo 本來就是）。agent view 是 research preview。
+
+換法（協定一字不動，只改 run-round.sh）：啟動改 `claude --bg --name <角色-時間戳> --model --effort --permission-mode auto`，從輸出取 id；等待迴圈改成每 30 秒查 `agents --json` 的 `state`（working 就繼續，順便做停滯偵測；done/failed/stopped 就收）；結果從 transcript 取最後一行 LOOP-STATUS 與 usage 加總；收尾 `claude stop`、群組 kill、sweep、`claude rm`。implement.md、decide.md 裡「子代理一律前景」那段可以刪。待驗：`--max-budget-usd` 是否生效（不生效就用 usage 加總自己擋）、`state=blocked` 加 `waitingFor` 在卡權限時的樣子、連續多輪的穩定性。
+
 ## 其他平台
 
 - 不提供各家的執行器；`skills/autoloop/assets/RUNNER.md` 寫明執行器規格、主迴圈需要的平台能力與替代做法、驗收清單，非 Claude Code 平台由 init 請該平台的 AI 依它寫出自己的執行器。
