@@ -1,0 +1,6 @@
+---
+type: major
+tested: 82、111、117（next-cases.sh 全部 143 項通過：「停」記在 main.json、被另一個主 session 接手時不開輪不寫檔、wait-round 的三種情況、驗收輪的 STOP）、57（手動：agents 比對照舊，留著的 doc-writer.md 不再被比對）；rounds-cases、slot-cases、gates-cases 全過
+untested: 55、61、81、83（session 層，要真人開 `/autoloop run` 與 `/autoloop resolve`：主 session 不收決定只請你改用 resolve、「停」跨壓縮、換 session 不刪 main.json）；resolve 在副本上跑文件檢查、init 在主 session 還會開輪時擋下（session 層，沒有對應情境）
+---
+run 主 session 不再寫 repo 的任何文件：回答 AUTH、插需求、核准或擱置提案、延後里程碑一律另開 `/autoloop resolve` 寫入（resolve 是唯一的輪間寫入者），主 session 聽到只請你改用 resolve，`heldDecision` 整套拿掉；「停」改記在 `main.json`（`stopAfterRound`），上下文被壓縮也不會丟；換 session 不再做「收掉」、不刪 `main.json` 與 `parked`，新 session 接手時先寫自己的 `sessionId`，舊 session 的 `next` 看到就回「已交給另一個主 session」；開場接手與 sweep 回 BUSY 的等待改用新的 `run-round.sh wait-round`；主 session 能回答「某一輪做了什麼」（摘要與 `.result` 前 20 行），更深的問題交 resolve；開場不再讀 PLAN／NEEDS-USER 全文或 grep 進度檔；Bash 例外照字面列出。其他角色矛盾一起修掉：驗收輪的 STOP（`by=accept`）`check` 認得、`next` 比照決策輪殘留先重試一次，第二次停下並說要看暫存區、刪 STOP；resolve 放暫停標記前的文件檢查改在 clone 的副本上跑，不在輪次進行中動工作樹；拿掉沒有任何流程會叫的 doc-writer 子代理（init、`check` 的 `agents=`、設定表）；init 在主 session 還會開下一輪時（`main.json` 15 分鐘內更新、沒有「停」、沒有停靠）只診斷不寫入，resolve 改成建議先「停」再重跑 init；措辭：決策輪不能自己決定項目不做、decide／accept／resolve 改說「不是寫程式碼的 writer」、`LOOP-STATUS` 也屬於驗收輪、角色數、驗收輪會開 NEEDS-USER、既有問題清單由套用的實作輪刪、decider 只回決定不寫檔。

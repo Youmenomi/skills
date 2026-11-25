@@ -10,7 +10,7 @@
 # Called twice on the same files it gives the same answer, so a repeated call is harmless.
 #
 # Output, one key per line (only `next:` and `then:` always appear):
-#   next:    action=<reread|stop|close|busy|queued|wait-hold|clear-hold|parked|park|retry-later|interrupted|start>
+#   next:    action=<reread|need-ctx|stop|close|busy|queued|wait-hold|clear-hold|parked|park|retry-later|interrupted|start>
 #            [role=implement|decide round=<n> preview=<…>] reason=<…>
 #   worker:  the last round's LOOP-STATUS text (after a round)
 #   summary: the round's one-line summary; {一句} is for the main session to fill in (after a round)
@@ -181,6 +181,13 @@ if ($c{marker} ne "$c{version}/$c{build}") {
 }
 if ($c{ignored} eq "no" || $c{models} =~ /unset/) { stop("設定不完整（ignored=$c{ignored} models=[$c{models}]），請先跑 /autoloop init") }
 if (($c{profile} // "strict") =~ /^invalid/) { stop("LOOP_PROFILE 的值不對（$c{profile}），要是 strict 或 explore：請重跑 /autoloop init") }
+# Another main session took over (run-start.md 接手 writes its own sessionId through next --start):
+# this one starts nothing and touches no file, so the new session's main.json and parked stay intact.
+if (!$opt{start} && $sid ne "" && ($m->{sessionId} // "") ne "" && $m->{sessionId} ne $sid) {
+  title("■ loop $REPO · 已交給另一個主 session");
+  then("另一個主 session（$m->{sessionId}）已接手：不開輪、不寫 state、不刪任何檔案、不推播；在對話裡說一句「loop 已由另一個主 session 接手，本 session 不再開輪；如果其實沒有別的主 session（例如這個 session 的 id 換了），在這裡重新執行 /autoloop run 就會接回」，結束 turn。");
+  emit("stop", "已由另一個主 session 接手");
+}
 if ($c{"round-running"} ne "no" || (defined $opt{exit} && $opt{exit} == 75)) {
   # An implement round still in the machine queue: the sidebar says what it waits for, and a background
   # wait-queue wakes the main session when the worker starts, so the title can turn to 進行中.
@@ -215,8 +222,8 @@ if ($opt{holdtimeout}) {
 if ($opt{start}) {
   st("sessionId=$sid") if $sid ne "";
   st("lastSummary=$newestbase") if $newestbase ne "";
-  st("pending=$pending", "ctxNotified=", "errStreak=", "denStreak=", "decideRetry=", "stallItem=");
-  delete @$m{qw(ctxNotified errStreak denStreak decideRetry stallItem)};
+  st("pending=$pending", "ctxNotified=", "errStreak=", "denStreak=", "decideRetry=", "stallItem=", "stopAfterRound=");
+  delete @$m{qw(ctxNotified errStreak denStreak decideRetry stallItem stopAfterRound)};
   # main.json may carry the previous session's compaction count; this session counts from its own transcript
   my $cc = $c{compacted} =~ /^\d+$/ ? $c{compacted} : "";
   st("compacted=$cc", "notedCompacted=$cc");
@@ -271,11 +278,12 @@ if ($fresh) {
   }
   if ($w eq "STOPPED" && $c{stop} ne "no") {
     if ($c{stop} eq "user") { title("■ loop $REPO · 已結束（$round 輪）"); then("使用者放了 STOP：照 run.md「使用者指令」的「收掉」做。"); emit("close", "STOP（使用者）") }
-    if ($c{stop} eq "decide") {
-      if ($m->{decideRetry}) { st("decideRetry="); stop("決策輪的 STOP 連續兩次沒清掉") }
+    if ($c{stop} eq "decide" || $c{stop} eq "accept") {   # both write docs under STOP (decide.md step 4, accept.md)
+      my $who = $c{stop} eq "decide" ? "決策輪" : "驗收輪";
+      if ($m->{decideRetry}) { st("decideRetry="); stop("${who}的 STOP 連續兩次沒清掉：多半是它的 docs commit 失敗，請看 STOP 內容與 git 暫存區，處理後刪掉 STOP 再說「繼續」") }
       st("decideRetry=1");
-      then("決策輪的 STOP 殘留：等 60 秒再跑一次 next。");
-      emit("retry-later", "決策輪的 STOP 殘留");
+      then("${who}的 STOP 殘留：等 60 秒再跑一次 next。");
+      emit("retry-later", "${who}的 STOP 殘留");
     }
     stop("STOP（$c{stop}）別人寫到一半");
   }
@@ -317,6 +325,12 @@ if ($fresh) {
 }
 
 # --- before a round: what to start ------------------------------------------------------
+# The user said 停 (run.md 使用者指令): kept in main.json, so a compaction during the round cannot lose it.
+if ($m->{stopAfterRound}) {
+  title("■ loop $REPO · 已停（使用者說停，$round 輪）");
+  then("使用者說過「停」：不開輪、不放停靠標記；set_unread true、推播一則、在對話裡說已停在第 $round 輪，結束 turn。使用者說「繼續」時先 bash \$RR state stopAfterRound= 再跑 next。");
+  emit("stop", "使用者說停");
+}
 if ($ctxover && !$m->{ctxNotified}) {
   st("ctxNotified=true");
   stop("上下文 $ctx%，建議開新 session 跑 /autoloop run");

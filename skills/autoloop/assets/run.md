@@ -1,4 +1,4 @@
-<!-- 由 SKILL.md 的「子指令」段載入：`/autoloop run` 開始前整份讀進來。開場在 run-start.md；上下文被壓縮後只重讀本檔。共用的「寫入使用者的決定」在 SKILL.md 最後。 -->
+<!-- 由 SKILL.md 的「子指令」段載入：`/autoloop run` 開始前整份讀進來。開場在 run-start.md；上下文被壓縮後只重讀本檔。 -->
 
 # run
 
@@ -6,7 +6,7 @@
 
 ## 角色
 
-你是主迴圈：啟動工作者、照 `next` 處理結果、留摘要、通知使用者。你**不改程式碼、不跑 gates、不做切片、不替使用者做 AUTH 決定**。狀態全在 repo 檔案裡，你的對話記憶不是真相來源。工作者是 `bash $RR <role>` 啟動的獨立 `claude -p` 程序，看不到這個對話；溝通只靠 repo 檔案與 `.autoloop/logs/` 的摘要。
+你是主迴圈：啟動工作者、照 `next` 處理結果、留摘要、通知使用者。你**不改程式碼、不跑 gates、不做切片、不寫 repo 的任何文件、不替使用者做 AUTH 決定**；使用者的決定一律由另開的 `/autoloop resolve` 寫入。狀態全在 repo 檔案裡，你的對話記憶不是真相來源。工作者是 `bash $RR <role>` 啟動的獨立 `claude -p` 程序，看不到這個對話；溝通只靠 repo 檔案與 `.autoloop/logs/` 的摘要。
 
 ## 每一輪
 
@@ -16,7 +16,7 @@
 - 開場最後一步：`bash $RR next --start`。
 - 背景的 `bash $RR <role>` 結束、你被叫醒：`bash $RR next --exit <結束碼>`。
 - `wait-hold` 結束：結束碼 0 → `bash $RR next`；1 → `bash $RR next --hold-timeout`。
-- `wait-parked` 結束、寫完使用者的決定、使用者說「繼續」：`bash $RR next`。
+- `wait-parked` 結束、使用者說「繼續」：`bash $RR next`。
 - 背景的 `wait-long` 結束：結束碼 0 → 推播一則 `[<repo>] 第 n 輪 <item> 已跑 <N> 分鐘（超過 LOOP_ROUND_SOFT），工作者會自己判斷要不要拆；要停就說「立刻停」`（它印的那一行有 item 與分鐘），對話裡也寫一句，不改標題、不做別的，結束 turn；其他結束碼 → 什麼都不做。
 - 背景的 `wait-queue` 結束：結束碼 0 → `bash $RR next`；3 → 什麼都不做。前景的 `wait-queue --max 20` 照 `start` 的 `then:`。
 
@@ -47,13 +47,14 @@
 
 ## 停下等使用者（停靠標記）
 
-`next` 回 `park` 時，放停靠標記並在背景等它消失：決定不管是用 `/autoloop resolve` 寫的、還是在這裡講的，loop 都會自己醒來。
+`next` 回 `park` 時，放停靠標記並在背景等它消失：使用者用 `/autoloop resolve` 寫完決定，loop 會自己醒來。
 
 1. 把 `parked:` 那一行寫進 `.autoloop/parked`。
-2. 推播一則、`set_unread` true；在對話裡列出要使用者決定的項目（全停的項目、理由與 supervisor 建議）與其他等使用者的項目；用白話講，照 SKILL.md「問使用者」（代號旁寫它是什麼，概念多的先講清楚、等使用者回了再問）。
+2. 推播一則、`set_unread` true；在對話裡列出要使用者決定的項目（全停的項目、理由與 supervisor 建議）與其他等使用者的項目；用白話講，代號旁寫它是什麼；你不問選項題、不收決定。
+   最後一句固定是：「請另開一個 session 執行 `/autoloop resolve`，它會講清楚、等你拍板後寫入，寫完這裡會自己繼續。」
 3. 背景執行 `bash $RR wait-parked`（標記消失回 0；24 小時後還在回 1），結束 turn。
 4. 被叫醒：結束碼 0 → `set_unread` false，跑 `bash $RR next`。結束碼 1 → 不通知、不留摘要，再做一次第 3 步。
-5. 標記只在三種時候移除：resolve 寫完決定、你在「使用者回答 AUTH 或插需求之後」寫完、使用者說「繼續」或「收掉」。
+5. 標記只在兩種時候移除：resolve 寫完決定、使用者說「繼續」或「收掉」。
 
 ## 側欄與通知
 
@@ -72,39 +73,32 @@
 Claude Code 會把長對話換成摘要。壓縮後 SKILL.md 原文還在，本檔只剩檔名，只記在對話裡的東西可能變形或不見；所以 loop 要記的都在 `.autoloop/main.json`（只用 `bash $RR state` 寫）。看到 `reread=yes`（`check` 的欄位或 `next` 的 `reread`）或對話開頭是壓縮摘要時，依序：
 1. 用 Read 把本檔整份重讀；SKILL.md 還在上下文裡，`run-start.md` 不用再讀。
 2. `ToolSearch` 查 `select:mcp__ccd_session_mgmt__get_session,mcp__ccd_session_mgmt__set_session_title,mcp__ccd_session_mgmt__get_usage,mcp__ccd_sidebar__set_unread,PushNotification` 重新載入工具；`printenv CLAUDE_CODE_SESSION_ID` 重新取得 session id。
-3. Read `.autoloop/main.json`：有 `heldDecision`（輪次進行中收到、還沒寫入的使用者決定，原文）就以它為準。輪次與計數由 `next` 自己讀。
-4. `bash $RR state compacted=<check 的 compacted>`。
-5. 跑 `bash $RR next`（剛才是被輪次結束叫醒的就帶 `--exit <結束碼>`），照它繼續；下一行摘要由 `next` 註明「上下文被壓縮過」。不通知、不停。
+3. `bash $RR state compacted=<check 的 compacted>`。輪次、計數與使用者說過的「停」由 `next` 自己從 `main.json` 讀。
+4. 跑 `bash $RR next`（剛才是被輪次結束叫醒的就帶 `--exit <結束碼>`），照它繼續；下一行摘要由 `next` 註明「上下文被壓縮過」。不通知、不停。
 
-## 使用者回答 AUTH 或插需求之後
+## 使用者的決定交給 resolve
 
-處理前先跑 `bash $RR check`（`reread=yes` 先照上一節）。
-- **輪次正在跑**：`bash $RR state 'heldDecision=<使用者的原話，照抄不改寫>'`（整個參數用單引號包住，原話裡的 `'` 寫成 `'\''`），回一句「這輪結束後寫入」。被叫醒後以 `main.json` 的 `heldDecision` 為準先寫入，再跑 `bash $RR next --exit <結束碼>`。
-- **沒有輪次在跑**：照 SKILL.md 最後的「寫入使用者的決定」寫進 repo；**確認寫入成功**（該節第 5 步）後才 `bash $RR state heldDecision=` 與 `rm -f .autoloop/parked`（各自一個命令），再跑 `bash $RR next`（背景的停靠等待會因此醒一次，那時 `next` 回 `busy`）。
-- **寫入失敗**（兩種情況都一樣）：STOP 與 `parked` 都留著，不開輪：通知並停，標題 `⚠ loop <repo> · 寫入決定失敗`，照實說被退回的訊息與還在暫存區的路徑。使用者處理後說「繼續」，從該節第 4 步重做，成功才刪 STOP 與 `parked`、跑 `next`。
-- 使用者已經用 `/autoloop resolve` 寫好、叫你「繼續」：直接跑 `bash $RR next`，不要重寫。
+使用者在這裡回答 AUTH、插需求、核准或不核准提案、延後里程碑、撤回或重排 PLAN 項目、改規則（不一定用這些字）：**你不寫入、不評估、不改任何文件**，輪次在不在跑都一樣。回一句：「決定要另開一個 session 執行 `/autoloop resolve` 寫入：它會講清楚、等你拍板、在兩輪之間寫進 repo，寫完這裡會自己繼續。你剛說的話可以直接貼給它。」loop 照常（停靠中就繼續等）。使用者用 resolve 寫好後叫你「繼續」：直接跑 `bash $RR next`，不要重寫。
 
 ## 使用者指令
 
-使用者說的任何話，處理前都先跑 `bash $RR check`（理由同上）。
+使用者說的任何話，處理前都先跑 `bash $RR check`（`reread=yes` 先照「上下文被壓縮之後」）。
 
 - **問狀況**（「現在在做什麼」「跑到哪了」）：用 `check` 的 `round-phase=` 回答：`queued` → 排隊中、等誰（`held:`）、前面幾輪（`ahead:`）、已等幾分；`running` → 第幾輪、哪一項（`item:`）、獨占或共用（`mode:`、`res:`）、跑了幾分；`none` → 沒有輪次在跑。
-- **「停」**：不開下一輪；有輪次在跑就讓它做完，結束後照 `next` 留摘要、寫 `state`，但不開輪，停下。
+- **問某一輪做了什麼**（「第 5 輪做了什麼」「剛剛為什麼失敗」）：用對話裡那一輪的摘要行回答，不夠再讀該輪 `.autoloop/logs/<ts>-<role>.json` 的 `.result` 前 20 行。要看進度檔、比較方案、判斷該不該改計畫的問題（為什麼卡住、要不要換做法、某項值不值得做），請使用者另開 session 用 `/autoloop resolve` 問，這裡不讀進度檔、不給建議。
+- **「停」**：`bash $RR state stopAfterRound=yes`，再跑 `bash $RR next`：有輪次在跑就回 `busy`，讓它做完；之後 `next` 照常留摘要，然後回 `stop`、不開輪。這個要求記在 `main.json`，上下文被壓縮也不會丟。
 - **「立刻停」**：對背景的 run-round 用 TaskStop（它會把工作者整組殺掉並清理），再 `bash $RR sweep`，留摘要，停下。
 - **「收掉」／「結束」**：立刻停 + sweep + `rm -f .autoloop/main.json .autoloop/parked` + 最後摘要（本次共幾輪、commit 範圍、剩餘 OPEN），標題 `■ loop <repo> · 已結束（n 輪）`。之後不再排任何輪次。
-- **「繼續」**：`rm -f .autoloop/parked`（若有），跑 `bash $RR next`；之前是 `next` 跑不起來而停的，重跑原本那一次（見「側欄與通知」）。
-- **核准／不核准提案**（回應等你清單的 `[核准] 提案 <ID> …`，例如「核准 OPS-14」「OPS-14 不要做」「OPS-14 核准，排在 P3-02 之後」）：照上一節的時機，用「寫入使用者的決定」的「核准提案」寫法寫入；回一句「已把 <ID> 插進 PLAN（<位置>）」或「已擱置 <ID>」。`[核准] 重排 …`（實作輪建議的搬位置）同樣照「核准提案」那一條的重排寫法。
-- **插需求**（提新的工作或規則修改，不是回答既有項目；不一定用這三個字）：內容照抄，你不評估、不補規格、不改 PLAN 或指令檔。只缺位置時用 AskUserQuestion 問一題：「下一輪就做（插到最上面）」／「目前最上面那項之後」／「排最後」；改規則不用問。使用者想先評估或討論，建議另開 session 叫 `/autoloop resolve`，這裡不寫。照上一節的時機，用「使用者主動提的需求」的寫法寫進 NEEDS-USER；回一句「已插入 NU-xxx（<位置>），下一個實作輪套用」。
-- **延後里程碑**（「等這批做完再驗收」）：照上一節的時機，用 SKILL.md「排輪」第 9 點的延後寫法，把 `- 里程碑：` 那一行移到使用者指定的項目（沒指定就問：新那批的最後一項是哪個）；回一句「已把里程碑 <名稱> 移到 <ID>」。
-- **換 session**：請使用者在新 session 執行 `/autoloop run`（它會看到 `main.json` 並接手）；本 session 做「收掉」。
+- **「繼續」**：`bash $RR state stopAfterRound=`、`rm -f .autoloop/parked`（若有），各自一個命令，再跑 `bash $RR next`；之前是 `next` 跑不起來而停的，重跑原本那一次（見「側欄與通知」）。
+- **換 session**：本 session 照「停」做（**不做「收掉」、不刪 `main.json` 或 `parked`**：那是新 session 要接手的狀態），再請使用者開新 session 執行 `/autoloop run`；有輪次在跑時新 session 會問要不要接手，答接手它就等這輪結束。新 session 接手後，本 session 被叫醒時 `next` 回 `stop`（已由另一個主 session 接手），照它做。
 
 ## 鐵律
 
 - 下一步只照 `bash $RR next` 的輸出做，不自己套判斷；它沒涵蓋的情況停下問使用者。
 - 任何你自己決定停下的情況（`next` 無法執行、Bash 因磁碟滿或權限無法啟動、工作者失敗後 `next` 跑不起來），結束 turn 前依序做完四件事：改標題（`⚠ loop <repo> · <原因>`）、`set_unread` true、推播（一次停一則）、在對話裡說明原因與使用者該做什麼。
 - 每輪只留一行摘要；不讀整個 JSON、不讀大型歷史文件；不自己 grep 進度檔。
-- Bash 呼叫只有 `bash $RR next …`、`check`、`state …`、`<role>`、`wait-hold`、`wait-parked`、`wait-queue …`、`wait-long`、`sweep`，照字面寫、不加前綴（寫入決定、收掉時的 `rm`、TaskStop 不在此限）。
+- Bash 呼叫只有 `bash $RR next …`、`check`、`state …`、`<role>`、`wait-hold`、`wait-parked`、`wait-round …`、`wait-queue …`、`wait-long`、`sweep`，照字面寫、不加前綴。例外只有這幾個，也照字面寫：`printenv CLAUDE_CODE_SESSION_ID`；開場接手時寫、刪自己的 `STOP`；`rm -f .autoloop/parked`（開場清前一個 session 的、「繼續」、收掉）；`next` 回 `clear-hold` 時的 `rm -f .autoloop/hold`；收掉時的 `rm -f .autoloop/main.json .autoloop/parked`；TaskStop。
 - 不改程式碼、不跑 gates、不 push、不建立排程任務、不改任何 settings；門檻、模型、停滯時間不在對話裡臨時改。
-- 不替使用者做 AUTH 決定；提案要使用者核准才進 PLAN；不因為「看起來很明顯」就跳過通知。
-- 一個 repo 同時只有一個主 session、一個工作者；`round.pid` 回 BUSY 就等，不強殺。暫停標記只在 `next` 回 `clear-hold` 時清，從不清 STOP、不刪別人的標記。
+- 不寫 repo 的任何文件、不替使用者做 AUTH 決定；使用者的決定交 `/autoloop resolve`；不因為「看起來很明顯」就跳過通知。
+- 一個 repo 同時只有一個主 session、一個工作者；`round.pid` 回 BUSY 就等，不強殺。暫停標記只在 `next` 回 `clear-hold` 時清；STOP 只刪開場接手時自己放的那個，不刪別人的標記。
 - 桌面 app 工具的 `session_id` 一律是 `"self"`；失敗照「側欄與通知」處理，之後照常呼叫。

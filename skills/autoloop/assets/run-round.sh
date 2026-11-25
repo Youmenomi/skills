@@ -10,6 +10,7 @@
 #   run-round.sh next [--start] [--exit N] [--hold-timeout] [--ctx PCT]   the main session's next step (next.pl)
 #   run-round.sh wait-hold [--idle SEC] [--max SEC] [--poll SEC]     block until .autoloop/hold is gone
 #   run-round.sh wait-parked [--max SEC] [--poll SEC]                block until .autoloop/parked is gone
+#   run-round.sh wait-round [--max SEC] [--poll SEC]                 block until no round is running in this repo
 #   run-round.sh wait-queue [--max SEC] [--poll SEC]                 block until this repo's round is past the queue
 #   run-round.sh wait-long [--soft SEC] [--poll SEC]                            block until this repo's implement round has run LOOP_ROUND_SOFT minutes
 #   run-round.sh gates [run <tier> [--covered-by T,…] [--note X] -- <cmd…>]   the worker's gate ledger
@@ -18,7 +19,7 @@
 #
 # The repo's allow rule is `Bash(bash <assets>/run-round.sh *)`: Claude Code matches Bash rules as a
 # prefix of the whole command string, so it must start with `bash ` exactly like every call does.
-# `state`, `wait-hold`, `wait-parked` and `wait-queue` exist so every per-round command of the main session (and
+# `state`, `wait-hold`, `wait-parked`, `wait-round` and `wait-queue` exist so every per-round command of the main session (and
 # its long background waits) goes through the same rule instead of the auto-mode classifier.
 #
 # Exit codes: 0 round process finished (read the summary for its outcome)
@@ -47,7 +48,7 @@
 # Everything autoloop itself keeps in the repo lives in .autoloop/ (gitignored): round.pid, phase, hold,
 # parked, main.json (the main session's), gates.log (the workers'), logs/. STOP and .loop.lock stay at the root: the repo's own
 # harness (start script, instruction file, gate heartbeat) uses them. The harness only tests whether
-# STOP exists; autoloop writers put one line in it (`by=resolve|run|decide session=<id> at=<ISO> ...`)
+# STOP exists; autoloop writers put one line in it (`by=resolve|run|decide|accept session=<id> at=<ISO> ...`)
 # so `check` can say whose it is. An empty or unrecognised STOP counts as the user's.
 set -u
 LOOP_HOME=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)   # prompts, VERSION and BUILD live here
@@ -77,19 +78,21 @@ case "$ROLE" in
   state) STATE_ARGS=("$@"); set -- ;;  # write .autoloop/main.json only; key=value pairs, not options
   next) NEXT_ARGS=("$@"); set -- ;;    # read-only: check + newest summary + main.json → the main session's next step
   wait-hold|wait-parked) ;;  # block until the marker is gone (exit 0) or the wait times out (exit 1); read-only
+  wait-round) ;;  # block until no live round.pid (exit 0) or the wait times out (exit 1); read-only
   wait-queue) ;;  # block until this repo's implement round is past the machine queue (exit 0); read-only
   wait-long) ;;   # block until this repo's implement round has run LOOP_ROUND_SOFT minutes (exit 0); read-only
   gates) GATES_ARGS=("$@"); set -- ;;  # the worker's gate ledger (.autoloop/gates.log); not options
   review-package) RP_ARGS=("$@"); set -- ;;  # the reviewer's diff file (.autoloop/review/); not options
   items) ITEMS_ARGS=("$@"); set -- ;;  # one round, several PLAN items: per-item patches (.autoloop/items/); not options
   settings) [ $# -eq 0 ] || { echo "usage: run-round.sh settings" >&2; exit 2; } ;;  # read-only: the settings table
-  *) echo "usage: run-round.sh <implement|decide|accept|sweep|check> [--model ID] [--effort L] [--stall SEC] [--wait-max SEC] [--budget USD] [--prompt FILE] [--stalled <round>] | run-round.sh state <key>=<value>... | run-round.sh next [--start] [--exit N] [--hold-timeout] [--ctx PCT] | run-round.sh wait-hold|wait-parked [--idle SEC] [--max SEC] [--poll SEC] | run-round.sh wait-queue [--max SEC] [--poll SEC] | run-round.sh wait-long [--soft SEC] [--poll SEC] | run-round.sh gates [run <tier> [--covered-by T,...] [--note X] -- <command...>] | run-round.sh review-package [--since <tree>] | run-round.sh items <save <ID> -m MSG -- <path...>|drop <ID>|list|commit|reset> | run-round.sh settings" >&2; exit 2 ;;
+  *) echo "usage: run-round.sh <implement|decide|accept|sweep|check> [--model ID] [--effort L] [--stall SEC] [--wait-max SEC] [--budget USD] [--prompt FILE] [--stalled <round>] | run-round.sh state <key>=<value>... | run-round.sh next [--start] [--exit N] [--hold-timeout] [--ctx PCT] | run-round.sh wait-hold|wait-parked [--idle SEC] [--max SEC] [--poll SEC] | run-round.sh wait-round [--max SEC] [--poll SEC] | run-round.sh wait-queue [--max SEC] [--poll SEC] | run-round.sh wait-long [--soft SEC] [--poll SEC] | run-round.sh gates [run <tier> [--covered-by T,...] [--note X] -- <command...>] | run-round.sh review-package [--since <tree>] | run-round.sh items <save <ID> -m MSG -- <path...>|drop <ID>|list|commit|reset> | run-round.sh settings" >&2; exit 2 ;;
 esac
 # wait-hold / wait-parked knobs. The protocol fixes them (run.md): a hold counts as abandoned when
 # max(marker mtime, start of the wait) is HOLD_IDLE seconds ago, and the wait gives up after
 # HOLD_MAX seconds in all; a parked wait gives up after PARKED_MAX seconds. The options only exist so
 # the sandbox cases can run them in seconds.
 HOLD_IDLE=600; HOLD_MAX=3600; PARKED_MAX=86400; POLL=
+RWAIT_MAX=2400   # wait-round: give up after this many seconds with a round still running (run-start.md: 40 minutes)
 QWAIT_MAX=0   # wait-queue: give up after this many seconds still queued (0 = wait as long as the round queues)
 # No wall-clock timeout: a round that keeps working may take hours (cloudtick: 3–4 h with five full
 # gate runs), and killing it throws that work away. A worker is killed only when it STALLS: for
@@ -150,7 +153,7 @@ while [ $# -gt 0 ]; do
     --mode) QMODE_OPT=$2; shift 2 ;;
     --res) QRES_OPT=$2; shift 2 ;;
     --idle) HOLD_IDLE=$2; shift 2 ;;
-    --max) HOLD_MAX=$2; PARKED_MAX=$2; QWAIT_MAX=$2; shift 2 ;;
+    --max) HOLD_MAX=$2; PARKED_MAX=$2; QWAIT_MAX=$2; RWAIT_MAX=$2; shift 2 ;;
     --poll) POLL=$2; shift 2 ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
@@ -405,6 +408,16 @@ if [ "$ROLE" = wait-parked ]; then
   while [ -f "$PARKED" ] && [ $(( $(date +%s) - T0 )) -lt "$PARKED_MAX" ]; do sleep "$P"; done
   if [ -f "$PARKED" ]; then echo "wait-parked: timeout — parked still present after ${PARKED_MAX}s"; exit 1; fi
   echo "wait-parked: parked gone after $(( $(date +%s) - T0 ))s"; exit 0
+fi
+# wait-round: the main session's wait at the opening for a round it did not start (run-start.md: a
+# takeover, or sweep answering BUSY). Exit 0 once round.pid is gone or names a dead process, 1 after
+# RWAIT_MAX seconds with the round still running. It never kills anything and never touches STOP.
+if [ "$ROLE" = wait-round ]; then
+  T0=$(date +%s); P=${POLL:-30}
+  round_live() { local p; p=$(cat "$RUNLOCK" 2>/dev/null); [ -n "$p" ] && kill -0 "$p" 2>/dev/null; }
+  while round_live && [ $(( $(date +%s) - T0 )) -lt "$RWAIT_MAX" ]; do sleep "$P"; done
+  if round_live; then echo "wait-round: timeout — round pid $(cat "$RUNLOCK" 2>/dev/null) still running after ${RWAIT_MAX}s"; exit 1; fi
+  echo "wait-round: no round running after $(( $(date +%s) - T0 ))s"; exit 0
 fi
 # wait-queue: the main session's wait for its implement round to get past the machine queue, so the
 # sidebar can say 排隊中 while the round waits and 進行中 once the worker runs (run.md "每一輪").
@@ -764,7 +777,7 @@ if [ "$ROLE" = settings ]; then
       [LOOP_MODEL_IMPLEMENT => "未設（不能開輪）", "實作輪模型"], [LOOP_EFFORT_IMPLEMENT => "未設（不能開輪）", "實作輪強度"],
       [LOOP_MODEL_DECIDE => "未設（不能開輪）", "決策輪、驗收輪、resolve、audit 的模型"], [LOOP_EFFORT_DECIDE => "未設（不能開輪）", "同上的強度"],
       [LOOP_MODEL_MAIN => "未設", "run 主 session 模型"], [LOOP_EFFORT_MAIN => "未設", "run 主 session 強度"],
-      (map { ["LOOP_MODEL_$_" => "跟角色走", "子代理覆寫"], ["LOOP_EFFORT_$_" => "跟角色走", "子代理覆寫"] } qw(REVIEWER DECIDER EXPLORER DOCWRITER VISUAL_QA)),
+      (map { ["LOOP_MODEL_$_" => "跟角色走", "子代理覆寫"], ["LOOP_EFFORT_$_" => "跟角色走", "子代理覆寫"] } qw(REVIEWER DECIDER EXPLORER VISUAL_QA)),
       [LOOP_BUDGET => "20", "每輪費用上限（美元）"], [LOOP_STALL => "1800", "沒進展多久算停滯（秒）"],
       [LOOP_WAIT_MAX => "7200", "只有等待心跳最多撐多久（秒）"], [LOOP_BASH_MAX => "7200", "單次指令上限（秒）"],
       [LOOP_ROUND_SOFT => "60", "時間檢查點（分鐘，0 關）"], [LOOP_ROUND_MAX => "0", "單輪硬上限（分鐘，0 不設）"],
@@ -785,7 +798,7 @@ if [ "$ROLE" = settings ]; then
       if (exists $env{$k}) { printf "| %s | %s | %s | %s |\n", $k, $cell->($env{$k}), $src{$k}, $why }
       else { printf "| %s | %s | 預設 | %s |\n", $k, $d, $why } }
     for my $k (sort grep { /^LOOP_/ && !$known{$_} } keys %env) { printf "| %s | %s | %s | 本 repo 自己的 |\n", $k, $cell->($env{$k}), $src{$k} }
-    for my $a (qw(reviewer decider explorer doc-writer visual-qa)) {
+    for my $a (qw(reviewer decider explorer visual-qa)) {
       my $f = "$root/.claude/agents/$a.md";
       if (open my $h, "<", $f) { local $/; my $t = <$h>; my ($fm) = $t =~ /\A---
 (.*?)
@@ -886,12 +899,12 @@ if [ "$ROLE" = check ]; then  # init's diagnosis: same rules as a real round, no
   C=missing; [ -x "$CLAUDE" ] && C=$CLAUDE
   B=no; [ -f "$RUNLOCK" ] && kill -0 "$(cat "$RUNLOCK" 2>/dev/null)" 2>/dev/null && B="pid $(cat "$RUNLOCK")"
   L=none; [ -f "$ROOT/.loop.lock" ] && L="$(( ( $(date +%s) - $(stat -c %Y "$ROOT/.loop.lock" 2>/dev/null || stat -f %m "$ROOT/.loop.lock") ) / 60 ))min-old"
-  # stop=no|user|resolve|run|decide|supervisor|other: who wrote STOP (its `by=` field).
+  # stop=no|user|resolve|run|decide|accept|supervisor|other: who wrote STOP (its `by=` field).
   # No by= at all (e.g. `touch STOP`) = the user; a by= nobody knows = other (someone's write in progress).
   S=no
   if [ -e "$ROOT/STOP" ]; then
     S=$(sed -nE 's/.*(^|[[:space:]])by=([A-Za-z]+).*/\2/p' "$ROOT/STOP" 2>/dev/null | head -1)
-    case "$S" in resolve|run|decide|supervisor) ;; "") S=user ;; *) S=other ;; esac
+    case "$S" in resolve|run|decide|accept|supervisor) ;; "") S=user ;; *) S=other ;; esac
   fi
   # hold=none|<minutes>min-old; hold-session=<id> from the marker, so resolve can check it still owns it.
   H=none; HS=none
@@ -903,7 +916,7 @@ if [ "$ROLE" = check ]; then  # init's diagnosis: same rules as a real round, no
   M="implement:${LOOP_MODEL_IMPLEMENT:-unset}/${LOOP_EFFORT_IMPLEMENT:-unset} decide:${LOOP_MODEL_DECIDE:-unset}/${LOOP_EFFORT_DECIDE:-unset} main:${LOOP_MODEL_MAIN:-unset}/${LOOP_EFFORT_MAIN:-unset}"
   # Subagent overrides (optional, chosen at init): listed only when set, with the effective pair
   # (the unset half inherits the subagent's role, same as the agents= comparison below).
-  for SA in reviewer:REVIEWER:DECIDE decider:DECIDER:DECIDE explorer:EXPLORER:IMPLEMENT doc-writer:DOCWRITER:MAIN visual-qa:VISUAL_QA:DECIDE; do
+  for SA in reviewer:REVIEWER:DECIDE decider:DECIDER:DECIDE explorer:EXPLORER:IMPLEMENT visual-qa:VISUAL_QA:DECIDE; do
     IFS=: read -r SN SK SR <<<"$SA"; OM=LOOP_MODEL_$SK; OE=LOOP_EFFORT_$SK; RM=LOOP_MODEL_$SR; RE=LOOP_EFFORT_$SR
     [ -n "${!OM:-}${!OE:-}" ] && M="$M $SN:${!OM:-${!RM:-unset}}/${!OE:-${!RE:-unset}}"
   done
@@ -1007,15 +1020,15 @@ if [ "$ROLE" = check ]; then  # init's diagnosis: same rules as a real round, no
       } }' 2>/dev/null || echo "?")
   # agents=ok|none|<name>:<field>=<actual>≠<expected> …: .claude/agents/*.md frontmatter model/effort
   # against the policy init applies: by default each subagent equals one of the three roles exactly —
-  # reviewer, decider = decide round; explorer = implement round; doc-writer = main session;
+  # reviewer, decider = decide round; explorer = implement round;
   # visual-qa (optional: only repos with screens have the file; absent is not an error) = decide round.
-  # LOOP_MODEL_<SUBAGENT>/LOOP_EFFORT_<SUBAGENT> (REVIEWER, DECIDER, EXPLORER, DOCWRITER, VISUAL_QA), when set,
+  # LOOP_MODEL_<SUBAGENT>/LOOP_EFFORT_<SUBAGENT> (REVIEWER, DECIDER, EXPLORER, VISUAL_QA), when set,
   # replace that half of the expectation. Reported only; the main session reminds once at start-up, init realigns.
   AG=none
   if ls "$ROOT"/.claude/agents/*.md >/dev/null 2>&1; then
     AG=$(perl -CSD -Mutf8 -e '
       my %exp;
-      for (["reviewer", "REVIEWER", "DECIDE"], ["decider", "DECIDER", "DECIDE"], ["explorer", "EXPLORER", "IMPLEMENT"], ["doc-writer", "DOCWRITER", "MAIN"], ["visual-qa", "VISUAL_QA", "DECIDE"]) {
+      for (["reviewer", "REVIEWER", "DECIDE"], ["decider", "DECIDER", "DECIDE"], ["explorer", "EXPLORER", "IMPLEMENT"], ["visual-qa", "VISUAL_QA", "DECIDE"]) {
         my ($n, $k, $r) = @$_; my ($om, $oe) = ($ENV{"LOOP_MODEL_$k"}, $ENV{"LOOP_EFFORT_$k"});
         $exp{$n} = [defined $om && length $om ? $om : $ENV{"LOOP_MODEL_$r"}, defined $oe && length $oe ? $oe : $ENV{"LOOP_EFFORT_$r"}];
       }
@@ -1053,7 +1066,7 @@ if [ "$ROLE" = check ]; then  # init's diagnosis: same rules as a real round, no
   PF=$PROFILE; case "$PF" in strict|explore) ;; *) PF="invalid($PF)" ;; esac
   echo "check: version=$VERSION build=$BUILD marker=$MK root=$ROOT perl=$P claude=$C bgtasks=$BGTASKS round-running=$B round-phase=[$(phase_view)] loop-lock=$L stop=$S hold=$H hold-session=$HS parked=$K ignored=$IGN models=[$M] profile=$PF agents=[$AG] waits=[$WT] open=[$O] new-ids=[$NI] resolved=$RS next=$NX rounds=$RNS accept=$AC unblock=$UB round-cost=$RC2 pending=$PN answered=${AN:-0} recent=[$RC] dirty=$D ctx=$CX compacted=$CC reread=$RD machine=[mode:$QM gate:$QG $MS] res=[$QRV] would-kill=[${KILLED# }]"
   [ "$WT" = ok ] || [ "$WT" = '?' ] || echo "warn: wait limit at or above the stall window: $WT — a repo script waiting that long without writing \$LOOP_WAIT_BEAT is killed as stalled (LOOP_STALL); past LOOP_WAIT_MAX it is killed even with the heartbeat. Make the script write the heartbeat while it waits, or lower its limit."
-  [ "$RD" = yes ] && echo "reread: this session was compacted (compacted=$CC, main.json records $RC0). Before anything else: Read $LOOP_HOME/run.md in full and follow its section 上下文被壓縮之後 (reload the desktop-app tools, restore heldDecision/errStreak/ctxNotified from .autoloop/main.json, then record compacted=$CC with the state subcommand)."
+  [ "$RD" = yes ] && echo "reread: this session was compacted (compacted=$CC, main.json records $RC0). Before anything else: Read $LOOP_HOME/run.md in full and follow its section 上下文被壓縮之後 (reload the desktop-app tools, then record compacted=$CC with the state subcommand; next reads the counters and a pending 停 from .autoloop/main.json itself)."
   exit 0
 fi
 

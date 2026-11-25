@@ -173,6 +173,12 @@ reset; echo 'by=decide session=x' > STOP; sum STOPPED; nx
 want "decide's STOP left over → retry later, once" "has 'action=retry-later' && line state | grep -q 'decideRetry=1'"
 apply; sum STOPPED; nx
 want "second time → stop" "has 'action=stop reason=決策輪的 STOP 連續兩次沒清掉'"
+reset; echo 'by=accept session=x' > STOP; OUT=$(bash $RR check 2>&1)
+want "check knows an accept round's STOP" "has ' stop=accept '"
+sum STOPPED; nx
+want "accept STOP left over → retry-later, named 驗收輪" "has 'action=retry-later' && has '驗收輪的 STOP 殘留'"
+apply; sum STOPPED; nx
+want "accept STOP twice → stop that says what to do" "has 'action=stop reason=驗收輪的 STOP 連續兩次沒清掉' && has '刪掉 STOP'"
 reset; echo 'by=resolve session=x' > STOP; sum STOPPED; nx
 want "someone else's STOP → stop, untouched" "has 'action=stop reason=STOP（resolve）別人寫到一半' && [ -f STOP ]"
 reset; perl -pi -e 's/ — TODO$/ — DONE/' docs/progress/PLAN.md; sum STOPPED; nx
@@ -344,6 +350,28 @@ reset; ms; mkdir -p docs/progress/accept && echo r > docs/progress/accept/T-01.m
 want "report written: back to implement on T-02" "has 'action=start role=implement' && has 'preview=T-02'"
 reset; perl -pi -e 's/ — TODO$/ — DONE/' docs/progress/PLAN.md; perl -pi -e 's/^(### T-04 .*)$/$1\n- 里程碑：最後/' docs/progress/PLAN.md; sum CONTINUE; nx
 want "last item a milestone: accept before 'PLAN done'" "has 'action=start role=accept' && ! has 'PLAN 做完了'"
+reset
+echo "117 next: 停 kept in main.json, a takeover, wait-round"
+reset; bash $RR state round=2 stopAfterRound=yes >/dev/null; sum CONTINUE; nx
+want "停 after the round: summary still comes, then stop with ■" "has 'summary: #2' && has 'next: action=stop' && has 'title: ■ loop $NAME · 已停（使用者說停，2 輪）'"
+want "then: 繼續 clears stopAfterRound first" "line then | grep -q 'state stopAfterRound='"
+apply; nx
+want "still stopped on the next call (nothing lost)" "has 'next: action=stop' && has '使用者說停'"
+nx --start
+want "--start clears stopAfterRound" "line state | grep -q 'stopAfterRound=' && has 'action=start'"
+reset; export CLAUDE_CODE_SESSION_ID=old-sid; bash $RR state sessionId=new-sid round=3 >/dev/null; sum CONTINUE; nx
+want "main.json names another session: stop, ■ 已交給, no state" "has 'next: action=stop' && has 'title: ■ loop $NAME · 已交給另一個主 session' && ! has 'state:'"
+nx --start
+want "--start of the new session is not refused" "! has '已交給另一個主 session'"
+unset CLAUDE_CODE_SESSION_ID
+reset; OUT=$(bash $RR wait-round --max 5 --poll 1 2>&1); RC=$?
+want "wait-round with no round.pid → exit 0" "[ $RC = 0 ] && has 'no round running'"
+sleep 30 & A=$!; echo $A > .autoloop/round.pid
+OUT=$(bash $RR wait-round --max 2 --poll 1 2>&1); RC=$?
+want "wait-round with a live round → exit 1 after --max" "[ $RC = 1 ] && has 'still running'"
+kill $A 2>/dev/null; wait $A 2>/dev/null
+OUT=$(bash $RR wait-round --max 5 --poll 1 2>&1); RC=$?
+want "wait-round with a dead pid in round.pid → exit 0" "[ $RC = 0 ]"
 reset
 
 echo
