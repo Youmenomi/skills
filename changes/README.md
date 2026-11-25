@@ -11,7 +11,7 @@ untested: 44（要真人開 run session，下次用到時驗）
 run-round.sh 的 SWEEP_PATTERN 加入 cargo 與 rustc
 ```
 
-`real-run:`（選填）寫沙盒裡真的工作者跑出來的結果：哪幾輪、用什麼模型、看到什麼、花多少；安裝到真的 repo 之前就要有（見 `tests/loop/CASES.md` 的「分層」）。`tested:` 列的是發布前實際在沙盒跑過的 `tests/loop/CASES.md` 情境編號（哪些要跑見那份檔案的「分層」表）；`untested:` 列相關但沒跑的，附原因。`tools/release.sh` 沒看到 `tested:` 就拒絕發布，`tested:` 會跟著進 CHANGELOG。
+`real-run:`（選填）寫沙盒裡真的工作者跑出來的結果：哪幾輪、用什麼模型、看到什麼、花多少；安裝到真的 repo 之前就要有（見 `tests/loop/CASES.md` 的「分層」）；有了也不代表可以裝：`./install.sh` 只在使用者當次明確說要裝之後才跑。`tested:` 列的是發布前實際在沙盒跑過的 `tests/loop/CASES.md` 情境編號（哪些要跑見那份檔案的「分層」表）；`untested:` 列相關但沒跑的，附原因。`tools/release.sh` 沒看到 `tested:` 就拒絕發布，`tested:` 會跟著進 CHANGELOG。
 
 | type | 意思 |
 |---|---|

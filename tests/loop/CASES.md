@@ -13,7 +13,7 @@ tests/loop/sandbox.sh --clean    # 全部刪掉
 
 ## 分層與發布前要跑哪些
 
-情境依需要什麼分三層。**安裝到真的 repo 之前**（`./install.sh`，例如裝 dev 版去 web-games 跑）和發布一樣：改到工作者層那一欄列的檔案（含 `accept.md`、`reviewer.md`），先在沙盒用真的工作者至少跑一輪涵蓋這次改動的情境，再安裝；只跑腳本層不夠（沙盒實跑抓到過腳本層測不到的 gate 沿用漏洞）。實跑的結果寫進 change 檔的 `real-run:`。**發布前**（跑 `tools/release.sh` 之前）至少跑到下面寫的範圍，並把跑過的編號寫進 change 檔的 `tested:`（見 `changes/README.md`），沒跑的 session 層情境寫在 `untested:` 並說明原因：
+情境依需要什麼分三層。**安裝到真的 repo 之前**（`./install.sh`，例如裝 dev 版去 web-games 跑）和發布一樣：改到工作者層那一欄列的檔案（含 `accept.md`、`reviewer.md`），先在沙盒用真的工作者至少跑一輪涵蓋這次改動的情境，再安裝；只跑腳本層不夠（沙盒實跑抓到過腳本層測不到的 gate 沿用漏洞）。實跑的結果寫進 change 檔的 `real-run:`。**安裝要使用者當次明確同意**：沙盒跑完、commit 之後先停下，回報實跑結果與還沒驗的部分，再單獨問一次「要安裝嗎」；使用者對這一問回答要裝，才跑 `./install.sh`。核准過的計畫、「照做」「全部照做」、之前別次改動的同意都不算；重裝或退回舊 build 也一樣要問。安裝會換掉每個 repo 用的 build，跑著的 loop 下一輪就會停下等重跑 init。**發布前**（跑 `tools/release.sh` 之前）至少跑到下面寫的範圍，並把跑過的編號寫進 change 檔的 `tested:`（見 `changes/README.md`），沒跑的 session 層情境寫在 `untested:` 並說明原因：
 
 | 層 | 需要什麼 | 情境 | 改到什麼時必跑 |
 |---|---|---|---|
