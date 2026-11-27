@@ -128,6 +128,10 @@ WORKER_CTX=${LOOP_WORKER_CTX:-40}
 # the reviewer reads it from what it reviews; check prints profile=. Safety (single writer, STOP,
 # stall kill, budget, no push) is the same in both.
 PROFILE=${LOOP_PROFILE:-strict}
+# LOOP_PROPOSAL_TTL (days, default 7; 0 = off): a `[核准]` line in STATUS's 等你 list whose 「提於 <date>」
+# is at least this old is stale. It stays in the list (web-games: 19 proposals moved out unseen, 12 still
+# valid); check counts it in stale=, run-start shows stale ones as a count, resolve takes them first.
+PROPOSAL_TTL=${LOOP_PROPOSAL_TTL:-7}
 SOFT_S=""; CAP_S=""   # --soft / --round-max SEC (seconds, for the sandbox cases) override the minutes
 BUDGET=${LOOP_BUDGET:-20}
 BASH_MAX=${LOOP_BASH_MAX:-7200}
@@ -818,7 +822,7 @@ if [ "$ROLE" = settings ]; then
       [LOOP_WORKER_CTX => "40", "工作者上下文門檻（%）"], [LOOP_CTX_WINDOW => "自動（照上一輪結果）", "上下文視窗（token）"],
       [LOOP_GATE_IGNORE => "docs", "算程式碼樹時扣掉的路徑"], [LOOP_GATE_REUSE_MAX => "24", "gate PASS 沿用多久（小時）"],
       [LOOP_GATE_EXCLUSIVE => "無", "到期那輪要獨占整機的 gate 級別"], [LOOP_PRODUCT_IDS => "無（沒有大局提醒）", "產品項目 ID 的 regex"],
-      [LOOP_PROPOSAL_TTL => "7", "提案擱置前放幾天"], [LOOP_QUEUE_MODE => "共用（標 [獨占] 的那輪獨占）", "整機槽位"],
+      [LOOP_PROPOSAL_TTL => "7", "提案放幾天算逾期（0 關）"], [LOOP_QUEUE_MODE => "共用（標 [獨占] 的那輪獨占）", "整機槽位"],
       [LOOP_QUEUE_RES => "無", "每輪都鎖的裝置"], [LOOP_MACHINE_DIR => "~/.cache/autoloop", "槽位目錄"],
       [LOOP_SWEEP_PATTERN => "內建清單", "每輪結束清掉的程序"], [LOOP_BACKGROUND_TASKS => "關", "工作者能不能用背景"],
       [LOOP_NOTIFY_CMD => "無（桌面 app 推播）", "通知指令"], [LOOP_LOG_DIR => "docs/progress/log", "切片記錄目錄"],
@@ -968,6 +972,8 @@ if [ "$ROLE" = check ]; then  # init's diagnosis: same rules as a real round, no
   #   pending=N   lines "- [" under "## 等你" in STATUS, minus the answered ones;   answered=N   those whose
   #               first ID (NU-12, UI-97…) is in .autoloop/hold's "items": the user has answered them and
   #               resolve is waiting for a gap to write (web-games: 20 of 29 "waiting for you" were answered);
+  #   stale=[N: <ID> …]  the pending `[核准]` lines whose 「提於 YYYY-MM-DD」 is LOOP_PROPOSAL_TTL days old or
+  #               more (part of pending=, not on top of it; [0:] when TTL is 0)
   #   dirty=yes|no   git status --porcelain
   #   ctx=<pct>|?  context use of the calling session (ctx-usage.sh; needs CLAUDE_CODE_SESSION_ID and LOOP_CTX_WINDOW)
   #   compacted=<n>|? reread=yes|no  compactions in the caller's transcript; reread=yes when the caller is
@@ -1020,10 +1026,13 @@ if [ "$ROLE" = check ]; then  # init's diagnosis: same rules as a real round, no
     QRV=""; IFS=, read -ra RL <<< "$QR"; for r in "${RL[@]}"; do QRV="$QRV${QRV:+ | }$r $(queue_state "$MDIR/res/$r")"; done
   fi
   HI=$(perl -CSD -Mutf8 -0777 -ne 'print $1 if /"items"\s*:\s*"([^"]*)"/' "$HOLD" 2>/dev/null)
-  read -r PN AN <<< "$(HI=$HI perl -CSD -Mutf8 -ne 'BEGIN { %a = map { $_ => 1 } ($ENV{HI} // "") =~ /\b([A-Z][A-Z0-9]*-\d+[a-z]?)\b/g }
+  read -r PN AN SN <<< "$(HI=$HI TTL=$PROPOSAL_TTL perl -CSD -Mutf8 -MTime::Local=timegm -ne 'BEGIN { %a = map { $_ => 1 } ($ENV{HI} // "") =~ /\b([A-Z][A-Z0-9]*-\d+[a-z]?)\b/g;
+      ($ttl) = ($ENV{TTL} // "") =~ /^\s*(\d+)\s*$/; $ttl //= 7; my @t = localtime; $today = timegm(0, 0, 0, $t[3], $t[4], $t[5]) }
     $f = 1, next if /^##\s+等你/; $f = 0 if /^##\s/; next unless $f && /^- \[/;
-    my ($id) = /\b([A-Z][A-Z0-9]*-\d+[a-z]?)\b/; if (defined $id && $a{$id}) { $d++ } else { $n++ }
-    END { print $n + 0, " ", $d + 0 }' "$ST" 2>/dev/null || echo "? ?")"
+    my ($id) = /\b([A-Z][A-Z0-9]*-\d+[a-z]?)\b/; if (defined $id && $a{$id}) { $d++; next } $n++;
+    if ($ttl > 0 && /^- \[核准\]/ && /提於\s*(\d{4})-(\d{2})-(\d{2})/) {
+      my $at = eval { timegm(0, 0, 0, $3, $2 - 1, $1) }; if (defined $at && ($today - $at) / 86400 >= $ttl) { $s++; push @s, $id if defined $id } }
+    END { print $n + 0, " ", $d + 0, " [", $s + 0, ":", join("", map { " $_" } @s), "]" }' "$ST" 2>/dev/null || echo "? ? [?]")"
   D=no; [ -n "$(git -C "$ROOT" status --porcelain 2>/dev/null)" ] && D=yes
   CX='?'; CC='?'; RD=no
   if [ -n "${CLAUDE_CODE_SESSION_ID:-}" ]; then
@@ -1098,7 +1107,7 @@ if [ "$ROLE" = check ]; then  # init's diagnosis: same rules as a real round, no
   sweep dry
   MK=missing; [ -f "$MARKER" ] && MK="${MV:-none}/$MB"
   PF=$PROFILE; case "$PF" in strict|explore) ;; *) PF="invalid($PF)" ;; esac
-  echo "check: version=$VERSION build=$BUILD marker=$MK root=$ROOT perl=$P claude=$C bgtasks=$BGTASKS round-running=$B round-phase=[$(phase_view)] loop-lock=$L stop=$S hold=$H hold-session=$HS parked=$K ignored=$IGN models=[$M] profile=$PF agents=[$AG] waits=[$WT] open=[$O] new-ids=[$NI] resolved=$RS next=$NX rounds=$RNS accept=$AC unblock=$UB round-cost=$RC2 pending=$PN answered=${AN:-0} recent=[$RC] dirty=$D disk=$(disk_view) ctx=$CX compacted=$CC reread=$RD machine=[mode:$QM gate:$QG $MS] res=[$QRV] would-kill=[${KILLED# }]"
+  echo "check: version=$VERSION build=$BUILD marker=$MK root=$ROOT perl=$P claude=$C bgtasks=$BGTASKS round-running=$B round-phase=[$(phase_view)] loop-lock=$L stop=$S hold=$H hold-session=$HS parked=$K ignored=$IGN models=[$M] profile=$PF agents=[$AG] waits=[$WT] open=[$O] new-ids=[$NI] resolved=$RS next=$NX rounds=$RNS accept=$AC unblock=$UB round-cost=$RC2 pending=$PN answered=${AN:-0} stale=${SN:-[?]} recent=[$RC] dirty=$D disk=$(disk_view) ctx=$CX compacted=$CC reread=$RD machine=[mode:$QM gate:$QG $MS] res=[$QRV] would-kill=[${KILLED# }]"
   [ "$WT" = ok ] || [ "$WT" = '?' ] || echo "warn: wait limit at or above the stall window: $WT — a repo script waiting that long without writing \$LOOP_WAIT_BEAT is killed as stalled (LOOP_STALL); past LOOP_WAIT_MAX it is killed even with the heartbeat. Make the script write the heartbeat while it waits, or lower its limit."
   [ "$RD" = yes ] && echo "reread: this session was compacted (compacted=$CC, main.json records $RC0). Before anything else: Read $LOOP_HOME/run.md in full and follow its section 上下文被壓縮之後 (reload the desktop-app tools, then record compacted=$CC with the state subcommand; next reads the counters and a pending 停 from .autoloop/main.json itself)."
   exit 0

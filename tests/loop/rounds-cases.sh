@@ -1,5 +1,5 @@
 #!/bin/bash
-# rounds-cases.sh — script-layer cases 105, 106, 109, 110, 114, 115 and 116 of tests/loop/CASES.md (one round, several PLAN items),
+# rounds-cases.sh — script-layer cases 105, 106, 109, 110, 114, 115, 116 and 120 of tests/loop/CASES.md (one round, several PLAN items),
 # automated. 105: `check`'s next=/rounds=/machine=/res= from PLAN `- 同輪：` groups. 106: `run-round.sh items`
 # (save / list / drop / commit / reset) in throwaway git repos. Never calls claude. Exit 0 = all passed.
 #
@@ -108,6 +108,19 @@ want "no hold: all pending" "[ \"\$(field pending)\" = 3 ] && [ \"\$(field answe
 mkdir -p .autoloop; echo '{"by":"resolve","session":"x","at":"t","items":"NU-116 提案 UI-97 新需求A"}' > .autoloop/hold
 want "hold items: answered ones leave pending" "[ \"\$(field pending)\" = 1 ] && [ \"\$(field answered)\" = 2 ]"
 rm -f .autoloop/hold
+
+echo "== 120 check: stale proposals stay pending"
+ago() { perl -MPOSIX -e 'print strftime("%Y-%m-%d", localtime(time - $ARGV[0] * 86400))' "$1"; }   # ago <days>: that date
+perl -0pi -e 's/\n## 等你.*//s' docs/progress/STATUS.md
+printf '\n## 等你（不擋 loop）\n- [核准] 提案 UI-1 a：x｜提於 %s\n- [核准] 提案 UI-2 b：x｜提於 %s\n- [核准] 提案 UI-3 c：x｜提於 %s\n- [核准] 提案 UI-4 d：x｜提於切片 #12\n- [目視] 看 e｜%s\n\n## 擱置提案\n- [核准] 提案 UI-9 f：x｜提於 %s｜不核准 %s\n' \
+  "$(ago 0)" "$(ago 6)" "$(ago 7)" "$(ago 30)" "$(ago 30)" "$(ago 1)" >> docs/progress/STATUS.md
+want "TTL 7: only the 7-day-old one is stale, and it is still pending" "[ \"\$(field stale)\" = '[1: UI-3]' ] && [ \"\$(field pending)\" = 5 ]"
+want "TTL 6: two stale" "[ \"\$(LOOP_PROPOSAL_TTL=6 field stale)\" = '[2: UI-2 UI-3]' ]"
+want "TTL 0: off" "[ \"\$(LOOP_PROPOSAL_TTL=0 field stale)\" = '[0:]' ]"
+mkdir -p .autoloop; echo '{"by":"resolve","session":"x","at":"t","items":"UI-3"}' > .autoloop/hold
+want "answered in resolve: not stale" "[ \"\$(field stale)\" = '[0:]' ] && [ \"\$(field answered)\" = 1 ]"
+rm -f .autoloop/hold
+want "settings: TTL row says stale, not shelved" "bash \"$RR\" settings | grep -q 'LOOP_PROPOSAL_TTL | 7 | .* | 提案放幾天算逾期'"
 
 echo "== 106 items: save, drop, commit"
 mkrepo() {  # mkrepo <name>
