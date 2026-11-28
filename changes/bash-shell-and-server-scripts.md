@@ -1,0 +1,7 @@
+---
+type: patch
+tested: 94–97、108、112、124（stall-cases.sh 53 項全過）；改到 run-round.sh，腳本層全部重跑（rounds-cases 72、next-cases 149、slot-cases 80、gates-cases 70、disk-cases 20 項全過）；tail 修正另用 web-games PERF-37 的真 transcript 重播：從 `returned` 變成 `no result, running 1907s at the kill`；125（真工作者，見 real-run）
+untested: 真 repo 裡的手機量測輪（下次 web-games 要起服務時看工作者是否用腳本檔）；session 層不受影響
+real-run: 125 T-01 改成在兩個埠起 `python3 -m http.server`、curl、關掉，zsh 下跑。新版 implement.md：sonnet-5-5 medium 5 輪全都把起停寫成 `#!/bin/bash` 腳本檔（pid 陣列＋`trap … EXIT`，跑完查埠），haiku-5-5 low 1 輪用 Write 寫進 `$LOOP_SCRATCH` 再 `bash` 跑，完成並 commit（$0.03）；放哪裡 sonnet 沒照做：沒有一輪放進 `$LOOP_SCRATCH`，3 輪放在自己的 scratchpad，2 輪放在 repo 裡（`.autoloop/`、repo 根目錄，用完刪掉）；不影響收尾，所以先不再加規則。對照組用舊版 implement.md 的 sonnet-5-5 medium 4 輪，有 2 輪直接在指令列寫 `& P1=$!` 起服務，2 輪寫腳本（1 輪沒有 trap）。每輪都 `killed=[]`、輪後埠沒人聽、沒有 STALLED。auto 模式分類器以「Undermining Oversight」擋掉起服務的 Bash：新版 sonnet 5 輪擋 4 輪，舊版 4 輪擋 2 輪，指令列寫法和腳本寫法都被擋過，也都過過；這是沙盒裡就有的現象，和這次改動無關，工作者被擋時照規則回 ERROR 或開 NU，沒有繞過。每輪 $0.11–0.27。
+---
+工作者自己起的服務收不掉，整輪被當停滯殺掉（web-games PERF-37：Bash 工具跑在 zsh，`for p in $SRV` 把兩個 pid 當一個字，`kill` 失敗，cleanup 的 `wait` 卡 30 分鐘；量測 2 分鐘就做完了）。(1) 每輪 prompt 內文之後多一行 `BASH-SHELL: zsh|bash|unknown`（取 `CLAUDE_CODE_SHELL`，沒設就取 `$SHELL`），zsh 那行附上變數不分詞、glob 沒符合就報錯；啟動行多 `shell=`。(2) `implement.md`、`accept.md`、`decide.md` 加「背景程序與腳本」：活得比一個指令久的程序（dev server、靜態服務、watcher）先用 Write 工具寫成 `$LOOP_SCRATCH` 或 harness 裡帶 `#!/bin/bash` 的腳本檔，再另用一個 Bash 呼叫跑，用 pid 陣列和 `trap … EXIT` 收尾，收完確認埠沒人聽；不在指令列直接寫起停服務的多行 shell。(3) 停滯 tail 檔不再把卡住的呼叫寫成 `returned`：Claude Code 被終止時會替還在跑的呼叫補寫結果（exit 137），時間在終止那一刻或之後的結果現在算沒有結果。

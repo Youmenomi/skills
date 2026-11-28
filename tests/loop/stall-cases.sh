@@ -1,6 +1,6 @@
 #!/bin/bash
-# stall-cases.sh — script-layer cases 94–97 of tests/loop/CASES.md (stall tail file, wait heartbeat,
-# check's waits=, decide --stalled), automated. Builds its own sandboxes (.sandbox/stall-<ts>-{a,b,c,d}),
+# stall-cases.sh — script-layer cases 94–97, 124 of tests/loop/CASES.md (stall tail file, wait heartbeat,
+# check's waits=, decide --stalled, the BASH-SHELL line), automated. Builds its own sandboxes (.sandbox/stall-<ts>-{a,b,c,d}),
 # runs rounds with the fake worker (tests/loop/fake-claude.sh: nothing calls claude, nothing costs) and a
 # private CLAUDE_CONFIG_DIR for the fake transcripts. Exit 0 = all passed.
 #
@@ -14,7 +14,7 @@ TS=$(date +%Y%m%d-%H%M%S)
 OUT=$REPO/.sandbox/stall-$TS-out; mkdir -p "$OUT"
 export CLAUDE_CONFIG_DIR=$OUT/claude-config
 export LOOP_QUEUE_MODE=off   # the machine slot has its own cases (slot-cases.sh)
-unset CLAUDE_CODE_SESSION_ID LOOP_STALL LOOP_WAIT_MAX LOOP_LOAD_WAIT LOOP_CTX_WINDOW LOOP_WORKER_CTX
+unset CLAUDE_CODE_SESSION_ID CLAUDE_CODE_SHELL LOOP_STALL LOOP_WAIT_MAX LOOP_LOAD_WAIT LOOP_CTX_WINDOW LOOP_WORKER_CTX
 FAIL=0; PASS=0
 ok()   { PASS=$(( PASS + 1 )); echo "  ok   $1"; }
 bad()  { FAIL=$(( FAIL + 1 )); echo "  FAIL $1"; }
@@ -63,12 +63,21 @@ want "no tail file → exit 2" "[ $R = 2 ] && has '$OUT/d1.out' 'no tail file'"
 LOOP_ROOT=$(sb d) bash "$RR" implement --model fake --effort low --stalled x > "$OUT/d2.out" 2>&1; R=$?
 want "--stalled on implement → exit 2" "[ $R = 2 ] && has '$OUT/d2.out' 'decide rounds only'"
 mkdir -p "$(sb d)/.autoloop/logs"; echo "stalled: test" > "$(sb d)/.autoloop/logs/20990101-000000-implement.tail.txt"
-FAKE_CLAUDE_PROMPT=$OUT/d3.prompt FAKE_CLAUDE_SLEEP=1 LOOP_ROOT=$(sb d) bash "$RR" decide --model fake --effort low --stalled 20990101-000000-implement > "$OUT/d3.out" 2>&1; R=$?
+FAKE_CLAUDE_PROMPT=$OUT/d3.prompt FAKE_CLAUDE_SLEEP=1 SHELL=/bin/zsh LOOP_ROOT=$(sb d) bash "$RR" decide --model fake --effort low --stalled 20990101-000000-implement > "$OUT/d3.out" 2>&1; R=$?
 want "decide --stalled runs (exit 0, CONTINUE, item=-)" "[ $R = 0 ] && grep -q 'item=- .*LOOP-STATUS: CONTINUE' '$OUT/d3.out'"
 want "prompt is decide.md with STALLED-CASE: <abs tail path> as its last line" \
   "head -1 '$OUT/d3.prompt' | grep -q '決策輪' && [ \"\$(tail -1 '$OUT/d3.prompt')\" = 'STALLED-CASE: $(sb d)/.autoloop/logs/20990101-000000-implement.tail.txt' ]"
-FAKE_CLAUDE_PROMPT=$OUT/d4.prompt FAKE_CLAUDE_SLEEP=1 LOOP_ROOT=$(sb d) bash "$RR" decide --model fake --effort low > /dev/null 2>&1
+FAKE_CLAUDE_PROMPT=$OUT/d4.prompt FAKE_CLAUDE_SLEEP=1 SHELL=/bin/bash LOOP_ROOT=$(sb d) bash "$RR" decide --model fake --effort low > "$OUT/d4.out" 2>&1
 want "a plain decide round has no STALLED-CASE line at the end" "! tail -1 '$OUT/d4.prompt' | grep -q '^STALLED-CASE:'"
+echo "124 the worker is told its Bash tool's shell"
+want "SHELL=/bin/zsh → a BASH-SHELL: zsh line naming word splitting and the script rule, before STALLED-CASE" \
+  "grep -q '^BASH-SHELL: zsh — .*不會照空白拆成多個字.*「背景程序與腳本」' '$OUT/d3.prompt' && [ \"\$(grep -n '^BASH-SHELL:' '$OUT/d3.prompt' | cut -d: -f1)\" -lt \"\$(grep -n '^STALLED-CASE:' '$OUT/d3.prompt' | cut -d: -f1)\" ]"
+want "… and the started line says shell=zsh" "grep -q 'round started: .* shell=zsh session=' '$OUT/d3.out'"
+want "SHELL=/bin/bash → BASH-SHELL: bash as the last line, started line shell=bash" "[ \"\$(tail -1 '$OUT/d4.prompt')\" = 'BASH-SHELL: bash' ] && grep -q ' shell=bash session=' '$OUT/d4.out'"
+FAKE_CLAUDE_PROMPT=$OUT/d5.prompt FAKE_CLAUDE_SLEEP=1 SHELL=/bin/zsh CLAUDE_CODE_SHELL=/bin/bash LOOP_ROOT=$(sb d) bash "$RR" decide --model fake --effort low > "$OUT/d5.out" 2>&1
+want "CLAUDE_CODE_SHELL wins over SHELL" "grep -qx 'BASH-SHELL: bash' '$OUT/d5.prompt' && grep -q ' shell=bash session=' '$OUT/d5.out'"
+FAKE_CLAUDE_PROMPT=$OUT/d6.prompt FAKE_CLAUDE_SLEEP=1 SHELL=/usr/local/bin/fish LOOP_ROOT=$(sb d) bash "$RR" decide --model fake --effort low > "$OUT/d6.out" 2>&1
+want "another shell → BASH-SHELL: unknown (SHELL=…) telling it to check, shell=unknown" "grep -qF 'BASH-SHELL: unknown (SHELL=/usr/local/bin/fish) — 先跑 \`ps -p \$\$ -o comm=\`' '$OUT/d6.prompt' && grep -q ' shell=unknown session=' '$OUT/d6.out'"
 
 wait
 echo "94 stalled in a gate: summary and tail file say where"
@@ -80,7 +89,7 @@ want "summary names the gate call still running" "grep -qF 'last: Bash \"bash sc
 want "summary carries load= and the tail path, and item=T-01" "grep -q 'load=[0-9]' <<< \"\$A\" && grep -q 'tail=.autoloop/logs/.*-implement.tail.txt)' <<< \"\$A\" && grep -q ' item=T-01 ' <<< \"\$A\""
 want "tail file exists" "[ -f '$TA' ]"
 want "tail: reason, item, load, machine, heartbeat none" "has '$TA' 'stalled: no progress for 30s' && has '$TA' 'item: T-01' && grep -q '^load (1m 5m 15m) at the kill: [0-9]' '$TA' && has '$TA' 'machine at the kill: slot=off' && has '$TA' 'wait heartbeat (LOOP_WAIT_BEAT): none'"
-want "tail: the returned Read and the unfinished Bash" "grep -q '\[main\] Read: docs/progress/PLAN.md — returned' '$TA' && grep -q '\[main\] Bash: bash scripts/gate.sh slice — no result, running [0-9]*s at the kill' '$TA'"
+want "tail: the returned Read and the unfinished Bash (its result written at the kill does not count)" "grep -q '\[main\] Read: docs/progress/PLAN.md — returned' '$TA' && grep -q '\[main\] Bash: bash scripts/gate.sh slice — no result, running [0-9]*s at the kill' '$TA'"
 want "tail: the worker's process tree (the sleep 300 it sat in)" "grep -A30 '^worker processes at the kill' '$TA' | grep -q 'sleep 300'"
 want "tail: git status after the kill shows the half-done file" "grep -A5 '^git status --porcelain' '$TA' | grep -q '?? half.txt'"
 want "no beat file or CPU ledger left" "! ls '$(sb a)'/.autoloop/wait-beat.* '$(sb a)'/.autoloop/cpu.* >/dev/null 2>&1"

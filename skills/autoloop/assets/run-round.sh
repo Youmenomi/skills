@@ -1256,7 +1256,18 @@ SID_ARGS=(); [ -n "$SID" ] && SID_ARGS=(--session-id "$SID")
 # next.pl uses to tell a second stall on the same item from a first).
 ITEM=-; if [ "$ROLE" = implement ]; then ITEM=$(plan_next | cut -d'|' -f1); [ -n "$ITEM" ] || ITEM=none; fi
 [ "$ROLE" = accept ] && ITEM=$MILESTONE
-PROMPT_TEXT=$(cat "$PROMPT")
+# The shell the worker's Bash tool runs in is the user's (Claude Code: CLAUDE_CODE_SHELL, else $SHELL),
+# and the worker cannot tell: it writes bash habits (web-games PERF-37: `for p in $SRV` under zsh kept
+# two pids as one word, `kill` failed, the cleanup `wait` hung for 30 min). Say which one it is.
+WSHELL=${CLAUDE_CODE_SHELL:-${SHELL:-}}; WSHELL=${WSHELL##*/}
+case "$WSHELL" in
+  zsh) SHELL_LINE="BASH-SHELL: zsh — Bash 工具跑在 zsh：沒加引號的 \$變數不會照空白拆成多個字（\`for p in \$PIDS\` 只跑一次）、glob 沒有符合會直接報錯；起停服務、watcher 照「背景程序與腳本」寫成 #!/bin/bash 腳本檔。" ;;
+  bash) SHELL_LINE="BASH-SHELL: bash" ;;
+  *) WSHELL=unknown; SHELL_LINE="BASH-SHELL: unknown (SHELL=${SHELL:-unset}) — 先跑 \`ps -p \$\$ -o comm=\` 看是哪一種；起停服務、watcher 照「背景程序與腳本」寫成 #!/bin/bash 腳本檔。" ;;
+esac
+PROMPT_TEXT="$(cat "$PROMPT")
+
+$SHELL_LINE"
 [ -n "$STALLED_TAIL" ] && PROMPT_TEXT="$PROMPT_TEXT
 
 STALLED-CASE: $STALLED_TAIL"
@@ -1278,7 +1289,7 @@ LOOP_PROFILE=$PROFILE LOOP_CTX_WINDOW=$CTXWIN LOOP_WORKER_CTX=$WORKER_CTX LOOP_R
   --output-format json > "$OUT" 2> "$ERR" < /dev/null 9>&- 10>&- 11>&- 12>&- 13>&- 14>&- 15>&- 16>&- 17>&- &
 PID=$!
 set_phase running "$START" mode=$QMODE res=${QRES:-none} item=$ITEM queued=${QUEUED}s
-echo "round started: role=$ROLE model=$MODEL effort=$EFFORT pid=$PID item=$ITEM stall=${STALL}s wait-max=${WAIT_MAX}s soft=${SOFT_S}s cap=${CAP_S}s budget=\$$BUDGET bgtasks=$BGTASKS bash-max=$(( BASH_MAX_TIMEOUT_MS / 1000 ))s slot=$QMODE queued=${QUEUED}s res=${QRES:-none} session=${SID:-unknown} ctx-window=${CTXWIN:-?} worker-ctx=${WORKER_CTX}% profile=$PROFILE log=$OUT"
+echo "round started: role=$ROLE model=$MODEL effort=$EFFORT pid=$PID item=$ITEM stall=${STALL}s wait-max=${WAIT_MAX}s soft=${SOFT_S}s cap=${CAP_S}s budget=\$$BUDGET bgtasks=$BGTASKS bash-max=$(( BASH_MAX_TIMEOUT_MS / 1000 ))s slot=$QMODE queued=${QUEUED}s res=${QRES:-none} shell=$WSHELL session=${SID:-unknown} ctx-window=${CTXWIN:-?} worker-ctx=${WORKER_CTX}% profile=$PROFILE log=$OUT"
 # If this script is stopped (TaskStop, Ctrl-C, kill), take the worker group down with it.
 # The stopper (TaskStop) may SIGKILL this script moments after the TERM, so do the
 # cheap, important things first: free the locks and write the summary; sweep last.
@@ -1412,15 +1423,19 @@ tool_tail() {
             my ($what) = grep { defined && !ref && length } @$i{qw(command file_path pattern description prompt url)};
             $what //= ""; $what =~ s/\s+/ /g; $what = substr($what, 0, 200);
             push @uses, { ts => $j->{timestamp} // "", id => $b->{id} // "", name => $b->{name} // "?", what => $what, src => $src };
-          } elsif (($b->{type} // "") eq "tool_result") { $done{ $b->{tool_use_id} // "" } = 1 }
+          } elsif (($b->{type} // "") eq "tool_result") { $done{ $b->{tool_use_id} // "" } = $j->{timestamp} // "" }
         }
       }
     }
     sub epoch { my ($y, $mo, $d, $h, $mi, $s) = (shift // "") =~ /^(\d+)-(\d+)-(\d+)T(\d+):(\d+):(\d+)/ or return; timegm($s, $mi, $h, $d, $mo - 1, $y) }
+    # A result written at or after the kill is the kill itself (Claude Code records the killed call
+    # as a result, exit 137), not the call returning: web-games PERF-37 hung for 30 min in a cleanup
+    # `wait` and the tail said "returned".
+    for my $id (keys %done) { my $t = epoch($done{$id}); delete $done{$id} if defined $t && $t >= $killat }
     @uses = sort { $a->{ts} cmp $b->{ts} } @uses;
     unless (@uses) { print "LAST no tool call in the transcript", (@files ? "" : " (no transcript found)"), "\n"; exit }
-    my ($last) = grep { !$done{ $_->{id} } } reverse @uses; $last //= $uses[-1];
-    my $st = sub { my $u = shift; my $t = epoch($u->{ts}); $done{ $u->{id} } ? "returned" : "no result, running " . (defined $t ? $killat - $t : "?") . "s at the kill" };
+    my ($last) = grep { !exists $done{ $_->{id} } } reverse @uses; $last //= $uses[-1];
+    my $st = sub { my $u = shift; my $t = epoch($u->{ts}); exists $done{ $u->{id} } ? "returned" : "no result, running " . (defined $t ? $killat - $t : "?") . "s at the kill" };
     (my $short = $last->{what}) =~ s/^(.{100}).+/$1…/;
     print "LAST $last->{name} \"$short\" (" . $st->($last) . ($last->{src} eq "main" ? "" : ", in $last->{src}") . ")\n";
     my @show = @uses > 10 ? @uses[-10 .. -1] : @uses;

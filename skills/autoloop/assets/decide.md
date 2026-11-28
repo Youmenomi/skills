@@ -74,7 +74,7 @@
 3. 依「分類」逐項處理。
 4. 寫入：先寫 `STOP`（一行 `by=decide session=<CLAUDE_CODE_SESSION_ID，拿不到就寫 pid> at=<ISO>`；repo 的 harness 只看檔案存不存在，內容讓主 session 分辨是誰放的），再照第 1 步再確認一次沒有輪次進行中（一樣只看 `.loop.lock` 與工作樹）。只做純文件修改（NEEDS-USER、PLAN 項目內容與狀態、STATUS 的近期決定清單與等你清單、ADR 狀態、例外 2 的指令檔措辭）。PLAN 若在停止清單裡（有未提交的修改）就不能提交它：這種情況本來就是全停，不改 PLAN。不改程式碼、腳本、設定檔。處理停止案時先核對該項的未提交檔清單與 `git status --porcelain` 完全一致，不一致就不 commit、回 ERROR。commit 前跑指令檔指定的文件檢查（若有）；只 `git add` 明確路徑；commit 前記下 `git rev-parse HEAD`；commit 訊息 `docs:` 前綴，照 repo 的 commit 規則（例如標題長度）；不 push。commit、`rm STOP` 各自一個命令、各看結束碼，不串在同一段腳本裡、不靠 `set -e`。**確認 commit 成功才 `rm STOP`**：commit 結束碼 0、HEAD 和先前記下的不同、`git diff --cached --quiet -- <你 add 的路徑>` 結束碼 0。被 hook 以訊息本身退回（標題長度、前綴、格式）就改訊息重試；別的原因或重試仍不成立 → **STOP 留著**（下一輪因此不會在沒 commit 的文件上開工），回 ERROR，一句話寫被退回的訊息與還在暫存區的路徑。
 5. 子代理（reviewer、explorer、decider 等）一律**前景**執行：Agent 工具要帶 `run_in_background: false`，等它回來再繼續。這是 `claude -p` 單回合執行，你的回覆一結束程序就退出，還在跑的子代理和沒 commit 的工作全部作廢，沒有人會叫醒你。任何子代理還在跑、或任何該 commit 的東西還沒 commit，就不得結束回覆。執行器預設已把背景功能關掉（Agent 與 Bash 都沒有 `run_in_background` 可用），Bash 一律前景等到結束；單次呼叫的上限已拉到整輪的逾時，所以長 gate 只要在 Bash 呼叫帶足夠的 `timeout`（毫秒，不帶預設 10 分鐘）就能跑完，不必拆、不要用 `nohup … &` 之類自己造背景。
-6. 結束前確認沒有留下背景程序，STOP 已移除（第 4 步寫入失敗而回 ERROR 時除外：STOP 必須留著）。
+6. **背景程序與腳本**：要起活得比一個指令久的程序（dev server、靜態服務、watcher）時，先用 Write 工具寫成 `$LOOP_SCRATCH`（不是你自己的 scratchpad）或 repo harness 裡帶 `#!/bin/bash` 的腳本檔，再另用一個 Bash 呼叫 `bash <檔>` 跑：pid 存進陣列、`trap … EXIT` 收掉，收完確認埠已沒人聽。不要在 Bash 工具的指令列直接寫起停服務的多行 shell：工具跑在使用者的 shell（prompt 的 `BASH-SHELL:` 那行），可能是 zsh，bash 的寫法在那裡會失效；服務收不掉，那個 Bash 呼叫就不會回來，整輪被當停滯殺掉。結束前確認沒有留下背景程序，STOP 已移除（第 4 步寫入失敗而回 ERROR 時除外：STOP 必須留著）。
 
 # 回覆
 

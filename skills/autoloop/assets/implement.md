@@ -59,7 +59,7 @@
    第 4 點那次審查連這些一起核對：判準不可能不成立（例如物理上永遠成立的門檻）、疑點泛稱、狀態觸發不出來、判準互相矛盾，就退回修。
 7. 維護 STATUS 的「## 等你（不擋 loop）」清單（沒有這一節就在 STATUS 末尾建立）：本輪產生了要使用者做、但不擋 loop 的事（目視驗收截圖、核准某份清單或提案、提供素材…），各加一行 `- [目視|核准|素材|其他] <要做什麼>：<位置或解除什麼>`；有 visual-qa 的 repo，`[目視]` 只放它看過仍看不清楚、或屬於好不好看的主觀判斷（配色、風格）的畫面，裁切、跑版、重疊、不置中、文字截斷這類看得出對錯的先交給它，不丟給使用者；清單裡已經處理完的（使用者已回覆、項目已解除、提案已進 PLAN）刪掉。擋住 loop 的決定照舊寫 NEEDS-USER，不寫這裡。
 8. 子代理（reviewer、explorer、decider 等）一律**前景**執行：Agent 工具要帶 `run_in_background: false`，等它回來再繼續。這是 `claude -p` 單回合執行，你的回覆一結束程序就退出，還在跑的子代理和沒 commit 的工作全部作廢，沒有人會叫醒你。任何子代理還在跑、或任何該 commit 的東西還沒 commit，就不得結束回覆。執行器預設已把背景功能關掉（Agent 與 Bash 都沒有 `run_in_background` 可用），Bash 一律前景等到結束；單次呼叫的上限已拉到整輪的逾時，所以長 gate 只要在 Bash 呼叫帶足夠的 `timeout`（毫秒，不帶預設 10 分鐘）就能跑完，不必拆、不要用 `nohup … &` 之類自己造背景。
-9. 結束前確認：沒有留下任何你啟動的背景程序（dev server、watcher、長駐 gate），lock 檔已移除。
+9. **背景程序與腳本**：要起活得比一個指令久的程序（dev server、靜態服務、watcher）時，先用 Write 工具寫成 `$LOOP_SCRATCH`（不是你自己的 scratchpad）或 repo harness 裡帶 `#!/bin/bash` 的腳本檔，再另用一個 Bash 呼叫 `bash <檔>` 跑：pid 存進陣列、`trap … EXIT` 收掉，收完確認埠已沒人聽。不要在 Bash 工具的指令列直接寫起停服務的多行 shell：工具跑在使用者的 shell（prompt 的 `BASH-SHELL:` 那行），可能是 zsh，bash 的寫法在那裡會失效；服務收不掉，那個 Bash 呼叫就不會回來，整輪被當停滯殺掉。結束前確認：沒有留下任何你啟動的背景程序（dev server、watcher、長駐 gate），lock 檔已移除。
 10. 不 push，不開 PR，不改全域設定，不建立排程任務。
 
 # 探索模式（`LOOP_PROFILE=explore`）

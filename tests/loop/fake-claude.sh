@@ -11,6 +11,8 @@
 #   smaller subagent entry on another model with a different window.
 # FAKE_CLAUDE_TRANSCRIPT=1: write a transcript for --session-id (under $CLAUDE_CONFIG_DIR/projects/fake-loop/):
 #   a Read that returned, then a Bash gate call that never does (what a worker stuck in a gate leaves).
+#   On SIGTERM it then writes a result for the gate call, as Claude Code does for a call killed with the
+#   group (exit 137): the tail file must still call that call unfinished.
 # FAKE_CLAUDE_DIRTY=1: leave an untracked half.txt in the repo (half-done work).
 # FAKE_CLAUDE_BEAT=<sec>: write "waiting for load" into $LOOP_WAIT_BEAT every <sec> seconds while sleeping.
 # FAKE_CLAUDE_SCRATCH=<file>: write a file into $LOOP_SCRATCH and the scratch path into <file>.
@@ -29,6 +31,7 @@ if [ -n "${FAKE_CLAUDE_TRANSCRIPT:-}" ] && [ -n "$sid" ]; then
     printf '{"type":"user","timestamp":"%s","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"ok"}]}}\n' "$t"
     printf '{"type":"assistant","timestamp":"%s","message":{"content":[{"type":"tool_use","id":"t2","name":"Bash","input":{"command":"bash scripts/gate.sh slice","description":"run the slice gate"}}]}}\n' "$t"
   } > "$d/$sid.jsonl"
+  trap 'printf "{\"type\":\"user\",\"timestamp\":\"%s\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"t2\",\"content\":\"Exit code 137\"}]}}\n" "$(date -u +%Y-%m-%dT%H:%M:%S.000Z)" >> "$d/$sid.jsonl"; exit 143' TERM
 fi
 [ -n "${FAKE_CLAUDE_DIRTY:-}" ] && echo half > half.txt
 if [ -n "${FAKE_CLAUDE_SCRATCH:-}" ]; then
