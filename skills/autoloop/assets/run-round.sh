@@ -1247,6 +1247,7 @@ scratch_done() {  # remove this round's scratch when the round ended normally (o
 
 # --- launch the worker in its own process group --------------------------------
 START=$(date +%s)
+ROUND_BASE=$(git rev-parse --verify -q HEAD 2>/dev/null || true)
 [ "$BGTASKS" = on ] || export CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1
 export BASH_MAX_TIMEOUT_MS=${BASH_MAX_TIMEOUT_MS:-$(( BASH_MAX * 1000 ))} BASH_DEFAULT_TIMEOUT_MS=${BASH_DEFAULT_TIMEOUT_MS:-600000}
 # A known session id tells us where the worker's transcript is (progress signal for the stall check).
@@ -1279,10 +1280,11 @@ rm -f "$BEAT"
 # lock after this process is gone. LOOP_MACHINE_SLOT and LOOP_MACHINE_RES tell the repo's harness
 # what the slot guarantees this round and which resources it holds;
 # LOOP_RUNNER is this script, for the worker's `gates` calls; LOOP_WAIT_BEAT is the wait heartbeat;
-# LOOP_SCRATCH is this round's scratch directory.
+# LOOP_SCRATCH is this round's scratch directory; LOOP_ROUND_BASE is HEAD when the round started, so the
+# repo's checks (instruction file 「完成條件」) can tell what this round changed: `git diff --name-only $LOOP_ROUND_BASE`.
 [ -n "$SOFT_S" ] || SOFT_S=$(( ROUND_SOFT * 60 )); [ -n "$CAP_S" ] || CAP_S=$(( ROUND_MAX * 60 ))
 CTXWIN=${LOOP_CTX_WINDOW:-$(awk -v m="$MODEL" '$1 == m { w = $2 } END { print w }' "$STATE/ctx-window" 2>/dev/null)}
-LOOP_PROFILE=$PROFILE LOOP_CTX_WINDOW=$CTXWIN LOOP_WORKER_CTX=$WORKER_CTX LOOP_ROUND_START=$START LOOP_ROUND_SOFT=$(( SOFT_S / 60 )) LOOP_WAIT_BEAT=$BEAT LOOP_SCRATCH=$SCRATCH LOOP_MACHINE_SLOT=$QMODE LOOP_MACHINE_RES=$QRES LOOP_RUNNER=$LOOP_HOME/run-round.sh perl -e 'setpgrp(0,0); exec @ARGV or die "exec: $!"' -- \
+LOOP_PROFILE=$PROFILE LOOP_CTX_WINDOW=$CTXWIN LOOP_WORKER_CTX=$WORKER_CTX LOOP_ROUND_START=$START LOOP_ROUND_BASE=$ROUND_BASE LOOP_ROUND_SOFT=$(( SOFT_S / 60 )) LOOP_WAIT_BEAT=$BEAT LOOP_SCRATCH=$SCRATCH LOOP_MACHINE_SLOT=$QMODE LOOP_MACHINE_RES=$QRES LOOP_RUNNER=$LOOP_HOME/run-round.sh perl -e 'setpgrp(0,0); exec @ARGV or die "exec: $!"' -- \
   "$CLAUDE" -p "$PROMPT_TEXT" ${SID_ARGS[@]+"${SID_ARGS[@]}"} \
   --permission-mode auto --permission-prompts none \
   --model "$MODEL" --effort "$EFFORT" --max-budget-usd "$BUDGET" \

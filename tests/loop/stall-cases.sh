@@ -116,6 +116,7 @@ T1=$(date +%s)
 O=$(cd "$(sb e)" && LOOP_ROOT=$(sb e) bash "$RR" wait-long --soft 8 --poll 1); R=$?; EW=$(( $(date +%s) - T1 ))
 want "wait-long wakes once the implement round has run --soft 8 s ($EW s)" "[ $R = 0 ] && [ $EW -ge 8 ] && [ $EW -le 20 ] && grep -q '^wait-long: over 0min — running implement' <<< \"\$O\""
 want "the worker got LOOP_ROUND_START and LOOP_ROUND_SOFT (60 min default)" "grep -qE '^start=[0-9]+ soft=60$' '$OUT/g.env'"
+want "the worker got LOOP_ROUND_BASE = HEAD at the round's start" "grep -qx \"base=\$(git -C '$(sb e)' rev-parse HEAD)\" '$OUT/g.env'"
 want "started line prints soft and cap" "grep -q 'soft=3600s cap=40s ' '$OUT/g.out'"
 wait
 EG=$(( $(cat "$OUT/g.end") - T1 ))
