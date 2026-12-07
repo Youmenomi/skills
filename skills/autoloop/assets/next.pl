@@ -326,6 +326,14 @@ if ($fresh) {
 
 # --- before a round: what to start ------------------------------------------------------
 # The user said 停 (run.md 使用者指令): kept in main.json, so a compaction during the round cannot lose it.
+# stopAfterRound=compact: the user wants to /compact between rounds. Only the user can run /compact, and
+# a compaction starts no turn, so nothing wakes this session afterwards (web-games round 572 sat an hour
+# under a ▶ title after its main session decided on its own to wait for /compact).
+if (($m->{stopAfterRound} // "") eq "compact") {
+  title("⏸ loop $REPO · 等你 /compact（停在第${round}輪後），壓完說「繼續」");
+  then("使用者要在兩輪之間壓縮：不開輪、不放停靠標記；set_unread true、推播一則，在對話裡說已停在第 $round 輪，最後一句固定是：「現在可以打 /compact；壓完請說『繼續』，我不會自己醒。」結束 turn。使用者說「繼續」時先 bash \$RR state stopAfterRound= 再跑 next。");
+  emit("stop", "使用者要壓縮");
+}
 if ($m->{stopAfterRound}) {
   title("■ loop $REPO · 已停（使用者說停，$round 輪）");
   then("使用者說過「停」：不開輪、不放停靠標記；set_unread true、推播一則、在對話裡說已停在第 $round 輪，結束 turn。使用者說「繼續」時先 bash \$RR state stopAfterRound= 再跑 next。");

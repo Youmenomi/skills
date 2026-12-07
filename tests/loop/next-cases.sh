@@ -359,6 +359,13 @@ apply; nx
 want "still stopped on the next call (nothing lost)" "has 'next: action=stop' && has '使用者說停'"
 nx --start
 want "--start clears stopAfterRound" "line state | grep -q 'stopAfterRound=' && has 'action=start'"
+reset; bash $RR state round=2 stopAfterRound=compact >/dev/null; sum CONTINUE; nx
+want "壓縮 after the round: summary, then stop with ⏸ 等你 /compact" "has 'summary: #2' && has 'next: action=stop' && has 'reason=使用者要壓縮' && has 'title: ⏸ loop $NAME · 等你 /compact（停在第2輪後），壓完說「繼續」'"
+want "then: fixed last sentence, 繼續 clears stopAfterRound" "line then | grep -q '壓完請說『繼續』，我不會自己醒' && line then | grep -q 'state stopAfterRound='"
+apply; nx
+want "still waiting for /compact on the next call" "has 'reason=使用者要壓縮'"
+bash $RR state stopAfterRound= >/dev/null; nx
+want "繼續 (stopAfterRound cleared) starts the next round" "has 'action=start'"
 reset; export CLAUDE_CODE_SESSION_ID=old-sid; bash $RR state sessionId=new-sid round=3 >/dev/null; sum CONTINUE; nx
 want "main.json names another session: stop, ■ 已交給, no state" "has 'next: action=stop' && has 'title: ■ loop $NAME · 已交給另一個主 session' && ! has 'state:'"
 nx --start

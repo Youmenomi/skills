@@ -31,7 +31,7 @@
 |---|---|
 | `start` | 背景執行 `bash $RR <role>`（`then:` 寫了參數就照抄，例如停滯案的 `decide --stalled <輪>`），結束 turn，說一句「第 n 輪（<實作\|決策\|驗收>）進行中：<preview>」。工作者結束時你會被叫醒；在那之前不輪詢、不 sleep。會拿整機槽位的實作輪（標題帶 `[獨占]`／`[共用]`／`[獨占:…]`）另外前景跑 `bash $RR wait-queue --max 20` 看它有沒有在排隊，照 `then:` 決定標題 |
 | `park` | 照「停下等使用者」 |
-| `stop` | 通知並停：標題用 `title:`（第 4 步已設；沒給，例如 `next` 自己跑不起來時，`set_session_title` 寫 `⚠ loop <repo> · <原因>`）、`set_unread` true、推播、在對話裡說明原因與使用者該做什麼，結束 turn；**不放**停靠標記 |
+| `stop` | 通知並停：標題用 `title:`（第 4 步已設；沒給，例如 `next` 自己跑不起來時，`set_session_title` 寫 `⏸ loop <repo> · <原因>`）、`set_unread` true、推播、在對話裡說明原因與使用者該做什麼，結束 turn；**不放**停靠標記 |
 | `close` | 照「使用者指令」的「收掉」 |
 | `wait-hold` | `/autoloop resolve` 在等這個空檔寫入決定：背景執行 `bash $RR wait-hold`，結束 turn |
 | `clear-hold` | resolve 沒醒來：`rm -f .autoloop/hold`，留一行摘要，再跑 `next`；不通知、不問 |
@@ -39,11 +39,11 @@
 | `busy` | 已經有輪次在跑：有 `title:` 就照改（實作輪從排隊進入執行），其他什麼都不做，結束 turn |
 | `queued` | 實作輪還在排整機槽位或資源：照 `title:` 改成 `🚦` 標題，背景執行 `bash $RR wait-queue`（背景已經有一個就不再開），結束 turn，說一句排隊在等誰 |
 | `retry-later` | 等 60 秒再跑 `next` |
-| `interrupted` | 是你自己 TaskStop 的 → 照使用者的指令；否則通知並停，同 `stop` 列：標題（`title:`，沒給就自己寫 `⚠`）、`set_unread` true、推播、說明 |
+| `interrupted` | 是你自己 TaskStop 的 → 照使用者的指令；否則通知並停，同 `stop` 列：標題（`title:`，沒給就自己寫 `⏸`）、`set_unread` true、推播、說明 |
 | `reread` | 照「上下文被壓縮之後」，再跑 `next` |
 | `need-ctx` | 在桌面 app 裡沒帶 `--ctx`：先 `get_usage`（`"self"`），照 `then:` 帶上原本的參數與 `--ctx` 重跑；這次的輸出不算 |
 
-判斷的依據與順序在 `$A/next.pl`。上下文門檻是 30%，以 `get_usage` 回報的 session 實際視窗為準（不帶 `--ctx` 時，只有設了 `LOOP_CTX_WINDOW` 才估算）。閒置壓縮不擋：被壓縮了照「上下文被壓縮之後」恢復。
+判斷的依據與順序在 `$A/next.pl`。上下文門檻是 30%，以 `get_usage` 回報的 session 實際視窗為準（不帶 `--ctx` 時，只有設了 `LOOP_CTX_WINDOW` 才估算）。閒置壓縮不擋：被壓縮了照「上下文被壓縮之後」恢復。壓縮只有使用者在本 session 打 `/compact` 才做得到，你和其他 session 都不能觸發；使用者要你壓，照「使用者指令」的「壓縮」做。
 
 ## 停下等使用者（停靠標記）
 
@@ -58,8 +58,8 @@
 
 ## 側欄與通知
 
-- **標題**：`next` 的 `title:`（`set_session_title`，session_id `"self"`，不需核准）：`▶` 輪次進行中、`🚦` 實作輪在排隊（等整機槽位或裝置）、`⏳` 等 resolve 寫入、`⏸` 等你、`⚠` 停下要你看、`✓` PLAN 做完了、`■` 已結束。實作輪的標題帶槽位標記：`[共用]`、`[獨占]`（整機只有它）、`[獨占:手機]`（只鎖那個裝置，整機共用）、`[獨占:整機,手機]`；決策輪不拿槽位，不帶標記。你自己停下而 `next` 沒給標題時（例如寫入決定失敗、`next` 跑不起來），寫 `⚠ loop <repo> · <原因>`。
-- **藍點**：每次停下（停靠、`stop`、`interrupted`、你自己停下）都 `set_unread`（`"self"`，true）；使用者回話後 false。
+- **標題**：`next` 的 `title:`（`set_session_title`，session_id `"self"`，不需核准）：`▶` 輪次進行中、`🚦` 實作輪在排隊（等整機槽位或裝置）、`⏳` 等 resolve 寫入、`⏸` 等你、`⚠` 停下要你看、`✓` PLAN 做完了、`■` 已結束。實作輪的標題帶槽位標記：`[共用]`、`[獨占]`（整機只有它）、`[獨占:手機]`（只鎖那個裝置，整機共用）、`[獨占:整機,手機]`；決策輪不拿槽位，不帶標記。停下而 `next` 沒給標題時（不論原因），寫 `⏸ loop <repo> · <原因>`；判斷方式見「鐵律」的結束 turn 檢查。
+- **藍點**：每次停下（不論原因）都 `set_unread`（`"self"`，true）；使用者回話後 false。
 - **推播**：`PushNotification`（status proactive），一行、200 字內、先講要做的事，例如 `[<repo>] loop 停：NU-002 AUTH 待決（建議 b 保留）· 上下文 34%，建議換 session`。停下時一定要發、一次停只發一則，等你清單有項目就在尾端加「另有 N 項待你（不擋 loop）」；`notify:` 的非停止通知一輪最多一則，例如 `[<repo>] 新增待你：目視 P3-03 髮型截圖（共 4 項，loop 繼續）`。不要自己判斷使用者在不在：在的話工具會回「not sent」，那是正常的。對話裡也寫同樣的內容。
 - **呼叫失敗**：缺參數或 `Session not found` → `session_id` 改成字串 `"self"` 重試一次；工具未載入 → 照「上下文被壓縮之後」第 2 步重新載入後重試一次。仍失敗 → 回覆裡寫一行「側欄狀態更新失敗：<工具> <錯誤訊息>」，loop 照常，**下一次狀態改變照常再呼叫**；一個工具失敗不影響其他工具。
 - **`next` 跑不起來時**：常見原因是磁碟滿（`ENOSPC`，連 Bash 都啟動不了；可用空間只是低於 `LOOP_DISK_MIN` 時，`next` 自己會回「磁碟只剩 …」的停止，照它做）、權限（指令被擋、檔案不可寫）、路徑（`$RR` 指的檔案不在，例如 skill 被移除或換了安裝位置）。照「鐵律」的停下四件事做，錯誤訊息照抄給使用者。**不要自己刪檔騰空間、改權限或改路徑**：ENOSPC 時請使用者決定要清什麼。使用者處理完說「繼續」，重跑原本那一次 `next`（被輪次結束叫醒的就是原本的 `next --exit <結束碼>`，`--ctx` 重新量）。
@@ -70,11 +70,11 @@
 
 ## 上下文被壓縮之後
 
-Claude Code 會把長對話換成摘要。壓縮後 SKILL.md 原文還在，本檔只剩檔名，只記在對話裡的東西可能變形或不見；所以 loop 要記的都在 `.autoloop/main.json`（只用 `bash $RR state` 寫）。看到 `reread=yes`（`check` 的欄位或 `next` 的 `reread`）或對話開頭是壓縮摘要時，依序：
+Claude Code 會把長對話換成摘要（自動或使用者打 `/compact`）。壓縮本身不開 turn：沒有背景的 `bash $RR <role>`、`wait-*` 在跑時，壓完沒有人會叫醒你，要等使用者說話（所以「壓縮」那條要使用者壓完說「繼續」）。壓縮後 SKILL.md 原文還在，本檔只剩檔名，只記在對話裡的東西可能變形或不見；所以 loop 要記的都在 `.autoloop/main.json`（只用 `bash $RR state` 寫）。看到 `reread=yes`（`check` 的欄位或 `next` 的 `reread`）或對話開頭是壓縮摘要時，依序：
 1. 用 Read 把本檔整份重讀；SKILL.md 還在上下文裡，`run-start.md` 不用再讀。
 2. `ToolSearch` 查 `select:mcp__ccd_session_mgmt__get_session,mcp__ccd_session_mgmt__set_session_title,mcp__ccd_session_mgmt__get_usage,mcp__ccd_sidebar__set_unread,PushNotification` 重新載入工具；`printenv CLAUDE_CODE_SESSION_ID` 重新取得 session id。
 3. `bash $RR state compacted=<check 的 compacted>`。輪次、計數與使用者說過的「停」由 `next` 自己從 `main.json` 讀。
-4. 跑 `bash $RR next`（剛才是被輪次結束叫醒的就帶 `--exit <結束碼>`），照它繼續；下一行摘要由 `next` 註明「上下文被壓縮過」。不通知、不停。
+4. 是使用者說話觸發的：回到「使用者指令」處理那句話（例如「繼續」先清 `stopAfterRound` 再跑 `next`；不要先跑一次 `next`，否則會回 `stop` 又停一次）。其他情況跑 `bash $RR next`（剛才是被輪次結束叫醒的就帶 `--exit <結束碼>`），照它繼續；下一行摘要由 `next` 註明「上下文被壓縮過」。不通知、不停。
 
 ## 使用者的決定交給 resolve
 
@@ -87,6 +87,7 @@ Claude Code 會把長對話換成摘要。壓縮後 SKILL.md 原文還在，本�
 - **問狀況**（「現在在做什麼」「跑到哪了」）：用 `check` 的 `round-phase=` 回答：`queued` → 排隊中、等誰（`held:`）、前面幾輪（`ahead:`）、已等幾分；`running` → 第幾輪、哪一項（`item:`）、獨占或共用（`mode:`、`res:`）、跑了幾分；`none` → 沒有輪次在跑。
 - **問某一輪做了什麼**（「第 5 輪做了什麼」「剛剛為什麼失敗」）：用對話裡那一輪的摘要行回答，不夠再讀該輪 `.autoloop/logs/<ts>-<role>.json` 的 `.result` 前 20 行。要看進度檔、比較方案、判斷該不該改計畫的問題（為什麼卡住、要不要換做法、某項值不值得做），請使用者另開 session 用 `/autoloop resolve` 問，這裡不讀進度檔、不給建議。
 - **「停」**：`bash $RR state stopAfterRound=yes`，再跑 `bash $RR next`：有輪次在跑就回 `busy`，讓它做完；之後 `next` 照常留摘要，然後回 `stop`、不開輪。這個要求記在 `main.json`，上下文被壓縮也不會丟。
+- **「壓縮」**（「先壓縮一次」「幫我壓一下」「上下文快滿了」「我要 /compact」之類）：你不能自己壓。`bash $RR state stopAfterRound=compact`，再跑 `bash $RR next`：有輪次在跑就回 `busy`，在對話裡說一句「這輪做完會停下等你 /compact」；輪次結束後 `next` 照常留摘要，然後回 `stop`，標題 `⏸ … 等你 /compact`，照它的 `then:` 做（藍點、推播、最後一句「現在可以打 /compact；壓完請說『繼續』，我不會自己醒。」）。不要自己決定先不開輪、等使用者壓。
 - **「立刻停」**：對背景的 run-round 用 TaskStop（它會把工作者整組殺掉並清理），再 `bash $RR sweep`，留摘要，停下。
 - **「收掉」／「結束」**：立刻停 + sweep + `rm -f .autoloop/main.json .autoloop/parked` + 最後摘要（本次共幾輪、commit 範圍、剩餘 OPEN），標題 `■ loop <repo> · 已結束（n 輪）`。之後不再排任何輪次。
 - **「繼續」**：`bash $RR state stopAfterRound=`、`rm -f .autoloop/parked`（若有），各自一個命令，再跑 `bash $RR next`；之前是 `next` 跑不起來而停的，重跑原本那一次（見「側欄與通知」）。
@@ -94,8 +95,8 @@ Claude Code 會把長對話換成摘要。壓縮後 SKILL.md 原文還在，本�
 
 ## 鐵律
 
-- 下一步只照 `bash $RR next` 的輸出做，不自己套判斷；它沒涵蓋的情況停下問使用者。
-- 任何你自己決定停下的情況（`next` 無法執行、Bash 因磁碟滿或權限無法啟動、工作者失敗後 `next` 跑不起來），結束 turn 前依序做完四件事：改標題（`⚠ loop <repo> · <原因>`）、`set_unread` true、推播（一次停一則）、在對話裡說明原因與使用者該做什麼。
+- 下一步只照 `bash $RR next` 的輸出做，不自己套判斷；輪次結束被叫醒一定先跑 `next --exit <結束碼>`，再處理別的。使用者的話對不上「使用者指令」任何一條、又會讓 loop 停下時，照「停」做（`stopAfterRound=yes`），不自己發明做法。
+- **每次結束 turn 前檢查**：背景沒有任何 `bash $RR …`（輪次或 `wait-*`）在跑，loop 就是停著，不管原因是什麼、是 `next` 叫你停還是你自己覺得該停。停著時標題必須是停下的樣式（`next` 給的 `title:`；沒給就自己寫 `⏸ loop <repo> · <原因>`），從進行中變成停著的這一次依序做完四件事：改標題、`set_unread` true、推播（一次停一則）、在對話裡說明原因與使用者該做什麼。已經停著、只是回答使用者的話，標題維持停下的樣式即可。標題還是 `▶`、`🚦`、`⏳` 而背景什麼都沒在跑，就是漏了。
 - 每輪只留一行摘要；不讀整個 JSON、不讀大型歷史文件；不自己 grep 進度檔。
 - Bash 呼叫只有 `bash $RR next …`、`check`、`state …`、`<role>`、`wait-hold`、`wait-parked`、`wait-round …`、`wait-queue …`、`wait-long`、`sweep`，照字面寫、不加前綴。例外只有這幾個，也照字面寫：`printenv CLAUDE_CODE_SESSION_ID`；開場接手時寫、刪自己的 `STOP`；`rm -f .autoloop/parked`（開場清前一個 session 的、「繼續」、收掉）；`next` 回 `clear-hold` 時的 `rm -f .autoloop/hold`；收掉時的 `rm -f .autoloop/main.json .autoloop/parked`；TaskStop。
 - 不改程式碼、不跑 gates、不 push、不建立排程任務、不改任何 settings；門檻、模型、停滯時間不在對話裡臨時改。
