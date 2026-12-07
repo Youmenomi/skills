@@ -69,7 +69,7 @@
 ## 上下文被壓縮之後
 
 host 會把長對話換成摘要（自動，或使用者〔壓縮〕）。壓縮本身不開 turn：沒有背景的 `bash $RR <role>`、`wait-*` 在跑時，壓完沒有人會叫醒你，要等使用者說話（所以「壓縮」那條要使用者壓完說「繼續」）。壓縮後 SKILL.md 原文還在，本檔與 host 能力表只剩檔名，只記在對話裡的東西可能變形或不見；所以 loop 要記的都在 `.autoloop/main.json`（只用 `bash $RR state` 寫）。看到 `reread=yes`（`check` 的欄位或 `next` 的 `reread`）或對話開頭是壓縮摘要時，依序：
-1. 用 Read 把本檔與 host 能力表（`check` 的 `host=` 對應的 `hosts/<名>.md`）整份重讀；SKILL.md 還在上下文裡，`run-start.md` 不用再讀。
+1. 兩個 Read，都要做：本檔，和 host 能力表 `<assets>/hosts/<名>.md`（`<名>` 是 `check` 的 `host=`；還沒跑 `check` 就先跑）。只讀了本檔就往下做是常見的漏洞（2026-12-07 沙盒實測），本檔的〔…〕要靠那張表才知道用哪個工具。SKILL.md 還在上下文裡，`run-start.md` 不用再讀。
 2. 〔載入工具〕；重新取得〔自己的 session id〕。
 3. `bash $RR state compacted=<check 的 compacted>`。輪次、計數與使用者說過的「停」由 `next` 自己從 `main.json` 讀。
 4. 是使用者說話觸發的：回到「使用者指令」處理那句話（例如「繼續」先清 `stopAfterRound` 再跑 `next`；不要先跑一次 `next`，否則會回 `stop` 又停一次）。其他情況跑 `bash $RR next`（剛才是被輪次結束叫醒的就帶 `--exit <結束碼>`），照它繼續；下一行摘要由 `next` 註明「上下文被壓縮過」。不通知、不停。
@@ -95,6 +95,7 @@ host 會把長對話換成摘要（自動，或使用者〔壓縮〕）。壓縮
 
 - 下一步只照 `bash $RR next` 的輸出做，不自己套判斷；輪次結束被叫醒一定先跑 `next --exit <結束碼>`，再處理別的。使用者的話對不上「使用者指令」任何一條、又會讓 loop 停下時，照「停」做（`stopAfterRound=yes`），不自己發明做法。
 - **每次結束 turn 前檢查**：背景沒有任何 `bash $RR …`（輪次或 `wait-*`）在跑，loop 就是停著，不管原因是什麼、是 `next` 叫你停還是你自己覺得該停。停著時標題必須是停下的樣式（`next` 給的 `title:`；沒給就自己寫 `⏸ loop <repo> · <原因>`），從進行中變成停著的這一次依序做完四件事：〔改標題〕、〔設未讀〕、〔推播〕（一次停一則）、在對話裡說明原因與使用者該做什麼。已經停著、只是回答使用者的話，標題維持停下的樣式即可。標題還是 `▶`、`🚦`、`⏳` 而背景什麼都沒在跑，就是漏了。
+- 每次跑 `next` 之前都先〔量上下文〕，用這次量到的數字帶 `--ctx`，不沿用上一次的、不自己估（沙盒實測：收到使用者的話、被輪次結束叫醒時最容易省掉這一步）。
 - 每輪只留一行摘要；不讀整個 JSON、不讀大型歷史文件；不自己 grep 進度檔。
 - Bash 呼叫只有 `bash $RR next …`、`check`、`state …`、`<role>`、`wait-hold`、`wait-parked`、`wait-round …`、`wait-queue …`、`wait-long`、`sweep`，照字面寫、不加前綴。例外只有這幾個，也照字面寫：〔自己的 session id〕的那一個指令；開場接手時寫、刪自己的 `STOP`；`rm -f .autoloop/parked`（開場清前一個 session 的、「繼續」、收掉）；`next` 回 `clear-hold` 時的 `rm -f .autoloop/hold`；收掉時的 `rm -f .autoloop/main.json .autoloop/parked`；〔停背景工作〕。
 - 不改程式碼、不跑 gates、不 push、不建立排程任務、不改任何 settings；門檻、模型、停滯時間不在對話裡臨時改。

@@ -96,7 +96,7 @@ description: 自動開發 loop。`/autoloop init` 準備 repo 並選模型；`/a
 - `resolve` → `assets/resolve.md`
 - `audit` → `assets/audit.md`
 
-**上下文被壓縮之後**：host 會把長對話換成摘要（Claude Code：閒置約 1 小時、上下文達 20 萬時的閒置壓縮最常見，run 主 session 最容易遇到）。壓縮後本檔原文還在，但上面讀進來的協定與 host 能力表只剩檔名，摘要裡的流程會漏細節。所以只要看到對話開頭是「This session is being continued from a previous conversation」的摘要，或 `check` 印出 `reread=yes`，就先停下手上的事：把你這個子指令的協定與 host 能力表整份重讀（run 照 `run.md` 的「上下文被壓縮之後」恢復狀態），再繼續；不要照摘要裡記得的流程做。
+**上下文被壓縮之後**：host 會把長對話換成摘要（Claude Code：閒置約 1 小時、上下文達 20 萬時的閒置壓縮最常見，run 主 session 最容易遇到）。壓縮後本檔原文還在，但上面讀進來的協定與 host 能力表只剩檔名，摘要裡的流程會漏細節。所以只要看到對話開頭是「This session is being continued from a previous conversation」的摘要，或 `check` 印出 `reread=yes`，就先停下手上的事，依序做完這三個工具呼叫再做別的：(1) `bash <$A>/ctx-usage.sh` 看 `host=<名>`；(2) Read 你這個子指令的協定（run 是 `<$A>/run.md`）；(3) Read `<$A>/hosts/<名>.md`（host 能力表）。**兩個 Read 都要做**：只讀協定的話，協定裡的〔…〕就只能靠摘要裡記得的工具名猜。之後 run 照 `run.md` 的「上下文被壓縮之後」恢復狀態，再繼續；不要照摘要裡記得的流程做。
 
 本 skill 目錄就是載入時系統訊息寫的「Base directory for this skill」（〔skill 位置〕的 repo 層或使用者層）。「寫入使用者的決定」是 run 與 resolve 共用的流程，留在本檔最後。
 
