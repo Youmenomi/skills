@@ -14,7 +14,7 @@ TS=$(date +%Y%m%d-%H%M%S)
 OUT=$REPO/.sandbox/stall-$TS-out; mkdir -p "$OUT"
 export CLAUDE_CONFIG_DIR=$OUT/claude-config
 export LOOP_QUEUE_MODE=off   # the machine slot has its own cases (slot-cases.sh)
-unset CLAUDE_CODE_SESSION_ID CLAUDE_CODE_SHELL LOOP_STALL LOOP_WAIT_MAX LOOP_LOAD_WAIT LOOP_CTX_WINDOW LOOP_WORKER_CTX
+unset CLAUDE_CODE_SESSION_ID CLAUDE_CODE_SHELL LOOP_STALL LOOP_WAIT_MAX LOOP_LOAD_WAIT LOOP_WORKER_CTX
 FAIL=0; PASS=0
 ok()   { PASS=$(( PASS + 1 )); echo "  ok   $1"; }
 bad()  { FAIL=$(( FAIL + 1 )); echo "  FAIL $1"; }
@@ -132,35 +132,29 @@ LOOP_ROOT=$(sb e) bash "$RR" implement --model fake --effort low --round-max 1m 
 want "a round cap that is not whole seconds → exit 2" "[ $R = 2 ] && has '$OUT/h.out' 'whole seconds'"
 pkill -9 -f "fake-claude.sh" 2>/dev/null
 
-echo "112 context checkpoints: the worker gets its window size and threshold"
+echo "112 context checkpoints: the worker gets its threshold in tokens"
 E=$(sb e)
-( cd "$E" && FAKE_CLAUDE_SLEEP=1 FAKE_CLAUDE_CTXWIN=200000 FAKE_CLAUDE_ENV=$OUT/i1.env LOOP_ROOT=$E bash "$RR" implement --model fake --effort low > "$OUT/i1.out" 2>&1 )
-want "first round of a model: no window yet, threshold 40 by default" "grep -qx 'ctxwin= workerctx=40' '$OUT/i1.env' && grep -q 'ctx-window=? worker-ctx=40% ' '$OUT/i1.out'"
-want "the result's contextWindow for --model is remembered, not the subagent's" "grep -qx 'fake 200000' '$E/.autoloop/ctx-window'"
-( cd "$E" && FAKE_CLAUDE_SLEEP=1 FAKE_CLAUDE_ENV=$OUT/i2.env LOOP_WORKER_CTX=55 LOOP_ROOT=$E bash "$RR" implement --model fake --effort low > "$OUT/i2.out" 2>&1 )
-want "next round of the same model gets LOOP_CTX_WINDOW and LOOP_WORKER_CTX" "grep -qx 'ctxwin=200000 workerctx=55' '$OUT/i2.env' && grep -q 'ctx-window=200000 worker-ctx=55% ' '$OUT/i2.out'"
-want "a round whose JSON has no modelUsage keeps the remembered window" "grep -qx 'fake 200000' '$E/.autoloop/ctx-window'"
-( cd "$E" && FAKE_CLAUDE_SLEEP=1 FAKE_CLAUDE_ENV=$OUT/i3.env LOOP_CTX_WINDOW=500000 LOOP_ROOT=$E bash "$RR" implement --model fake --effort low > "$OUT/i3.out" 2>&1 )
-want "the user's LOOP_CTX_WINDOW wins" "grep -qx 'ctxwin=500000 workerctx=40' '$OUT/i3.env'"
-( cd "$E" && FAKE_CLAUDE_SLEEP=1 FAKE_CLAUDE_CTXWIN=300000 FAKE_CLAUDE_CTXKEY=claude-fake-9 LOOP_ROOT=$E bash "$RR" implement --model fake --effort low > "$OUT/i4.out" 2>&1 )
-want "an alias: the entry that read the most input, replacing the old line" "[ \"\$(grep -c '^fake ' '$E/.autoloop/ctx-window')\" = 1 ] && grep -qx 'fake 300000' '$E/.autoloop/ctx-window'"
-( cd "$E" && FAKE_CLAUDE_SLEEP=1 FAKE_CLAUDE_ENV=$OUT/i5.env LOOP_ROOT=$E bash "$RR" implement --model other --effort low > "$OUT/i5.out" 2>&1 )
-want "another model has no window yet" "grep -qx 'ctxwin= workerctx=40' '$OUT/i5.env'"
-LOOP_WORKER_CTX=4x LOOP_ROOT=$E bash "$RR" implement --model fake --effort low > "$OUT/i6.out" 2>&1; R=$?
-want "LOOP_WORKER_CTX that is not a percentage → exit 2" "[ $R = 2 ] && has '$OUT/i6.out' 'LOOP_WORKER_CTX must be a percentage'"
+( cd "$E" && FAKE_CLAUDE_SLEEP=1 FAKE_CLAUDE_ENV=$OUT/i1.env LOOP_ROOT=$E bash "$RR" implement --model fake --effort low > "$OUT/i1.out" 2>&1 )
+want "default threshold 400000 tokens, no window passed or remembered" "grep -qx 'workerctx=400000' '$OUT/i1.env' && grep -q ' worker-ctx=400000 ' '$OUT/i1.out' && ! grep -q 'ctx-window' '$OUT/i1.out' && [ ! -e '$E/.autoloop/ctx-window' ]"
+( cd "$E" && FAKE_CLAUDE_SLEEP=1 FAKE_CLAUDE_ENV=$OUT/i2.env LOOP_WORKER_CTX=550000 LOOP_ROOT=$E bash "$RR" implement --model fake --effort low > "$OUT/i2.out" 2>&1 )
+want "LOOP_WORKER_CTX is passed as given" "grep -qx 'workerctx=550000' '$OUT/i2.env' && grep -q ' worker-ctx=550000 ' '$OUT/i2.out'"
+for bad in 40 4x 999; do
+  LOOP_WORKER_CTX=$bad LOOP_ROOT=$E bash "$RR" implement --model fake --effort low > "$OUT/i6.out" 2>&1; R=$?
+  want "LOOP_WORKER_CTX=$bad (a percentage, not a number, under 1000) → exit 2" "[ $R = 2 ] && has '$OUT/i6.out' 'LOOP_WORKER_CTX must be a token count'"
+done
 # ctx-usage.sh as a worker runs it: its transcript under CLAUDE_CONFIG_DIR, found by the session id
 CU=$REPO/skills/autoloop/assets/ctx-usage.sh; TID=ctx-probe-$TS
 TD=$CLAUDE_CONFIG_DIR/projects/$(cd "$E" && pwd -P | sed 's#[/.]#-#g'); mkdir -p "$TD"
 printf '{"type":"user","message":{"content":"go"}}\n' > "$TD/$TID.jsonl"
-O=$(cd "$E" && CLAUDE_CODE_SESSION_ID=$TID LOOP_CTX_WINDOW=200000 bash "$CU" 40)
-want "first tool call (no usage written yet): over=unknown" "grep -q 'pct=? over=unknown' <<< \"\$O\""
+O=$(cd "$E" && CLAUDE_CODE_SESSION_ID=$TID bash "$CU" 400000)
+want "first tool call (no usage written yet): over=unknown" "grep -q '^ctx=? over=unknown' <<< \"\$O\""
 printf '{"type":"assistant","message":{"model":"fake","usage":{"input_tokens":2,"cache_read_input_tokens":70000,"cache_creation_input_tokens":8000}}}\n' >> "$TD/$TID.jsonl"
-O=$(cd "$E" && CLAUDE_CODE_SESSION_ID=$TID LOOP_CTX_WINDOW=200000 bash "$CU" 40)
-want "78002 of 200000 is 39%: under 40" "grep -q '^ctx=78002 window=200000 pct=39 over=no ' <<< \"\$O\""
-O=$(cd "$E" && CLAUDE_CODE_SESSION_ID=$TID LOOP_CTX_WINDOW=150000 bash "$CU" 40)
-want "78002 of 150000 is 52%: over 40" "grep -q 'pct=52 over=yes ' <<< \"\$O\""
-O=$(cd "$E" && CLAUDE_CODE_SESSION_ID=$TID bash "$CU" 40)
-want "no window: tokens only, over=unknown" "grep -q '^ctx=78002 window=? pct=? over=unknown' <<< \"\$O\""
+O=$(cd "$E" && CLAUDE_CODE_SESSION_ID=$TID bash "$CU" 80000)
+want "78002 tokens, threshold 80000: under" "grep -q '^ctx=78002 over=no .* threshold=80000 ' <<< \"\$O\""
+O=$(cd "$E" && CLAUDE_CODE_SESSION_ID=$TID bash "$CU" 78002)
+want "78002 tokens, threshold 78002: reached" "grep -q '^ctx=78002 over=yes ' <<< \"\$O\""
+O=$(cd "$E" && CLAUDE_CODE_SESSION_ID=$TID bash "$CU")
+want "no argument: threshold 300000, no window or pct fields" "grep -q '^ctx=78002 over=no .* threshold=300000 ' <<< \"\$O\" && ! grep -qE 'window=[0-9?]|pct=' <<< \"\$O\""
 
 echo
 echo "passed=$PASS failed=$FAIL   (outputs in $OUT; tests/loop/sandbox.sh --clean removes the sandboxes)"

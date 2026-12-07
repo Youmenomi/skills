@@ -37,7 +37,7 @@ assets/
 | `agent_tool_tail` | 停滯時列最後幾個工具呼叫 | transcript 的 `tool_use`／`tool_result` | rollout 的 item |
 | `agent_result` | 結果正規化成摘要欄位：is_error、denials、cost（拿不到寫 `?`）、tokens、turns、subagents、最後回覆裡的 LOOP-STATUS | `--output-format json` | `-o` 的最後回覆加 `turn.completed` 的 usage |
 | `agent_budget` | 花費上限誰來擋 | 原生 `--max-budget-usd` | 沒有金額上限：執行器取樣時加總 token，超過 `LOOP_TOKENS_<角色>` 就照停滯流程收掉 |
-| `agent_ctx` | `ctx-usage.sh` 用：session id → ctx、window、pct、compacted、model、effort | 現有 `ctx-usage.sh` 的邏輯 | rollout 的 `token_count`（`last_token_usage.total_tokens`、`model_context_window`） |
+| `agent_ctx` | `ctx-usage.sh` 用：session id → ctx（token 數）、compacted、model、effort；門檻是 token 數，不需要視窗大小 | 現有 `ctx-usage.sh` 的邏輯 | rollout 的 `token_count`（`last_token_usage.total_tokens`） |
 | `agent_self_session` | 工具環境裡自己的 session id | `CLAUDE_CODE_SESSION_ID` | `CODEX_THREAD_ID` |
 | `agent_keep` | sweep 不能殺的程序樣式 | `Claude.app`、`Claude Helper`、`claude-code/` | `codex` |
 | `agent_files` | init 要寫的 agent 專屬檔 | `.claude/settings.json` 的允許規則、`.claude/agents/*.md` | `.codex/agents/*.toml`、主 session 用的 `.codex/rules/*.rules` |

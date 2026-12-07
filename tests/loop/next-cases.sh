@@ -12,7 +12,7 @@ TS=$(date +%Y%m%d-%H%M%S)
 NAME=next-$TS
 SB=$REPO/.sandbox/$NAME
 export LOOP_MODEL_IMPLEMENT=m LOOP_EFFORT_IMPLEMENT=low LOOP_MODEL_DECIDE=m LOOP_EFFORT_DECIDE=low LOOP_MODEL_MAIN=m LOOP_EFFORT_MAIN=low
-unset CLAUDE_CODE_SESSION_ID LOOP_PRODUCT_IDS LOOP_CTX_WINDOW CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS CLAUDE_CODE_ENTRYPOINT LOOP_PROFILE
+unset CLAUDE_CODE_SESSION_ID LOOP_PRODUCT_IDS LOOP_MAIN_CTX CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS CLAUDE_CODE_ENTRYPOINT LOOP_PROFILE
 # sandbox.sh writes a new BUILD into the working copy, which would make every other sandbox's marker stale
 # (and stop a /autoloop run being tested there): keep the old BUILD and give this sandbox the same one.
 BUILDF=$REPO/skills/autoloop/assets/BUILD; OLDBUILD=$(cat "$BUILDF" 2>/dev/null)
@@ -232,27 +232,33 @@ want "queued → （排隊 3m）" "has '48s（排隊 3m） US＄0.11'"
 reset; bash $RR state 'mainMismatch=sonnet/low' >/dev/null; sum CONTINUE; nx
 want "main model mismatch is noted in every summary" "has '主 session 與設定不符（目前 sonnet/low）'"
 
-echo "82 next: context (--ctx from get_usage, or a fake transcript with LOOP_CTX_WINDOW) and compaction"
-reset; nx --ctx 31
-want "--ctx 31 (over 30%) before a round → stop and remember it" "has 'action=stop reason=上下文 31%' && line state | grep -q 'ctxNotified=true'"
-apply; nx --ctx 31
+echo "82 next: context in tokens (--ctx from get_usage, or check's ctx= from a fake transcript) and compaction"
+reset; nx --ctx 310000
+want "--ctx 310000 (over 300k) before a round → stop and remember it" "has 'action=stop reason=上下文 310k' && line state | grep -q 'ctxNotified=true'"
+apply; nx --ctx 310000
 want "user said 繼續 (ctxNotified) → start" "has 'action=start'"
-sum CONTINUE; nx --ctx 33
-want "…and every summary says it is over" "has '上下文已超過 30%' && has 'ctx=33%'"
-reset; nx --ctx 29
-want "--ctx 29 → under the threshold, start" "has 'action=start'"
-reset; sum ASK_USER; nx --ctx 40
-want "park while over → one notice with the context" "has 'reason=工作者要你決定 / 上下文 40%' && line state | grep -q 'ctxNotified=true'"
+sum CONTINUE; nx --ctx 330000
+want "…and every summary says it is over" "has '上下文已超過 300k' && has 'ctx=330k'"
+reset; nx --ctx 299999
+want "--ctx 299999 → under the threshold, start" "has 'action=start'"
+reset; sum ASK_USER; nx --ctx 400000
+want "park while over → one notice with the context" "has 'reason=工作者要你決定 / 上下文 400k' && line state | grep -q 'ctxNotified=true'"
+reset; OUT=$(LOOP_MAIN_CTX=500000 bash $RR next --ctx 400000 2>&1)
+want "LOOP_MAIN_CTX=500000 → 400k is under, start" "has 'action=start'"
+OUT=$(LOOP_MAIN_CTX=30 bash $RR next --ctx 400000 2>&1)
+want "LOOP_MAIN_CTX=30 (a percentage) → stop and say so" "has 'action=stop reason=LOOP_MAIN_CTX 要是 token 數'"
+OUT=$(bash $RR next --ctx 31% 2>&1)
+want "--ctx with a percent sign is refused" "has '--ctx needs a token count'"
 reset
 export HOME=$SB/.home CLAUDE_CODE_SESSION_ID=fake-sid
 P=$HOME/.claude/projects/$(pwd -P | sed 's#[/.]#-#g'); mkdir -p "$P"
 tr_write() { mkdir -p "$P"; printf '{"type":"assistant","message":{"model":"claude-x","usage":{"input_tokens":%d}}}\n' "$1" > "$P/fake-sid.jsonl"; [ -n "${2:-}" ] && echo '{"type":"system","compactMetadata":{"trigger":"auto","preTokens":1}}' >> "$P/fake-sid.jsonl"; true; }
 tr_write 400000; nx
-want "no --ctx, no LOOP_CTX_WINDOW → window unknown, ctx=?, no stop" "has 'action=start'"
-OUT=$(LOOP_CTX_WINDOW=1000000 bash $RR next 2>&1)
-want "LOOP_CTX_WINDOW=1000000 with 400k in the transcript → 40% → stop" "has 'action=stop reason=上下文 40%'"
-OUT=$(LOOP_CTX_WINDOW=1000000 bash $RR next --ctx 10 2>&1)
-want "--ctx wins over the estimate" "has 'action=start'"
+want "no --ctx: check's ctx= is the transcript's 400000 tokens → stop" "has 'action=stop reason=上下文 400k'"
+reset; export HOME=$SB/.home CLAUDE_CODE_SESSION_ID=fake-sid; tr_write 400000; nx --ctx 10000
+want "--ctx wins over the transcript" "has 'action=start'"
+reset; export HOME=$SB/.home CLAUDE_CODE_SESSION_ID=fake-sid; tr_write 120000; sum CONTINUE; nx
+want "transcript under the threshold → start, summary shows ctx=120k" "has 'action=start' && has 'ctx=120k'"
 reset; export HOME=$SB/.home CLAUDE_CODE_SESSION_ID=fake-sid; tr_write 50000 compacted; bash $RR state sessionId=fake-sid >/dev/null; sum CONTINUE; nx
 want "compacted since main.json → reread first" "has 'action=reread' && ! has 'summary:'"
 CK=$(bash $RR check)
@@ -266,8 +272,8 @@ apply; bash $RR state compacted=3 notedCompacted=3 sessionId=old-sid >/dev/null;
 want "--start takes the compaction count from this session's transcript, not the previous session's" "line state | grep -q 'compacted=1 notedCompacted=1'"
 reset; sum CONTINUE; OUT=$(CLAUDE_CODE_ENTRYPOINT=claude-desktop bash $RR next --exit 0 2>&1)
 want "desktop app without --ctx → need-ctx, the retry keeps --exit, nothing to pass to state" "has 'action=need-ctx' && has 'next --exit 0 --ctx <n>' && ! has 'state:' && ! has 'summary:'"
-OUT=$(CLAUDE_CODE_ENTRYPOINT=claude-desktop bash $RR next --exit 0 --ctx 12 2>&1)
-want "…with --ctx → judged normally" "has 'summary:' && has 'ctx=12%'"
+OUT=$(CLAUDE_CODE_ENTRYPOINT=claude-desktop bash $RR next --exit 0 --ctx 120000 2>&1)
+want "…with --ctx → judged normally" "has 'summary:' && has 'ctx=120k'"
 OUT=$(CLAUDE_CODE_ENTRYPOINT=claude-desktop bash $RR next --exit 0 --ctx none 2>&1)
 want "--ctx none (get_usage unavailable) → judged normally, ctx unknown" "has 'summary:' && has 'ctx=?'"
 reset

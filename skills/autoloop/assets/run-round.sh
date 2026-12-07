@@ -9,7 +9,7 @@
 #                                   [--budget USD] [--prompt FILE] [--mode exclusive|shared|off]
 #                                   [--res NAME,…] [--wait-max SEC] [--stalled <round>] [--milestone <ID>]
 #   run-round.sh state <key>=<value>...   merge keys into .autoloop/main.json (the run main session's)
-#   run-round.sh next [--start] [--exit N] [--hold-timeout] [--ctx PCT]   the main session's next step (next.pl)
+#   run-round.sh next [--start] [--exit N] [--hold-timeout] [--ctx TOKENS]   the main session's next step (next.pl)
 #   run-round.sh wait-hold [--idle SEC] [--max SEC] [--poll SEC]     block until .autoloop/hold is gone
 #   run-round.sh wait-parked [--max SEC] [--poll SEC]                block until .autoloop/parked is gone
 #   run-round.sh wait-round [--max SEC] [--poll SEC]                 block until no round is running in this repo
@@ -149,11 +149,10 @@ WAIT_MAX=${LOOP_WAIT_MAX:-7200}
 ROUND_SOFT=${LOOP_ROUND_SOFT:-60}
 ROUND_MAX=${LOOP_ROUND_MAX:-0}
 # Context checkpoints: a worker reads its own context use with ctx-usage.sh (the agent adapter's
-# <name>-ctx.sh finds the worker's own session). The window size is not in a worker's env, so the
-# runner passes LOOP_CTX_WINDOW: the user's value, else the window the agent reported for the same
-# --model in an earlier round (agent_ctx_window, cached in $STATE/ctx-window). LOOP_WORKER_CTX
-# (percent, default 40) is the line past which a worker starts no further item (implement.md).
-WORKER_CTX=${LOOP_WORKER_CTX:-40}
+# <name>-ctx.sh finds the worker's own session). LOOP_WORKER_CTX (tokens, default 400000) is the line
+# past which a worker starts no further item (implement.md). A token count, not a share of the window:
+# windows differ between models and host settings, and the quality concern is the absolute length.
+WORKER_CTX=${LOOP_WORKER_CTX:-400000}
 # LOOP_PROFILE: strict (default) or explore — how much quality ceremony a round carries (SKILL.md
 # 「模式」). The worker gets it as LOOP_PROFILE; review-package writes it into the package header so
 # the reviewer reads it from what it reviews; check prints profile=. Safety (single writer, STOP,
@@ -243,7 +242,7 @@ case "$ROLE" in implement|decide|accept)
   case "$STALL$WAIT_MAX" in *[!0-9]*) echo "--stall / --wait-max (LOOP_STALL / LOOP_WAIT_MAX) must be whole seconds" >&2; exit 2 ;; esac
   [ "$WAIT_MAX" -ge "$STALL" ] || WAIT_MAX=$STALL
   case "$ROUND_SOFT$ROUND_MAX" in *[!0-9]*) echo "LOOP_ROUND_SOFT / LOOP_ROUND_MAX must be whole minutes" >&2; exit 2 ;; esac
-  [[ "$WORKER_CTX" =~ ^[1-9][0-9]?$|^100$ ]] || { echo "LOOP_WORKER_CTX must be a percentage 1–100" >&2; exit 2; }
+  [[ "$WORKER_CTX" =~ ^[1-9][0-9]{3,}$ ]] || { echo "LOOP_WORKER_CTX must be a token count (1000 or more): $WORKER_CTX" >&2; exit 2; }
   case "$PROFILE" in strict|explore) ;; *) echo "LOOP_PROFILE must be strict or explore: $PROFILE" >&2; exit 2 ;; esac
   [ -n "$(disk_min_mb)" ] || { echo "LOOP_DISK_MIN must be like 5G, 500M or 0 (off): $DISK_MIN_RAW" >&2; exit 2; }
   case "$SCRATCH_KEEP$LOG_DAYS" in *[!0-9]*) echo "LOOP_SCRATCH_KEEP / LOOP_LOG_DAYS must be whole numbers" >&2; exit 2 ;; esac
@@ -843,7 +842,7 @@ if [ "$ROLE" = settings ]; then
       [LOOP_ROUND_SOFT => "60", "時間檢查點（分鐘，0 關）"], [LOOP_ROUND_MAX => "0", "單輪硬上限（分鐘，0 不設）"],
       [LOOP_DISK_MIN => "5G", "可用空間低於這個就不開輪（0 關）"], [LOOP_SCRATCH_KEEP => "2", "沒正常結束的輪留幾份暫存目錄"],
       [LOOP_LOG_DAYS => "30", "logs／review 留幾天（摘要行不刪，0 不刪）"],
-      [LOOP_WORKER_CTX => "40", "工作者上下文門檻（%）"], [LOOP_CTX_WINDOW => "自動（照上一輪結果）", "上下文視窗（token）"],
+      [LOOP_MAIN_CTX => "300000", "主 session 上下文門檻（token）"], [LOOP_WORKER_CTX => "400000", "工作者上下文門檻（token）"],
       [LOOP_GATE_IGNORE => "docs", "算程式碼樹時扣掉的路徑"], [LOOP_GATE_REUSE_MAX => "24", "gate PASS 沿用多久（小時）"],
       [LOOP_GATE_EXCLUSIVE => "無", "到期那輪要獨占整機的 gate 級別"], [LOOP_PRODUCT_IDS => "無（沒有大局提醒）", "產品項目 ID 的 regex"],
       [LOOP_PROPOSAL_TTL => "7", "提案放幾天算逾期（0 關）"], [LOOP_QUEUE_MODE => "共用（標 [獨占] 的那輪獨占）", "整機槽位"],
@@ -984,9 +983,9 @@ if [ "$ROLE" = check ]; then  # init's diagnosis: same rules as a real round, no
   #   stale=[N: <ID> …]  the pending `[核准]` lines whose 「提於 YYYY-MM-DD」 is LOOP_PROPOSAL_TTL days old or
   #               more (part of pending=, not on top of it; [0:] when TTL is 0)
   #   dirty=yes|no   git status --porcelain
-  #   ctx=<pct>|?  context use of the calling session (ctx-usage.sh: an agent session it recognises, and LOOP_CTX_WINDOW)
+  #   ctx=<tokens>|?  context use of the calling session (ctx-usage.sh: an agent session it recognises)
   #   caller=<session id>|none window-tool=yes|no  who called (ctx-usage.sh's session=) and whether its host
-  #                   knows the real window only through its own tool (next then requires --ctx)
+  #                   has its own context tool (next then requires --ctx)
   #   host=<name>|none  the interactive host of the caller (ctx-usage.sh's host=): its capability table is
   #                   hosts/<name>.md, which the protocols read with themselves
   #   compacted=<n>|? reread=yes|no  compactions in the caller's transcript; reread=yes when the caller is
@@ -1053,7 +1052,7 @@ if [ "$ROLE" = check ]; then  # init's diagnosis: same rules as a real round, no
   WTOOL=$(sed -nE 's/.*(^| )window-tool=(yes|no).*/\2/p' <<< "$CU"); WTOOL=${WTOOL:-no}
   HOST=$(sed -nE 's/.*(^| )host=([a-z0-9-]+).*/\2/p' <<< "$CU"); HOST=${HOST:-none}
   if [ "$CALLER" != none ]; then
-    CX=$(sed -nE 's/.*pct=([0-9]+|\?).*/\1/p' <<< "$CU"); CC=$(sed -nE 's/.*compacted=([0-9]+).*/\1/p' <<< "$CU")
+    CX=$(sed -nE 's/^ctx=([0-9]+|\?).*/\1/p' <<< "$CU"); CC=$(sed -nE 's/.*compacted=([0-9]+).*/\1/p' <<< "$CU")
     [ -n "$CX" ] || CX='?'; [ -n "$CC" ] || CC='?'
     if [ "$CC" != '?' ]; then
       RC0=$(CALLER=$CALLER perl -MJSON::PP -0777 -ne 'my $j = eval { decode_json($_) } or exit; print $j->{compacted} // 0 if ($j->{sessionId} // "") eq $ENV{CALLER}' "$ROOT/.autoloop/main.json" 2>/dev/null)
@@ -1281,12 +1280,11 @@ rm -f "$BEAT"
 # repo's checks (instruction file 「完成條件」) can tell what this round changed: `git diff --name-only $LOOP_ROUND_BASE`;
 # LOOP_SESSION_ID is the worker's own session id (what it writes into STOP), LOOP_AGENT its agent.
 [ -n "$SOFT_S" ] || SOFT_S=$(( ROUND_SOFT * 60 )); [ -n "$CAP_S" ] || CAP_S=$(( ROUND_MAX * 60 ))
-CTXWIN=${LOOP_CTX_WINDOW:-$(awk -v m="$MODEL" '$1 == m { w = $2 } END { print w }' "$STATE/ctx-window" 2>/dev/null)}
-export LOOP_PROFILE=$PROFILE LOOP_CTX_WINDOW=$CTXWIN LOOP_WORKER_CTX=$WORKER_CTX LOOP_ROUND_START=$START LOOP_ROUND_BASE=$ROUND_BASE LOOP_ROUND_SOFT=$(( SOFT_S / 60 )) LOOP_WAIT_BEAT=$BEAT LOOP_SCRATCH=$SCRATCH LOOP_MACHINE_SLOT=$QMODE LOOP_MACHINE_RES=$QRES LOOP_RUNNER=$LOOP_HOME/run-round.sh LOOP_SESSION_ID=$SID LOOP_AGENT=$AGENT
+export LOOP_PROFILE=$PROFILE LOOP_WORKER_CTX=$WORKER_CTX LOOP_ROUND_START=$START LOOP_ROUND_BASE=$ROUND_BASE LOOP_ROUND_SOFT=$(( SOFT_S / 60 )) LOOP_WAIT_BEAT=$BEAT LOOP_SCRATCH=$SCRATCH LOOP_MACHINE_SLOT=$QMODE LOOP_MACHINE_RES=$QRES LOOP_RUNNER=$LOOP_HOME/run-round.sh LOOP_SESSION_ID=$SID LOOP_AGENT=$AGENT
 agent_exec "$PROMPT_TEXT" > "$OUT" 2> "$ERR" < /dev/null 9>&- 10>&- 11>&- 12>&- 13>&- 14>&- 15>&- 16>&- 17>&- &
 PID=$!
 set_phase running "$START" mode=$QMODE res=${QRES:-none} item=$ITEM queued=${QUEUED}s
-echo "round started: role=$ROLE agent=$AGENT model=$MODEL effort=$EFFORT pid=$PID item=$ITEM stall=${STALL}s wait-max=${WAIT_MAX}s soft=${SOFT_S}s cap=${CAP_S}s budget=\$$BUDGET bgtasks=$BGTASKS bash-max=${AGENT_BASH_MAX:-$BASH_MAX}s slot=$QMODE queued=${QUEUED}s res=${QRES:-none} shell=$WSHELL session=${SID:-unknown} ctx-window=${CTXWIN:-?} worker-ctx=${WORKER_CTX}% profile=$PROFILE log=$OUT"
+echo "round started: role=$ROLE agent=$AGENT model=$MODEL effort=$EFFORT pid=$PID item=$ITEM stall=${STALL}s wait-max=${WAIT_MAX}s soft=${SOFT_S}s cap=${CAP_S}s budget=\$$BUDGET bgtasks=$BGTASKS bash-max=${AGENT_BASH_MAX:-$BASH_MAX}s slot=$QMODE queued=${QUEUED}s res=${QRES:-none} shell=$WSHELL session=${SID:-unknown} worker-ctx=$WORKER_CTX profile=$PROFILE log=$OUT"
 # If this script is stopped (TaskStop, Ctrl-C, kill), take the worker group down with it.
 # The stopper (TaskStop) may SIGKILL this script moments after the TERM, so do the
 # cheap, important things first: free the locks and write the summary; sweep last.
@@ -1417,11 +1415,6 @@ if [ "$STALLED" = 1 ]; then
   IS_ERR=true; DENIALS=0; COST=0; TURNS=0; SUBAGENTS=none
 elif PARSED=$(agent_result "$OUT"); then
   IFS=$'\t' read -r IS_ERR DENIALS COST TURNS SUBAGENTS STATUS <<< "$PARSED"
-  # Remember this model's window for the next round's LOOP_CTX_WINDOW. One line per --model value, newest wins.
-  W=$(agent_ctx_window "$OUT")
-  if [ -n "$W" ]; then
-    { awk -v m="$MODEL" '$1 != m' "$STATE/ctx-window" 2>/dev/null; echo "$MODEL $W"; } > "$STATE/ctx-window.$$" && mv "$STATE/ctx-window.$$" "$STATE/ctx-window"
-  fi
 else
   # a worker that wrote nothing at all is most often a full disk: say how much was free at the end
   STATUS="LOOP-STATUS: ERROR (no JSON; exit=$EXIT; stderr: $(head -c 200 "$ERR" | tr '\n' ' '); disk=$(disk_view))"

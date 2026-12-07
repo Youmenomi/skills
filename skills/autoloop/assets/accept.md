@@ -46,7 +46,7 @@
 
 # 時間與執行
 
-- 經過 `$LOOP_ROUND_SOFT` 分鐘後，每開始一個新流程前先判斷還剩多少、值不值得：剩下的列進「沒驗到的」，先把報告寫出來。報告寫不出來的驗收等於沒做。每開始一個新流程前也跑 `bash "${LOOP_RUNNER%/*}/ctx-usage.sh" "$LOOP_WORKER_CTX"`：`over=yes` 就照同樣做法收尾。報告的成本一節寫最後量到的 `ctx=`／`pct=`。
+- 經過 `$LOOP_ROUND_SOFT` 分鐘後，每開始一個新流程前先判斷還剩多少、值不值得：剩下的列進「沒驗到的」，先把報告寫出來。報告寫不出來的驗收等於沒做。每開始一個新流程前也跑 `bash "${LOOP_RUNNER%/*}/ctx-usage.sh" "$LOOP_WORKER_CTX"`：`over=yes` 就照同樣做法收尾。報告的成本一節寫最後量到的 `ctx=`。
 - 子代理（visual-qa、explorer 等）一律**前景**執行（怎麼叫見 agent 附註）；Bash 一律前景，不用 `nohup … &` 自己造背景。這一輪是單回合執行，回覆一結束程序就退出，還在跑的子代理和沒 commit 的報告全部作廢。
 - **背景程序與腳本**：要起活得比一個指令久的程序（dev server、靜態服務、watcher）時，先用 Write 工具寫成 `$LOOP_SCRATCH`（不是你自己的 scratchpad）或 repo harness 裡帶 `#!/bin/bash` 的腳本檔，再另用一個 Bash 呼叫 `bash <檔>` 跑：pid 存進陣列、`trap … EXIT` 收掉，收完確認埠已沒人聽。不要在 Bash 工具的指令列直接寫起停服務的多行 shell：工具跑在使用者的 shell（prompt 的 `BASH-SHELL:` 那行），可能是 zsh，bash 的寫法在那裡會失效；服務收不掉，那個 Bash 呼叫就不會回來，整輪被當停滯殺掉。
 - 結束前確認：沒有留下你啟動的背景程序，STOP 已移除（寫入失敗回 ERROR 時除外）。不 push、不開 PR、不改全域設定。

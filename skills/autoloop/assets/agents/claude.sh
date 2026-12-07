@@ -106,21 +106,6 @@ agent_result() {
       scalar @{ $j->{permission_denials} // [] }, $j->{total_cost_usd} // 0, $j->{num_turns} // 0, $sa, $st;
   ' "$1" 2>/dev/null
 }
-# agent_ctx_window <stdout file>: the context window (tokens) the CLI reported for --model, for the next
-# round's LOOP_CTX_WINDOW: the modelUsage entry named by --model (key or canonicalModel), else, for an
-# alias, the one that read the most input (the worker itself, not a subagent on another model).
-agent_ctx_window() {
-  RR_MODEL="$MODEL" perl -MJSON::PP -0777 -ne '
-    my $j = eval { JSON::PP->new->utf8->decode($_) } or exit; my $mu = $j->{modelUsage}; ref $mu eq "HASH" or exit;
-    my $want = $ENV{RR_MODEL}; my ($best, $bn) = (undef, -1);
-    for my $k (keys %$mu) { my $u = $mu->{$k}; ref $u eq "HASH" or next;
-      if ($k eq $want || ($u->{canonicalModel} // "") eq $want) { $best = $u; last }
-      my $n = ($u->{inputTokens} // 0) + ($u->{cacheReadInputTokens} // 0) + ($u->{cacheCreationInputTokens} // 0);
-      ($best, $bn) = ($u, $n) if $n > $bn; }
-    my $w = $best && $best->{contextWindow}; print $w if defined $w && $w =~ /^[1-9][0-9]*$/;
-  ' "$1" 2>/dev/null
-}
-
 # agent_subagents_check: check's agents= — none (no subagent files) | ok | <name>:<field>=<actual>≠<expected> …
 # The subagent files' model/effort against the policy init applies: by default each subagent equals one
 # of the three roles exactly — reviewer, decider = decide round; explorer = implement round; visual-qa

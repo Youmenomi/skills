@@ -11,7 +11,7 @@ init、run、resolve、audit 是互動 session。協定文件（`run.md`、`run-
 | 〔自己的 session id〕 | `printenv CLAUDE_CODE_SESSION_ID`：寫進檔案的 id（`main.json` 的 `sessionId`、STOP 與 `parked` 的 `session=`） | 寫 pid |
 | 〔app session id〕 | 桌面 app 工具 `get_session`（`session_id` 傳字串 `"self"`）的 `sessionId`（`local_…`）：存進 `main.json` 的 `appSessionId`，resolve 靠它〔叫醒主 session〕 | 空的（`appSessionId=`） |
 | 〔自己的模型與強度〕 | 桌面 app 工具 `get_session`（`"self"`）的 `model`；強度 `printenv CLAUDE_EFFORT`（low／medium／high／xhigh／max；上下文裡的 `<reasoning_effort>` 數字沒有對應表，不要拿它推斷） | `bash <assets>/ctx-usage.sh` 的 `model=`、`effort=` |
-| 〔量上下文〕 | 桌面 app 工具 `get_usage`（`"self"`）的 `context.percentUsed`，帶成 `next --ctx <n>`；工具回 unavailable 就帶 `--ctx none`（`check` 的 `window-tool=yes` 時 `next` 沒帶 `--ctx` 會回 `need-ctx`） | 不帶 `--ctx`：`next` 用 `check` 的 `ctx=`（要設 `LOOP_CTX_WINDOW` 才有百分比） |
+| 〔量上下文〕 | 桌面 app 工具 `get_usage`（`"self"`）的 `context.tokensUsed`（token 數，不是 `percentUsed`：百分比的分母會隨自動壓縮設定變），帶成 `next --ctx <n>`；工具回 unavailable 就帶 `--ctx none`（`check` 的 `window-tool=yes` 時 `next` 沒帶 `--ctx` 會回 `need-ctx`） | 不帶 `--ctx`：`next` 用 `check` 的 `ctx=`（transcript 裡最近一次請求的 token 數） |
 | 〔提問〕 | `AskUserQuestion`：有選項的提問，建議的放第一個標「（建議）」，選單內建「其他」 | headless：問不了，照各協定寫的 headless 做法；互動但沒有這個工具 → 文字列出選項，請使用者回覆編號 |
 | 〔改標題〕 | 桌面 app 工具 `set_session_title`，`session_id` 一律傳字串 `"self"` | 跳過 |
 | 〔設未讀〕／〔清未讀〕 | 桌面 app 工具 `set_unread`（`"self"`），`true`／`false`：側欄的藍點 | 跳過 |

@@ -1,8 +1,8 @@
 #!/usr/bin/perl
 # next.pl — what the run main session does next. Called as `run-round.sh next [--start] [--exit N]
-# [--hold-timeout] [--ctx PCT]`, which passes its own `check` output in NEXT_CHECK and runs this from
-# the repo root. --ctx is the session's context use in % of its real window, as the desktop app's
-# the host's 〔量上下文〕 reports it; without it, check's ctx= (only known when LOOP_CTX_WINDOW is set).
+# [--hold-timeout] [--ctx TOKENS]`, which passes its own `check` output in NEXT_CHECK and runs this from
+# the repo root. --ctx is the session's context use in tokens, as the host's 〔量上下文〕 reports it;
+# without it, check's ctx= (the agent's transcript, read by ctx-usage.sh).
 #
 # Read-only and deterministic: it reads `check`, the newest round summary (.autoloop/logs/*.summary),
 # .autoloop/main.json and .autoloop/parked, and prints what to do. It writes nothing; every counter
@@ -31,17 +31,21 @@ while (@ARGV) {
   if ($a eq "--start") { $opt{start} = 1 }
   elsif ($a eq "--hold-timeout") { $opt{holdtimeout} = 1 }
   elsif ($a eq "--exit") { $opt{exit} = shift @ARGV; die "next: --exit needs a number\n" unless defined $opt{exit} && $opt{exit} =~ /^\d+$/ }
-  elsif ($a eq "--ctx") { $opt{ctx} = shift @ARGV; die "next: --ctx needs a percentage or none\n" unless defined $opt{ctx} && $opt{ctx} =~ /^(\d+|none)$/ }
-  else { print STDERR "usage: run-round.sh next [--start] [--exit N] [--hold-timeout] [--ctx PCT|none]\n"; exit 2 }
+  elsif ($a eq "--ctx") { $opt{ctx} = shift @ARGV; die "next: --ctx needs a token count or none\n" unless defined $opt{ctx} && $opt{ctx} =~ /^(\d+|none)$/ }
+  else { print STDERR "usage: run-round.sh next [--start] [--exit N] [--hold-timeout] [--ctx TOKENS|none]\n"; exit 2 }
 }
-# --ctx none = 〔量上下文〕 was tried but could not say; fall back to the estimate like a CLI run
+# --ctx none = 〔量上下文〕 was tried but could not say; fall back to check's ctx= like a CLI run
 my $ctxasked = defined $opt{ctx};
 $opt{ctx} = undef if $ctxasked && $opt{ctx} eq "none";
 
-# Main-session context threshold, % of the session's real window. It is about quality (a long context
-# makes rules easier to miss), not about compaction: an idle compaction is survivable (state lives in
-# files, run.md says how to recover), so the loop does not stop to avoid it.
-my $THRESH = 30;
+# Main-session context threshold, in tokens (LOOP_MAIN_CTX, default 300000). It is about quality (a long
+# context makes rules easier to miss), not about compaction: an idle compaction is survivable (state lives
+# in files, run.md says how to recover), so the loop does not stop to avoid it. A token count, not a share
+# of the window: the window a host reports moves with its settings (the desktop app's auto-compact window).
+my $THRESH = $ENV{LOOP_MAIN_CTX} // "";
+my $badthresh = length $THRESH && $THRESH !~ /^[1-9][0-9]{3,}$/ ? $THRESH : undef;
+$THRESH = 300000 if !length $THRESH || defined $badthresh;
+sub kt { my $n = shift; $n >= 1000 ? int($n / 1000) . "k" : $n }   # 312345 → 312k
 my $ROOT = $ENV{NEXT_ROOT} // ".";
 my $STATE = "$ROOT/.autoloop";
 (my $REPO = $ROOT) =~ s{.*/}{};
@@ -138,7 +142,7 @@ sub emit {
 }
 sub then { $out{then} = shift }
 my $ctxover = defined $ctx && $ctx >= $THRESH;
-sub ctxnote { defined $ctx ? "上下文 $ctx%" : "" }
+sub ctxnote { defined $ctx ? "上下文 " . kt($ctx) : "" }
 
 sub stop {   # notify-and-stop, no parked marker (the cases a single decision does not fix); $mark ✓ for a normal finish
   my ($why, $mark) = @_;
@@ -174,6 +178,7 @@ if (!$ctxasked && $c{"window-tool"} eq "yes") {
   then("先〔量上下文〕，再跑 bash \$RR next " . join(" ", @args, "--ctx <n>") . "（量不到就帶 --ctx none）；這次的輸出不算，什麼都不做。");
   emit("need-ctx", "這個 host 跑 next 要帶 --ctx");
 }
+if (defined $badthresh) { stop("LOOP_MAIN_CTX 要是 token 數（1000 以上），現在是 $badthresh") }
 if ($c{config} eq "missing") { stop("沒有 .autoloop.json，請先跑 /autoloop init") }
 if ($c{marker} eq "missing") { stop("這台機器還沒在這個 repo 跑過 init（沒有 .autoloop/install.json），請先跑 /autoloop init") }
 if ($c{marker} ne "$c{version}/$c{build}") {
@@ -252,14 +257,14 @@ if ($fresh) {
   my @notes;
   push @notes, "subagents killed:$s{killed}" if ($s{killed} // 0) > 0;
   push @notes, "dirty" if $dirty;
-  push @notes, "上下文已超過 $THRESH%" if $ctxover && $m->{ctxNotified};
+  push @notes, "上下文已超過 " . kt($THRESH) if $ctxover && $m->{ctxNotified};
   push @notes, "主 session 與設定不符（目前 $m->{mainMismatch}）" if $m->{mainMismatch};
   my $cn = $m->{compacted} // ""; my $noted = $m->{notedCompacted} // 0;
   if ($cn =~ /^\d+$/ && $cn > ($noted =~ /^\d+$/ ? $noted : 0)) { push @notes, "上下文被壓縮過（第 $cn 次），已重讀協定"; st("notedCompacted=$cn") }
   my $note = @notes ? "（" . join("、", @notes) . "）" : "";
   my $lab = slotlabel($s{slot}, $s{res});
   $out{summary} = sprintf "#%d %s%s %s%s US＄%s %s — {一句}%s | OPEN=%d 待你=%d %s ctx=%s",
-    $round, $s{role}, $lab ne "" ? " $lab" : "", $s{elapsed} // "?", $q, $cost, $w, $note, $opentotal, $pending, $r5, defined $ctx ? "$ctx%" : "?";
+    $round, $s{role}, $lab ne "" ? " $lab" : "", $s{elapsed} // "?", $q, $cost, $w, $note, $opentotal, $pending, $r5, defined $ctx ? kt($ctx) : "?";
 
   # non-stop notifications and counters
   my $prevpending = $m->{pending} // 0; $prevpending = 0 unless $prevpending =~ /^\d+$/;
@@ -343,7 +348,7 @@ if ($m->{stopAfterRound}) {
 }
 if ($ctxover && !$m->{ctxNotified}) {
   st("ctxNotified=true");
-  stop("上下文 $ctx%，建議開新 session 跑 /autoloop run");
+  stop(ctxnote() . "，建議開新 session 跑 /autoloop run");
 }
 if ($c{hold} ne "none") {
   title("⏳ loop $REPO · 等 resolve 寫入決定");
