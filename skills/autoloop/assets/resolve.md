@@ -13,10 +13,10 @@
 照編號做，每一步都是實際的工具呼叫。
 
 0. **工具，在讀任何檔案之前**：`ToolSearch` 查 `select:mcp__ccd_session_mgmt__get_session,mcp__ccd_session_mgmt__list_sessions,mcp__ccd_session_mgmt__send_message,mcp__ccd_session_mgmt__set_session_title`（延後載入的工具，不先載入就不能呼叫；查不到就是純 CLI：之後找主 session、通知它的步驟改成請使用者自己做）。`set_session_title`（`"self"`）改成 `🔎 resolve <repo>`。桌面 app 工具指自己一律傳 `"self"`；指主 session 用它記下的 app id（`.autoloop/parked` 的 `app`、`main.json` 的 `appSessionId`，`local_…` 開頭），`session`／`sessionId` 是 CLI id，app 工具不認（回 Session not found）。
-1. 讀 `.claude/autoloop.json`（沒有 → 請先跑 `/autoloop init`，結束）；`RR="<assets>/run-round.sh"`。版本或 build 和 skill 不同只提醒（loop 下一輪會自己停、要重跑 init），不影響 resolve。
+1. 讀 `.autoloop/install.json`（沒有 → 請先跑 `/autoloop init`，結束）；`RR="<assets>/run-round.sh"`。版本或 build 和 skill 不同只提醒（loop 下一輪會自己停、要重跑 init），不影響 resolve。
 2. **舊的暫停標記**：`check` 的 `hold` 不是 `none` → 讀 `.autoloop/hold`（`hold-session` 是誰、何時、哪些項目），告訴使用者：可能是另一個 resolve 正在等空檔寫入，或之前的 resolve 被關掉沒寫完（主 session 在下一個空檔等 10 分鐘後會自己清掉它）。之後寫入時再決定接手或等待。`stop=resolve` 而 `hold=none` → 之前的 resolve 寫到一半死了，工作樹可能有半成品，先講清楚再處理。
    `parked` 不是 `none` → 讀 `.autoloop/parked`：主 session 停著等決定，它就是要叫醒的對象：桌面 app 用 `get_session`（它的 `app`）確認它還在；標記沒有 `app`（舊版 run）就照下面「看狀態」找主 session。確認不在就是殘留，寫完決定時清掉並請使用者重開 run。
-3. **自我檢查**：`get_session self` 的模型（純 CLI 看 `ctx-usage.sh` 的 `model=`）與 `printenv CLAUDE_EFFORT`，對照決策輪的 `LOOP_MODEL_DECIDE`／`LOOP_EFFORT_DECIDE`（讀 `.claude/settings.json` 的 `env`）。比較輕 → AskUserQuestion「切換後重開（建議）／照目前的繼續」。沒有 AskUserQuestion（headless）→ 只講解、不寫入，在開頭註明。
+3. **自我檢查**：`get_session self` 的模型（純 CLI 看 `ctx-usage.sh` 的 `model=`）與 `printenv CLAUDE_EFFORT`，對照決策輪的 `LOOP_MODEL_DECIDE`／`LOOP_EFFORT_DECIDE`（讀 `.autoloop.json`，`.autoloop/local.json` 有就蓋過它）。比較輕 → AskUserQuestion「切換後重開（建議）／照目前的繼續」。沒有 AskUserQuestion（headless）→ 只講解、不寫入，在開頭註明。
 
 ## 看狀態（唯讀）
 

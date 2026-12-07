@@ -185,6 +185,13 @@ CLAUDE_BIN=$REPO/tests/loop/fake-claude.sh FAKE_CLAUDE_SLEEP=1 FAKE_CLAUDE_ENV=$
 want "the worker gets LOOP_PROFILE; the start line prints it" "grep -qx 'profile=explore' '$PE' && grep -q ' profile=explore ' '$BASE-prof.out'"
 CLAUDE_BIN=$REPO/tests/loop/fake-claude.sh FAKE_CLAUDE_SLEEP=1 FAKE_CLAUDE_ENV=$PE LOOP_QUEUE_MODE=off bash "$RR" implement --model m --effort low > /dev/null 2>&1
 want "unset: the worker gets strict" "grep -qx 'profile=strict' '$PE'"
+want "the worker gets LOOP_SESSION_ID = its --session-id, and LOOP_AGENT" "sed -n 5p '$PE' | grep -qE '^session=([0-9a-f-]{36}) arg=\\1 agent=claude$'"
+CLAUDE_BIN=$REPO/tests/loop/fake-claude.sh FAKE_CLAUDE_SLEEP=1 FAKE_CLAUDE_PROMPT=$BASE-note.prompt LOOP_QUEUE_MODE=off bash "$RR" implement --model m --effort low > /dev/null 2>&1
+want "the agent's note follows the role prompt, then BASH-SHELL" "grep -q '^## agent 附註（Claude Code）' '$BASE-note.prompt' && [ \"\$(grep -n '^## agent 附註' '$BASE-note.prompt' | cut -d: -f1)\" -lt \"\$(grep -n '^BASH-SHELL:' '$BASE-note.prompt' | cut -d: -f1)\" ]"
+O=$(LOOP_AGENT_IMPLEMENT=nope bash "$RR" implement --model m --effort low 2>&1); R=$?
+want "an agent without an adapter: exit 2, no lock" "[ $R = 2 ] && grep -q 'no agent adapter' <<< \"\$O\" && [ ! -e .autoloop/round.pid ]"
+O=$(LOOP_AGENT_IMPLEMENT=claude-ctx bash "$RR" check 2>&1); R=$?
+want "a -ctx helper is not an adapter" "[ $R = 2 ] && grep -q 'no agent adapter' <<< \"\$O\""
 echo x > work.txt
 RP=$(LOOP_PROFILE=explore bash "$RR" review-package | sed -n 's/^review-package: wrote \([^ ]*\) .*/\1/p')
 want "review package header says explore" "grep -q '^# Profile: explore — review as reviewer.md「探索模式」' '$RP'"
@@ -195,14 +202,20 @@ rm -f work.txt
 ST=$(bash "$RR" settings); R=$?
 want "settings: exit 0, header first" "[ $R = 0 ] && [ \"\$(echo \"\$ST\" | head -1)\" = '| 設定 | 值 | 來源 | 說明 |' ]"
 want "settings: unset LOOP_PROFILE shows the default" "echo \"\$ST\" | grep -qx '| LOOP_PROFILE | strict | 預設 | 模式：strict 嚴謹、explore 探索 |'"
-want "settings: fixed order (LOOP_PROFILE row 3, then the implement model)" "[ \"\$(echo \"\$ST\" | sed -n 3p | cut -d'|' -f2)\" = ' LOOP_PROFILE ' ] && [ \"\$(echo \"\$ST\" | sed -n 4p | cut -d'|' -f2)\" = ' LOOP_MODEL_IMPLEMENT ' ]"
-perl -MJSON::PP -0777 -i -pe '$j = decode_json($_); $j->{env}{LOOP_PROFILE} = "explore"; $j->{env}{LOOP_BUDGET} = "9"; $j->{env}{LOOP_FOO} = "a|b"; $_ = JSON::PP->new->canonical->pretty->encode($j)' .claude/settings.json
-printf '{"env":{"LOOP_BUDGET":"12"}}\n' > .claude/settings.local.json
-ST=$(LOOP_PROFILE=strict bash "$RR" settings)
-want "settings: read from the file, not this process's env" "echo \"\$ST\" | grep -q '^| LOOP_PROFILE | explore | settings.json |'"
-want "settings: settings.local.json wins" "echo \"\$ST\" | grep -q '^| LOOP_BUDGET | 12 | settings.local.json |'"
-want "settings: the repo's own LOOP_ key, pipe escaped" "echo \"\$ST\" | grep -qF '| LOOP_FOO | a\|b | settings.json | 本 repo 自己的 |'"
-want "settings: agents without files, allow rule, marker" "echo \"\$ST\" | grep -q '^| 子代理 reviewer | 沒有這個檔 |' && echo \"\$ST\" | grep -q '^| 允許規則 | 有 |' && echo \"\$ST\" | grep -q '^| 版本標記 .*，一致 |$'"
+want "settings: fixed order (LOOP_PROFILE row 3, the two agents, then the implement model)" "[ \"\$(echo \"\$ST\" | sed -n 3p | cut -d'|' -f2)\" = ' LOOP_PROFILE ' ] && [ \"\$(echo \"\$ST\" | sed -n 4p | cut -d'|' -f2)\" = ' LOOP_AGENT_IMPLEMENT ' ] && [ \"\$(echo \"\$ST\" | sed -n 6p | cut -d'|' -f2)\" = ' LOOP_MODEL_IMPLEMENT ' ]"
+want "settings: the agent defaults to agents/DEFAULT" "echo \"\$ST\" | grep -q '^| LOOP_AGENT_IMPLEMENT | claude | 預設 |'"
+perl -MJSON::PP -0777 -i -pe '$j = decode_json($_); $j->{LOOP_PROFILE} = "explore"; $j->{LOOP_BUDGET} = "9"; $j->{LOOP_STALL} = "900"; $j->{LOOP_FOO} = "a|b"; $_ = JSON::PP->new->canonical->pretty->encode($j)' .autoloop.json
+printf '{"LOOP_BUDGET":"12"}\n' > .autoloop/local.json
+ST=$(bash "$RR" settings)
+want "settings: read from .autoloop.json" "echo \"\$ST\" | grep -q '^| LOOP_PROFILE | explore | .autoloop.json |'"
+want "settings: .autoloop/local.json wins over .autoloop.json" "echo \"\$ST\" | grep -q '^| LOOP_BUDGET | 12 | .autoloop/local.json |'"
+want "settings: the repo's own LOOP_ key, pipe escaped" "echo \"\$ST\" | grep -qF '| LOOP_FOO | a\|b | .autoloop.json | 本 repo 自己的 |'"
+want "settings: agents without files, allow rule, install state" "echo \"\$ST\" | grep -q '^| 子代理 reviewer | 沒有這個檔 |' && echo \"\$ST\" | grep -q '^| 允許規則 | 有 |' && echo \"\$ST\" | grep -q '^| 安裝狀態 .*，一致 |$'"
+ST=$(LOOP_STALL=600 bash "$RR" settings)
+want "settings: the environment wins over both files and says so" "echo \"\$ST\" | grep -q '^| LOOP_STALL | 600 | 環境變數 |' && echo \"\$ST\" | grep -q '^| LOOP_PROFILE | explore | .autoloop.json |'"
+O=$(bash "$RR" check)
+want "check: the runner exported what .autoloop.json says (LOOP_PROFILE → profile=)" "grep -q ' profile=explore ' <<< \"\$O\""
+rm -f .autoloop/local.json; git checkout -q -- .autoloop.json
 mkdir -p .claude/agents; printf -- '---\nname: reviewer\nmodel: m2\neffort: low\ntools: Read\n---\nbody\n' > .claude/agents/reviewer.md
 want "settings: an agent's frontmatter" "bash \"$RR\" settings | grep -qx '| 子代理 reviewer | m2 / low | .claude/agents/reviewer.md | 工具：Read |'"
 want "settings: extra arguments → exit 2" "bash \"$RR\" settings x >/dev/null 2>&1; [ \$? = 2 ]"

@@ -1,37 +1,17 @@
 #!/bin/bash
-# ctx-usage.sh — approximate context usage of the CURRENT Claude Code session (the run main session,
-#   or a `claude -p` worker: the runner passes it LOOP_CTX_WINDOW and LOOP_WORKER_CTX).
-#   source of truth: the last assistant message's usage in the session transcript
-#   (input + cache_read + cache_creation = tokens sent in the latest request).
-# Usage: ctx-usage.sh [threshold-percent]   → prints "ctx=<tokens> window=<tokens> pct=<n> over=<yes|no> compacted=<n> model=… effort=…"
-#        (effort is $CLAUDE_EFFORT, which Claude Code sets to the session's low/medium/high/xhigh/max;
-#         compacted counts the automatic/manual compactions recorded in the transcript)
-# Env:   LOOP_CTX_WINDOW: the window size (tokens). Without it pct=? — this script does not guess.
+# ctx-usage.sh — context use of the session that runs it (the run main session, or a worker: the
+# runner passes it LOOP_CTX_WINDOW and LOOP_WORKER_CTX). Each agent adapter has agents/<name>-ctx.sh,
+# which exits 3 when the caller is not one of its sessions; the first that recognises the caller answers.
+# Usage: ctx-usage.sh [threshold-percent]
+#   → "ctx=<tokens> window=<tokens> pct=<n> over=<yes|no> compacted=<n> model=… effort=… threshold=<n>
+#      agent=<name> session=<id> window-tool=<yes|no>"
+#   window-tool=yes: the host knows the real window only through its own tool (the run main session must
+#   pass that percentage as `next --ctx`). ? marks a value it cannot know; it never guesses a window.
 set -u
-THRESH=${1:-30}
-SID=${CLAUDE_CODE_SESSION_ID:-}
-[ -z "$SID" ] && { echo "ctx=? window=? pct=? over=unknown (no CLAUDE_CODE_SESSION_ID)"; exit 0; }
-CFG=${CLAUDE_CONFIG_DIR:-$HOME/.claude}
-PROJ=$(pwd -P | sed 's#[/.]#-#g')   # ~/.claude/projects encodes the cwd this way
-F=$(ls -t "$CFG/projects/$PROJ/$SID.jsonl" 2>/dev/null | head -1)
-[ -z "$F" ] && F=$(ls -t "$CFG"/projects/*/"$SID".jsonl 2>/dev/null | head -1)
-[ -z "$F" ] && { echo "ctx=? window=? pct=? over=unknown (transcript not found for $SID)"; exit 0; }
-read -r CTX MODEL < <(grep '"type":"assistant"' "$F" | tail -1 | perl -MJSON::PP -ne '
-  my $j = eval { JSON::PP->new->utf8->decode($_) } or exit;
-  my $u = $j->{message}{usage} or exit;
-  print +($u->{input_tokens} // 0) + ($u->{cache_read_input_tokens} // 0) + ($u->{cache_creation_input_tokens} // 0),
-        " ", $j->{message}{model} // "", "\n";' 2>/dev/null)
-[ -z "${CTX:-}" ] && { echo "ctx=? window=? pct=? over=unknown (no usage in transcript)"; exit 0; }
-MODEL=${MODEL:-}
-# Window size: not guessed from the model name — windows change between models and releases, and the
-# skill is not pinned to either. In the desktop app the main session reads the real window with
-# get_usage and passes its percentUsed to `next --ctx`; this script is the fallback and only computes
-# a percentage when LOOP_CTX_WINDOW says how big the window is.
-COMP=$(grep -c '"compactMetadata"' "$F" 2>/dev/null); COMP=${COMP:-0}
-WIN=${LOOP_CTX_WINDOW:-}
-if [[ "$WIN" =~ ^[1-9][0-9]*$ ]]; then
-  PCT=$(( CTX * 100 / WIN )); OVER=no; [ "$PCT" -ge "$THRESH" ] && OVER=yes
-else
-  WIN='?'; PCT='?'; OVER=unknown
-fi
-echo "ctx=$CTX window=$WIN pct=$PCT over=$OVER compacted=$COMP model=$MODEL effort=${CLAUDE_EFFORT:-?} threshold=$THRESH"
+D=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+for f in "$D"/agents/*-ctx.sh; do
+  [ -f "$f" ] || continue
+  OUT=$(bash "$f" "$@"); [ $? -eq 3 ] && continue
+  echo "$OUT"; exit 0
+done
+echo "ctx=? window=? pct=? over=unknown (no known agent session) agent=none session= window-tool=no"

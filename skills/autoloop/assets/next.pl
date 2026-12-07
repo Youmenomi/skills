@@ -52,8 +52,8 @@ utf8::decode($ck);
 my ($line) = $ck =~ /^(check:.*)$/m;
 die "next: no check line\n" unless defined $line;
 sub f { my $k = shift; return $1 if $line =~ /(?:^|\s)\Q$k\E=\[([^\]]*)\]/; return $1 if $line =~ /(?:^|\s)\Q$k\E=(\S+)/; return "" }
-my %c = map { $_ => f($_) } qw(version build marker round-running round-phase machine res stop hold hold-session parked ignored models profile
-  agents waits open new-ids resolved next accept pending answered recent dirty disk ctx compacted reread);
+my %c = map { $_ => f($_) } qw(version build marker config round-running round-phase machine res stop hold hold-session parked ignored models profile
+  agents waits open new-ids resolved next accept pending answered recent dirty disk ctx compacted reread caller window-tool);
 my %open = (new => 0, waiting => 0, halt => 0);
 $open{$1} = $2 while $c{open} =~ /(new|waiting|halt):(\d+)/g;
 my $opentotal = $open{new} + $open{waiting} + $open{halt};
@@ -95,7 +95,7 @@ sub waitfor {   # what a queued round waits for, for the title and the one sente
 my $m = {};
 if (open my $fh, "<", "$STATE/main.json") { local $/; my $t = <$fh>; $m = eval { JSON::PP->new->utf8->decode($t) } // {}; $m = {} unless ref $m eq "HASH" }
 my $round = $m->{round} // 0; $round = 0 unless $round =~ /^\d+$/;
-my $sid = $ENV{CLAUDE_CODE_SESSION_ID} // "";
+my $sid = $c{caller} eq "none" ? "" : $c{caller};   # the calling session (ctx-usage.sh via check)
 
 my @sums = sort glob("$STATE/logs/*.summary");
 my $newest = @sums ? $sums[-1] : "";
@@ -165,15 +165,17 @@ if ($c{reread} eq "yes") {
   then("先照 run.md「上下文被壓縮之後」做（Read run.md、重新載入工具、從 main.json 恢復、state compacted=$c{compacted}），再跑一次 next。");
   emit("reread", "上下文被壓縮過（compacted=$c{compacted}）");
 }
-# In the desktop app the window is only known from get_usage; a call without --ctx is a forgotten step
-# (case 81: every next after a compaction dropped it), so refuse rather than skip the threshold silently.
-if (!$ctxasked && ($ENV{CLAUDE_CODE_ENTRYPOINT} // "") eq "claude-desktop") {
+# Where the host knows the real window only through its own tool (check's window-tool=yes, e.g. the
+# desktop app's get_usage), a call without --ctx is a forgotten step (case 81: every next after a
+# compaction dropped it), so refuse rather than skip the threshold silently.
+if (!$ctxasked && $c{"window-tool"} eq "yes") {
   my @args = grep { defined } ($opt{start} ? "--start" : undef, defined $opt{exit} ? "--exit $opt{exit}" : undef,
     $opt{holdtimeout} ? "--hold-timeout" : undef);
   then("先呼叫 get_usage（\"self\"），再跑 bash \$RR next " . join(" ", @args, "--ctx <context.percentUsed>") . "（get_usage 不能用就帶 --ctx none）；這次的輸出不算，什麼都不做。");
   emit("need-ctx", "桌面 app 裡跑 next 要帶 --ctx");
 }
-if ($c{marker} eq "missing") { stop("沒有 .claude/autoloop.json，請先跑 /autoloop init") }
+if ($c{config} eq "missing") { stop("沒有 .autoloop.json，請先跑 /autoloop init") }
+if ($c{marker} eq "missing") { stop("這台機器還沒在這個 repo 跑過 init（沒有 .autoloop/install.json），請先跑 /autoloop init") }
 if ($c{marker} ne "$c{version}/$c{build}") {
   title("⚠ loop $REPO · skill 已更新，請重跑 init");
   then("通知並停：set_unread true、推播一則；告訴使用者 repo 是 $c{marker}、skill 是 $c{version}/$c{build}，請重跑 /autoloop init 後開新的 run session（本 session 載的是舊協定，不再開輪）；結束 turn。");
@@ -370,7 +372,7 @@ if (($c{disk} // "") =~ /^low:(\S+)<(\S+)$/) {
   then("通知並停：set_unread true、推播一則、在對話裡說明 repo 所在磁碟只剩 $free（低於 LOOP_DISK_MIN $min），不開輪；不要自己刪檔騰空間，請使用者決定清什麼（.autoloop/scratch/ 裡是沒正常結束的輪次留下的暫存，可以先看它；repo 的證據目錄要不要清由使用者決定），結束 turn；不放停靠標記。使用者說「繼續」時再跑 next。");
   emit("stop", "磁碟只剩 $free");
 }
-if (($c{disk} // "") =~ /^invalid/) { stop("LOOP_DISK_MIN 的值不對（$c{disk}），要像 5G、500M 或 0：請改 .claude/settings.json 的 env") }
+if (($c{disk} // "") =~ /^invalid/) { stop("LOOP_DISK_MIN 的值不對（$c{disk}），要像 5G、500M 或 0：請改 .autoloop.json") }
 
 my $n = $round + 1;
 st("sessionId=$sid") if $sid ne "" && !$opt{start};

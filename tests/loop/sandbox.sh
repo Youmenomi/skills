@@ -4,9 +4,9 @@
 # sandbox always runs the working copy you are editing: no install.sh, no --prompt override.
 #
 #   tests/loop/sandbox.sh [--no-init|--empty] [name]
-#     (default)   copy of tests/loop/harness, already initialized (.claude/autoloop.json, allow rule, and the
-#                 worker models from your LOOP_MODEL_* / LOOP_EFFORT_* environment if set)
-#     --no-init   copy of the harness without autoloop.json / allow rule → test `/autoloop init` on an existing harness
+#     (default)   copy of tests/loop/harness, already initialized (.autoloop/install.json, allow rule, and the
+#                 worker models from your LOOP_MODEL_* / LOOP_EFFORT_* environment if set, in .autoloop.json)
+#     --no-init   copy of the harness without .autoloop.json / install state / allow rule → test `/autoloop init` on an existing harness
 #     --empty     empty repo with only the skill link → test `/autoloop init` on a new repo
 #     name        default t-<timestamp>; an existing sandbox is never overwritten
 #   tests/loop/sandbox.sh --clean    remove every sandbox (run `$RR sweep` in it first if a round is live)
@@ -38,17 +38,19 @@ ln -s "$SKILL" "$DIR/.claude/skills/autoloop"
 
 A=.claude/skills/autoloop/assets
 # The link points at the working copy, so give it a build id (ignored by git) and record it in the
-# marker exactly as install.sh + /autoloop init would.
+# install state exactly as install.sh + /autoloop init would.
 echo "$(git -C "$REPO" describe --always --dirty 2>/dev/null || echo sandbox).sandbox.$(date -u +%Y%m%dT%H%M%SZ)" > "$SKILL/assets/BUILD"
 if [ "$MODE" = init ]; then
-  printf '{"version":"%s","build":"%s","assets":"%s"}\n' "$(cat "$SKILL/assets/VERSION")" "$(cat "$SKILL/assets/BUILD")" "$A" > "$DIR/.claude/autoloop.json"
+  # install state (not tracked) and the repo's rules (.autoloop.json, tracked), as /autoloop init writes them
+  mkdir -p "$DIR/.autoloop"
+  printf '{"version":"%s","build":"%s","assets":"%s"}\n' "$(cat "$SKILL/assets/VERSION")" "$(cat "$SKILL/assets/BUILD")" "$A" > "$DIR/.autoloop/install.json"
   # Worker models: copied from the caller's LOOP_MODEL_* / LOOP_EFFORT_* (run-round.sh has no fallback).
-  ENV=""; MISSING=""
+  CFG=""; MISSING=""
   for v in LOOP_MODEL_IMPLEMENT LOOP_EFFORT_IMPLEMENT LOOP_MODEL_DECIDE LOOP_EFFORT_DECIDE LOOP_MODEL_MAIN LOOP_EFFORT_MAIN; do
-    if [ -n "${!v:-}" ]; then ENV="$ENV${ENV:+,}\n    \"$v\": \"${!v}\""; else MISSING="$MISSING $v"; fi
+    if [ -n "${!v:-}" ]; then CFG="$CFG${CFG:+,}\n  \"$v\": \"${!v}\""; else MISSING="$MISSING $v"; fi
   done
-  ENVJSON=""; [ -n "$ENV" ] && ENVJSON=",\n  \"env\": {$ENV\n  }"
-  printf '{\n  "permissions": {\n    "allow": [\n      "Bash(bash %s/run-round.sh *)"\n    ]\n  }%b\n}\n' "$A" "$ENVJSON" > "$DIR/.claude/settings.json"
+  printf '{%b\n}\n' "$CFG" > "$DIR/.autoloop.json"
+  printf '{\n  "permissions": {\n    "allow": [\n      "Bash(bash %s/run-round.sh *)"\n    ]\n  }\n}\n' "$A" > "$DIR/.claude/settings.json"
 else
   rm -f "$DIR/.claude/settings.json"
 fi

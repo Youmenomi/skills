@@ -18,7 +18,7 @@ fi
 mkdir -p "$DEST"
 # Build id of this install: <git describe --always --dirty>.<UTC time>, or tarball.<UTC time> when
 # not installing from a clone. Written to <skill>/assets/BUILD; /autoloop init records it in each
-# repo's .claude/autoloop.json and run-round.sh refuses to start a round when it differs, so every
+# repo's .autoloop/install.json and run-round.sh refuses to start a round when it differs, so every
 # reinstall (same VERSION or not) stops running loops at their next round until init is rerun.
 G=$(git -C "$SRC" describe --always --dirty 2>/dev/null) || G=tarball
 BUILD="$G.$(date -u +%Y%m%dT%H%M%SZ)"

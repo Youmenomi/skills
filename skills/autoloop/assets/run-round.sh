@@ -1,7 +1,9 @@
 #!/bin/bash
-# autoloop run-round.sh — start ONE loop round as an independent `claude -p` process.
-# Lives in the installed skill (~/.claude/skills/autoloop/assets or <repo>/.claude/skills/...);
-# /autoloop run calls it directly from the repo root. Version: VERSION next to this file.
+# autoloop run-round.sh — start ONE loop round as an independent worker process (an agent CLI run once,
+# headless). Lives in the installed skill's assets/; /autoloop run calls it directly from the repo root.
+# Version: VERSION next to this file. This file is the platform-free core: how a worker is started and
+# read is in agents/<name>.sh, how processes, files and locks work on this OS in os/<name>.sh
+# (RUNNER.md is the contract both follow).
 #
 #   run-round.sh <implement|decide|accept|sweep|check> [--model ID] [--effort L] [--stall SEC]
 #                                   [--budget USD] [--prompt FILE] [--mode exclusive|shared|off]
@@ -17,16 +19,16 @@
 #   run-round.sh items <save <ID> -m MSG -- <path…>|drop <ID>|list|commit|reset>   several PLAN items in one round
 #   run-round.sh settings                                            the repo's loop settings as one fixed table (init's report)
 #
-# The repo's allow rule is `Bash(bash <assets>/run-round.sh *)`: Claude Code matches Bash rules as a
-# prefix of the whole command string, so it must start with `bash ` exactly like every call does.
+# The repo's allow rule for this script (written by init in the host agent's own format) matches a
+# prefix of the whole command string, so every call starts with `bash <assets>/run-round.sh` exactly.
 # `state`, `wait-hold`, `wait-parked`, `wait-round` and `wait-queue` exist so every per-round command of the main session (and
 # its long background waits) goes through the same rule instead of the auto-mode classifier.
 #
 # Exit codes: 0 round process finished (read the summary for its outcome)
 #             75 another round is already running in this repo
 #             76 on hold: /autoloop resolve is writing a decision (.autoloop/hold); start nothing
-#             77 mismatch: the repo's .claude/autoloop.json version/build differs from this skill's
-#                VERSION/BUILD (the skill was reinstalled): run /autoloop init, then a new /autoloop run
+#             77 mismatch: the repo's install state (.autoloop/install.json) version/build differs from
+#                this skill's VERSION/BUILD (the skill was reinstalled): run /autoloop init, then a new /autoloop run
 #             78 not enough free disk space (LOOP_DISK_MIN; check prints disk=low:<free><<min>): start nothing
 #             130 the round was interrupted (TaskStop, Ctrl-C, kill)
 #             124 the worker stalled (no progress for the stall window, or only wait heartbeats for
@@ -57,20 +59,40 @@ set -u
 LOOP_HOME=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)   # prompts, VERSION and BUILD live here
 ROOT=${LOOP_ROOT:-$(git rev-parse --show-toplevel 2>/dev/null || pwd)}
 cd "$ROOT" || exit 2
+# OS adapter: os/posix.sh (macOS, Linux) unless LOOP_OS names another os/<name>.sh.
+OSA=$LOOP_HOME/os/${LOOP_OS:-posix}.sh
+[ -f "$OSA" ] || { echo "no OS adapter $OSA (LOOP_OS=${LOOP_OS:-})" >&2; exit 2; }
+. "$OSA"
+# Settings, three kinds (TODO.md 通用版「設定與標記」):
+#   - the repo's rules: .autoloop.json at the root (tracked; a flat JSON object of LOOP_* keys);
+#   - personal overrides: .autoloop/local.json (same shape, not tracked; wins over the repo's rules);
+#   - install state: .autoloop/install.json (version, build, assets of the skill init ran with; not tracked).
+# A LOOP_* already in this process's environment wins over both files. Every LOOP_* found is exported,
+# so the worker and the repo's own scripts see the same values. ENV_LOOP_KEYS: the ones the environment
+# gave (the settings table says so).
+CONFIG=$ROOT/.autoloop.json; LOCAL_CONFIG=$ROOT/.autoloop/local.json; INSTALL=$ROOT/.autoloop/install.json
+ENV_LOOP_KEYS=" $(compgen -e | grep '^LOOP_' | tr '\n' ' ')"
+while IFS= read -r -d '' k && IFS= read -r -d '' v; do
+  [ -n "${!k+x}" ] || export "$k=$v"
+done < <(perl -MJSON::PP -e '
+  my %v;
+  for my $f (@ARGV) { open my $in, "<:raw", $f or next; local $/; my $j = eval { JSON::PP->new->utf8->decode(<$in>) };
+    next unless ref $j eq "HASH";
+    for (keys %$j) { next unless /^LOOP_[A-Z0-9_]+$/; my $x = $j->{$_}; next if ref $x && !JSON::PP::is_bool($x); $v{$_} = defined $x ? "$x" : "" } }
+  binmode STDOUT; for my $k (sort keys %v) { my $x = $v{$k}; utf8::encode($x); print "$k\0$x\0" }' "$CONFIG" "$LOCAL_CONFIG" 2>/dev/null)
 # Identity of this installed skill: VERSION is semver and only moves on a release; BUILD is written
 # by install.sh / sandbox.sh at install time (git describe + timestamp), so every reinstall is a new
-# build. /autoloop init records both in .claude/autoloop.json; a round starts only when both match.
+# build. /autoloop init records both in .autoloop/install.json; a round starts only when both match.
 VERSION=$(cat "$LOOP_HOME/VERSION" 2>/dev/null || echo none)
 BUILD=$(cat "$LOOP_HOME/BUILD" 2>/dev/null || echo none)
-MARKER=$ROOT/.claude/autoloop.json
-marker_field() { sed -nE "s/.*\"$1\" *: *\"([^\"]*)\".*/\\1/p" "$MARKER" 2>/dev/null | head -1; }
+marker_field() { sed -nE "s/.*\"$1\" *: *\"([^\"]*)\".*/\\1/p" "$INSTALL" 2>/dev/null | head -1; }
 MV=$(marker_field version); MB=$(marker_field build); [ -n "$MB" ] || MB=none
 
 ROLE=${1:-}; shift || true
 case "$ROLE" in
-  # Models/efforts come from the repo's .claude/settings.json "env" (LOOP_MODEL_IMPLEMENT,
-  # LOOP_EFFORT_IMPLEMENT, LOOP_MODEL_DECIDE, LOOP_EFFORT_DECIDE), chosen at /autoloop init against
-  # the role requirements in SKILL.md. There is deliberately no fallback: unset means not initialised.
+  # Models/efforts come from the repo's settings (LOOP_MODEL_IMPLEMENT, LOOP_EFFORT_IMPLEMENT,
+  # LOOP_MODEL_DECIDE, LOOP_EFFORT_DECIDE), chosen at /autoloop init against the role requirements in
+  # SKILL.md. There is deliberately no fallback: unset means not initialised.
   implement) MODEL=${LOOP_MODEL_IMPLEMENT:-}; EFFORT=${LOOP_EFFORT_IMPLEMENT:-}; PROMPT="$LOOP_HOME/implement.md" ;;
   decide)    MODEL=${LOOP_MODEL_DECIDE:-}; EFFORT=${LOOP_EFFORT_DECIDE:-}; PROMPT="$LOOP_HOME/decide.md" ;;
   # milestone acceptance (accept.md): black-box use of the product once a PLAN item marked
@@ -90,6 +112,15 @@ case "$ROLE" in
   settings) [ $# -eq 0 ] || { echo "usage: run-round.sh settings" >&2; exit 2; } ;;  # read-only: the settings table
   *) echo "usage: run-round.sh <implement|decide|accept|sweep|check> [--model ID] [--effort L] [--stall SEC] [--wait-max SEC] [--budget USD] [--prompt FILE] [--stalled <round>] | run-round.sh state <key>=<value>... | run-round.sh next [--start] [--exit N] [--hold-timeout] [--ctx PCT] | run-round.sh wait-hold|wait-parked [--idle SEC] [--max SEC] [--poll SEC] | run-round.sh wait-round [--max SEC] [--poll SEC] | run-round.sh wait-queue [--max SEC] [--poll SEC] | run-round.sh wait-long [--soft SEC] [--poll SEC] | run-round.sh gates [run <tier> [--covered-by T,...] [--note X] -- <command...>] | run-round.sh review-package [--since <tree>] | run-round.sh items <save <ID> -m MSG -- <path...>|drop <ID>|list|commit|reset> | run-round.sh settings" >&2; exit 2 ;;
 esac
+# The agent that runs this role's worker: LOOP_AGENT_IMPLEMENT for implement rounds, LOOP_AGENT_DECIDE for
+# decide and accept rounds (default: the name in agents/DEFAULT); the other subcommands use the implement agent's adapter
+# (sweep's list of processes never to kill, check's subagent comparison). One adapter per name in agents/.
+DEFAULT_AGENT=$(head -1 "$LOOP_HOME/agents/DEFAULT" 2>/dev/null)
+case "$ROLE" in decide|accept) AGENT=${LOOP_AGENT_DECIDE:-$DEFAULT_AGENT} ;; *) AGENT=${LOOP_AGENT_IMPLEMENT:-$DEFAULT_AGENT} ;; esac
+agent_names() { local f n; for f in "$LOOP_HOME"/agents/*.sh; do n=${f##*/}; n=${n%.sh}; case "$n" in *-ctx) ;; *) echo "$n" ;; esac; done; }   # adapters (not the <name>-ctx.sh helpers)
+AGA=$LOOP_HOME/agents/$AGENT.sh
+[[ "$AGENT" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]] && [[ "$AGENT" != *-ctx ]] && [ -f "$AGA" ] || { echo "no agent adapter $AGA (LOOP_AGENT_IMPLEMENT / LOOP_AGENT_DECIDE)" >&2; exit 2; }
+. "$AGA"
 # wait-hold / wait-parked knobs. The protocol fixes them (run.md): a hold counts as abandoned when
 # max(marker mtime, start of the wait) is HOLD_IDLE seconds ago, and the wait gives up after
 # HOLD_MAX seconds in all; a parked wait gives up after PARKED_MAX seconds. The options only exist so
@@ -102,7 +133,7 @@ QWAIT_MAX=0   # wait-queue: give up after this many seconds still queued (0 = wa
 # LOOP_STALL seconds neither its transcript (main or subagents) was written nor its descendants
 # (Bash, gates, builds) used CPU. LOOP_BUDGET caps the cost of a worker that is busy but never ends;
 # LOOP_BASH_MAX caps one Bash call, so a gate spinning forever still hands control back to the worker.
-# Override per repo in .claude/settings.json "env".
+# Override per repo in .autoloop.json.
 # A wait uses no CPU and writes no transcript (web-games: the gate's wait for the load to drop sat in
 # `sleep` for 1800 s and the round was killed as stalled). A script that waits on purpose writes one
 # line saying what it waits for into $LOOP_WAIT_BEAT now and then; a fresh beat counts as progress, but
@@ -117,10 +148,10 @@ WAIT_MAX=${LOOP_WAIT_MAX:-7200}
 # tail file, the decision round's stalled case) — for repos that want one; progress alone never ends a round.
 ROUND_SOFT=${LOOP_ROUND_SOFT:-60}
 ROUND_MAX=${LOOP_ROUND_MAX:-0}
-# Context checkpoints: a worker reads its own context use with ctx-usage.sh (its transcript is known by
-# CLAUDE_CODE_SESSION_ID, which `claude -p` sets to our --session-id). The window size is not in a
-# worker's env, so the runner passes LOOP_CTX_WINDOW: the user's value, else the contextWindow the
-# CLI reported for the same --model in an earlier round (cached in $STATE/ctx-window). LOOP_WORKER_CTX
+# Context checkpoints: a worker reads its own context use with ctx-usage.sh (the agent adapter's
+# <name>-ctx.sh finds the worker's own session). The window size is not in a worker's env, so the
+# runner passes LOOP_CTX_WINDOW: the user's value, else the window the agent reported for the same
+# --model in an earlier round (agent_ctx_window, cached in $STATE/ctx-window). LOOP_WORKER_CTX
 # (percent, default 40) is the line past which a worker starts no further item (implement.md).
 WORKER_CTX=${LOOP_WORKER_CTX:-40}
 # LOOP_PROFILE: strict (default) or explore — how much quality ceremony a round carries (SKILL.md
@@ -153,7 +184,7 @@ disk_min_mb() {  # LOOP_DISK_MIN in MB ("" when the value is not understood)
   [[ "$DISK_MIN_RAW" =~ ^0*([0-9]{1,7})([MmGg]?)$ ]] || return 0
   case "${BASH_REMATCH[2]}" in [Mm]) echo "$(( 10#${BASH_REMATCH[1]} ))" ;; *) echo "$(( 10#${BASH_REMATCH[1]} * 1024 ))" ;; esac
 }
-disk_free_mb() { df -Pk "$ROOT" 2>/dev/null | awk 'NR == 2 && $4 ~ /^[0-9]+$/ { print int($4 / 1024) }'; }
+disk_free_mb() { os_disk_free_mb "$ROOT"; }
 fmt_mb() { awk -v m="$1" 'BEGIN { if (m >= 10240) printf "%dG", m / 1024; else if (m >= 1024) printf "%.1fG", m / 1024; else printf "%dM", m }'; }
 disk_view() {  # ok:<free> | low:<free><<min> | off | ? | invalid(<value>)
   local min free; min=$(disk_min_mb)
@@ -162,16 +193,12 @@ disk_view() {  # ok:<free> | low:<free><<min> | off | ? | invalid(<value>)
   free=$(disk_free_mb); [ -n "$free" ] || { echo '?'; return; }
   if [ "$free" -lt "$min" ]; then echo "low:$(fmt_mb "$free")<$(fmt_mb "$min")"; else echo "ok:$(fmt_mb "$free")"; fi
 }
-# Workers get no background tasks: a `claude -p` worker that backgrounds a subagent (or a command)
-# and ends its turn loses it, since the process exits with the turn. CLAUDE_CODE_DISABLE_BACKGROUND_TASKS
-# removes the run_in_background option from the Agent and Bash tools for the worker only (your own
-# sessions are untouched). Cost: one Bash call is capped at 10 minutes, so long gates must be split.
-# LOOP_BACKGROUND_TASKS=1 in the repo env turns background tasks back on for its workers.
+# Workers get no background tasks: a worker that backgrounds a subagent (or a command) and ends its turn
+# loses it, since the process exits with the turn. The agent adapter turns them off for the worker only
+# (agent_prepare); LOOP_BACKGROUND_TASKS=1 in the repo's settings turns them back on for its workers.
+# Without them a gate must finish inside one foreground command, so the adapter raises that cap to
+# LOOP_BASH_MAX: a 25-minute gate just needs the worker to pass a timeout.
 BGTASKS=off; [ "${LOOP_BACKGROUND_TASKS:-}" = 1 ] && BGTASKS=on
-# Without background tasks a gate must finish inside one foreground Bash call, and Claude Code caps
-# that at 10 minutes by default. Raise the cap to LOOP_BASH_MAX (BASH_MAX_TIMEOUT_MS) and the default
-# a worker gets when it names no timeout to 10 minutes (BASH_DEFAULT_TIMEOUT_MS), so a 25-minute gate
-# just needs the worker to pass a timeout; nothing has to be split or backgrounded.
 while [ $# -gt 0 ]; do
   case "$1" in
     --model) MODEL=$2; shift 2 ;;
@@ -192,8 +219,7 @@ while [ $# -gt 0 ]; do
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
 done
-CLAUDE=${CLAUDE_BIN:-$HOME/.local/bin/claude}
-case "$ROLE" in check|state|next|wait-*|gates|review-package|items|settings) ;; *) [ -x "$CLAUDE" ] || { echo "claude CLI not found at $CLAUDE" >&2; exit 2; } ;; esac
+case "$ROLE" in check|state|next|wait-*|gates|review-package|items|settings) ;; *) agent_bin > /dev/null || { echo "$AGENT CLI not found (agents/$AGENT.sh agent_bin)" >&2; exit 2; } ;; esac
 case "$ROLE" in sweep|check|state|next|wait-*|gates|review-package|items|settings) ;; *)
   [ -f "$PROMPT" ] || { echo "prompt file not found: $PROMPT" >&2; exit 2; }
   R=$(echo "$ROLE" | tr a-z A-Z)
@@ -358,7 +384,7 @@ queue_res() {  # resources of the next implement round, comma list sorted ("" = 
 bad_res() {  # the first unusable name in a resource list ("" = all usable): letters, digits, _ . - (not first), at most 8 names
   perl -CSDA -Mutf8 -e 'my @r = grep { length } split /,/, shift; for (@r) { print, exit unless /^[\p{L}\p{N}_][\p{L}\p{N}_.-]*$/ } print "(more than 8)" if @r > 8' "$1"
 }
-live_runner() { kill -0 "$1" 2>/dev/null && ps -o command= -p "$1" 2>/dev/null | grep -q 'run-round\.sh'; }   # pid is a live runner (not a reused pid)
+live_runner() { os_alive "$1" && os_cmdline "$1" | grep -q 'run-round\.sh'; }   # pid is a live runner (not a reused pid)
 queue_state() {  # queue_state <queue dir>: "held:<repo>/<mode>/<N>min … waiting:<n>" from the holder/ticket records of live runners; never deletes
   local h="" w=0 f p
   for f in "$1"/holders/*; do
@@ -370,17 +396,13 @@ queue_state() {  # queue_state <queue dir>: "held:<repo>/<mode>/<N>min … waiti
 }
 machine_state() { queue_state "$MDIR"; }
 oldest_ticket() {  # oldest_ticket <queue dir>: pid of the oldest live ticket in <queue dir>/waiting (by since, then pid); tickets of dead or reused pids are removed
-  perl -e '
-    my $d = shift; my @t; opendir(my $dh, $d) or exit; my @files = map { "$d/$_" } grep { /^\d+$/ } readdir $dh; closedir $dh;
-    for my $f (@files) {   # (opendir, not glob: glob would split a directory name containing a space)
-      my ($pid) = $f =~ m{/(\d+)$} or next; my $since = 0;
-      if (open my $in, "<", $f) { while (<$in>) { $since = $1 if /^since=([\d.]+)/ } close $in }
-      my $cmd = kill(0, $pid) ? `ps -o command= -p $pid 2>/dev/null` : "";
-      if ($cmd !~ /run-round\.sh/) { unlink $f; next }
-      push @t, [$since, $pid];
-    }
-    @t = sort { $a->[0] <=> $b->[0] || $a->[1] <=> $b->[1] } @t;
-    print $t[0][1] if @t' "$1/waiting"
+  local f p s
+  for f in "$1"/waiting/*; do   # (a quoted prefix: a directory name containing a space still works)
+    [ -f "$f" ] || continue; p=${f##*/}; case "$p" in ''|*[!0-9]*) continue ;; esac
+    s=$(sed -n 's/^since=//p' "$f" | head -1); case "$s" in ''|*[!0-9.]*) s=0 ;; esac
+    if live_runner "$p"; then echo "$s $p"; else rm -f "$f"; fi
+  done | perl -e 'my @t = map { [split " "] } grep { /\S/ } <STDIN>;
+    @t = sort { $a->[0] <=> $b->[0] || $a->[1] <=> $b->[1] } @t; print $t[0][1] if @t'
 }
 drop_dead_records() { local f; for f in "$MDIR"/holders/* "$MDIR"/waiting/* "$MDIR"/res/*/holders/* "$MDIR"/res/*/waiting/*; do [ -f "$f" ] && ! live_runner "${f##*/}" && rm -f "$f"; done; }
 tickets_ahead() {  # tickets_ahead <queue dir> <pid>: live tickets in that line older than <pid>'s (read-only)
@@ -394,7 +416,7 @@ tickets_ahead() {  # tickets_ahead <queue dir> <pid>: live tickets in that line 
 }
 round_phase() {  # none | starting | the phase line, for this repo's round (see PHASE)
   local pid ph; pid=$(cat "$RUNLOCK" 2>/dev/null)
-  [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null || { echo none; return; }
+  [ -n "$pid" ] && os_alive "$pid" || { echo none; return; }
   ph=$(head -1 "$PHASE" 2>/dev/null)
   case "$ph" in "queued pid=$pid "*|"running pid=$pid "*) echo "$ph" ;; *) echo starting ;; esac
 }
@@ -419,7 +441,6 @@ IGN=yes; git -C "$ROOT" check-ignore -q .autoloop/ 2>/dev/null || IGN=no
 case "$ROLE" in check|wait-*) ;; *)
   [ "$IGN" = yes ] || { echo ".autoloop/ is not gitignored in $ROOT: run /autoloop init" >&2; exit 2; } ;;
 esac
-mtime() { stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null || echo 0; }
 # wait-hold: the main session's wait for /autoloop resolve to finish writing (run.md "每一輪" step 0).
 # Exit 0 as soon as .autoloop/hold is gone. Exit 1 when the marker stopped being touched: resolve
 # heartbeats it with `touch -c` the whole time it holds it, so a marker whose mtime (or the start of
@@ -429,8 +450,8 @@ mtime() { stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null || echo 0; 
 if [ "$ROLE" = wait-hold ]; then
   T0=$(date +%s); P=${POLL:-20}
   while [ -f "$HOLD" ]; do
-    NOW=$(date +%s); M=$(mtime "$HOLD"); [ "$M" -gt "$T0" ] && B=$M || B=$T0
-    if [ $(( NOW - B )) -ge "$HOLD_IDLE" ]; then echo "wait-hold: timeout — hold not touched for ${HOLD_IDLE}s (since $(date -u -r "$B" +%FT%TZ 2>/dev/null || date -u -d "@$B" +%FT%TZ 2>/dev/null))"; exit 1; fi
+    NOW=$(date +%s); M=$(os_mtime "$HOLD"); [ "$M" -gt "$T0" ] && B=$M || B=$T0
+    if [ $(( NOW - B )) -ge "$HOLD_IDLE" ]; then echo "wait-hold: timeout — hold not touched for ${HOLD_IDLE}s (since $(os_iso_utc "$B"))"; exit 1; fi
     if [ $(( NOW - T0 )) -ge "$HOLD_MAX" ]; then echo "wait-hold: timeout — hold still present after ${HOLD_MAX}s"; exit 1; fi
     sleep "$P"
   done
@@ -450,7 +471,7 @@ fi
 # RWAIT_MAX seconds with the round still running. It never kills anything and never touches STOP.
 if [ "$ROLE" = wait-round ]; then
   T0=$(date +%s); P=${POLL:-30}
-  round_live() { local p; p=$(cat "$RUNLOCK" 2>/dev/null); [ -n "$p" ] && kill -0 "$p" 2>/dev/null; }
+  round_live() { local p; p=$(cat "$RUNLOCK" 2>/dev/null); [ -n "$p" ] && os_alive "$p"; }
   while round_live && [ $(( $(date +%s) - T0 )) -lt "$RWAIT_MAX" ]; do sleep "$P"; done
   if round_live; then echo "wait-round: timeout — round pid $(cat "$RUNLOCK" 2>/dev/null) still running after ${RWAIT_MAX}s"; exit 1; fi
   echo "wait-round: no round running after $(( $(date +%s) - T0 ))s"; exit 0
@@ -499,7 +520,7 @@ fi
 # become numbers, true/false booleans, `key=` deletes the key, anything else is a string; updatedAt is
 # set to now (UTC). Written to a temp file and renamed, so a reader never sees half a file. Prints
 # the result as `saved: <json>` (not `state:`, which is next's line to copy). Needs no marker
-# match, no hold check and no claude CLI: it starts nothing.
+# match, no hold check and no agent CLI: it starts nothing.
 if [ "$ROLE" = state ]; then
   [ ${#STATE_ARGS[@]} -gt 0 ] || { echo "usage: run-round.sh state <key>=<value>..." >&2; exit 2; }
   mkdir -p "$STATE" || exit 2
@@ -537,7 +558,7 @@ fi
 #          or done after the fact (case 87: a light worker told to "check first" ran the gate first),
 #          and only a gate that really passed is ever recorded.
 # Which tier covers which is the repo's instruction file's business; this only records and matches.
-# Needs no marker match, no hold check and no claude CLI.
+# Needs no marker match, no hold check and no agent CLI.
 snapshot_tree() {  # snapshot_tree <pathspecs to leave out>: hash of the working tree as `git add -A` sees it
   local idx real rc p
   idx=$(mktemp "${TMPDIR:-/tmp}/autoloop-index.XXXXXX") || return 1
@@ -797,19 +818,22 @@ if [ "$ROLE" = review-package ]; then
   exit 0
 fi
 # settings: every loop setting of this repo as one table in a fixed order, so the report of each init
-# reads the same and two inits can be compared line by line. Values come from the files init writes
-# (.claude/settings.local.json over .claude/settings.json "env"; the agents' frontmatter; the marker),
-# not from this process's environment, which still holds what the session started with. Read-only.
+# reads the same and two inits can be compared line by line. Values and their source: the environment
+# (only what it held before this script loaded the files), .autoloop/local.json, .autoloop.json; then
+# the agent adapter's own rows (subagent files, allow rule) and the install state. Read-only.
 if [ "$ROLE" = settings ]; then
-  SETTINGS_ROOT=$ROOT SETTINGS_ASSETS=$(marker_field assets) perl -CSD -Mutf8 -MJSON::PP -e '
-    my $root = $ENV{SETTINGS_ROOT}; my (%env, %src);
-    for my $f ("settings.json", "settings.local.json") {   # local last: it wins, as in Claude Code
-      open my $h, "<:raw", "$root/.claude/$f" or next; local $/; my $j = eval { JSON::PP->new->utf8->decode(<$h>) };
-      next unless ref $j eq "HASH" && ref $j->{env} eq "HASH";
-      for (keys %{ $j->{env} }) { $env{$_} = $j->{env}{$_}; $src{$_} = $f }
+  SETTINGS_ENVKEYS=$ENV_LOOP_KEYS SETTINGS_DEFAULT_AGENT=$DEFAULT_AGENT perl -CSD -Mutf8 -MJSON::PP -e '
+    my (%env, %src);
+    for my $f (@ARGV) {   # .autoloop.json first, local.json over it
+      open my $h, "<:raw", $f or next; local $/; my $j = eval { JSON::PP->new->utf8->decode(<$h>) };
+      next unless ref $j eq "HASH";
+      my $name = $f =~ m{/\.autoloop/local\.json$} ? ".autoloop/local.json" : ".autoloop.json";
+      for (grep { /^LOOP_[A-Z0-9_]+$/ } keys %$j) { $env{$_} = $j->{$_}; $src{$_} = $name }
     }
+    for (split " ", $ENV{SETTINGS_ENVKEYS} // "") { next unless /^LOOP_[A-Z0-9_]+$/; my $v = $ENV{$_}; utf8::decode($v); $env{$_} = $v; $src{$_} = "環境變數" }
     my @rows = (
       [LOOP_PROFILE => "strict", "模式：strict 嚴謹、explore 探索"],
+      [LOOP_AGENT_IMPLEMENT => "$ENV{SETTINGS_DEFAULT_AGENT}", "實作輪的 agent"], [LOOP_AGENT_DECIDE => "$ENV{SETTINGS_DEFAULT_AGENT}", "決策輪、驗收輪的 agent"],
       [LOOP_MODEL_IMPLEMENT => "未設（不能開輪）", "實作輪模型"], [LOOP_EFFORT_IMPLEMENT => "未設（不能開輪）", "實作輪強度"],
       [LOOP_MODEL_DECIDE => "未設（不能開輪）", "決策輪、驗收輪、resolve、audit 的模型"], [LOOP_EFFORT_DECIDE => "未設（不能開輪）", "同上的強度"],
       [LOOP_MODEL_MAIN => "未設", "run 主 session 模型"], [LOOP_EFFORT_MAIN => "未設", "run 主 session 強度"],
@@ -836,21 +860,9 @@ if [ "$ROLE" = settings ]; then
       if (exists $env{$k}) { printf "| %s | %s | %s | %s |\n", $k, $cell->($env{$k}), $src{$k}, $why }
       else { printf "| %s | %s | 預設 | %s |\n", $k, $d, $why } }
     for my $k (sort grep { /^LOOP_/ && !$known{$_} } keys %env) { printf "| %s | %s | %s | 本 repo 自己的 |\n", $k, $cell->($env{$k}), $src{$k} }
-    for my $a (qw(reviewer decider explorer visual-qa)) {
-      my $f = "$root/.claude/agents/$a.md";
-      if (open my $h, "<", $f) { local $/; my $t = <$h>; my ($fm) = $t =~ /\A---
-(.*?)
----/s; $fm //= "";
-        my ($m) = $fm =~ /^model:\s*(\S+)/m; my ($e) = $fm =~ /^effort:\s*(\S+)/m; my ($tl) = $fm =~ /^tools:\s*(.+)$/m;
-        printf "| 子代理 %s | %s / %s | .claude/agents/%s.md | 工具：%s |\n", $a, $m // "沒寫", $e // "沒寫", $a, $cell->($tl // "沒寫") }
-      else { printf "| 子代理 %s | 沒有這個檔 | — | %s |\n", $a, $a eq "visual-qa" ? "只有有畫面的 repo 才建" : "實作輪會拿到通用子代理" } }
-    my $asset = $ENV{SETTINGS_ASSETS} // ""; my $rule = "Bash(bash $asset/run-round.sh *)"; my $has = "沒有";
-    if (open my $h, "<:raw", "$root/.claude/settings.json") { local $/; my $j = eval { JSON::PP->new->utf8->decode(<$h>) };
-      my $al = ref $j eq "HASH" && ref $j->{permissions} eq "HASH" ? $j->{permissions}{allow} : undef;
-      $has = "有" if ref $al eq "ARRAY" && grep { $_ eq $rule } @$al }
-    printf "| 允許規則 | %s | .claude/settings.json | %s |\n", $has, $cell->($asset ? $rule : "標記檔沒有 assets");
-  '
-  printf '| 版本標記 | %s / %s | .claude/autoloop.json | skill 是 %s / %s%s |\n' "${MV:-none}" "$MB" "$VERSION" "$BUILD" \
+  ' "$CONFIG" "$LOCAL_CONFIG"
+  agent_settings_rows "$(marker_field assets)"
+  printf '| 安裝狀態 | %s / %s | .autoloop/install.json | skill 是 %s / %s%s |\n' "${MV:-none}" "$MB" "$VERSION" "$BUILD" \
     "$( [ "${MV:-none}/$MB" = "$VERSION/$BUILD" ] && echo '，一致' || echo '，不一致：要重跑 init')"
   exit 0
 fi
@@ -863,9 +875,10 @@ if [ "$ROLE" = next ]; then
   exit $?
 fi
 if [ "$ROLE" != check ] && [ "$ROLE" != sweep ]; then
-  [ -f "$MARKER" ] || { echo "no $MARKER: run /autoloop init" >&2; exit 2; }
+  [ -f "$CONFIG" ] || { echo "no $CONFIG: run /autoloop init" >&2; exit 2; }
+  [ -f "$INSTALL" ] || { echo "no $INSTALL (install state of this machine): run /autoloop init" >&2; exit 2; }
   if [ "$MV" != "$VERSION" ] || [ "$MB" != "$BUILD" ]; then
-    echo "MISMATCH: repo marker version=$MV build=$MB, skill version=$VERSION build=$BUILD — the skill was reinstalled; run /autoloop init, then open a new /autoloop run" >&2; exit 77
+    echo "MISMATCH: repo install state version=$MV build=$MB, skill version=$VERSION build=$BUILD — the skill was reinstalled; run /autoloop init, then open a new /autoloop run" >&2; exit 77
   fi
 fi
 if [ -f "$HOLD" ] && [ "$ROLE" != check ] && [ "$ROLE" != sweep ]; then
@@ -879,7 +892,7 @@ OUT=$LOGDIR/$TS-$ROLE.json; ERR=$LOGDIR/$TS-$ROLE.err; SUM=$LOGDIR/$TS-$ROLE.sum
 # --- one round per repo -------------------------------------------------------
 if [ -f "$RUNLOCK" ]; then
   OLD=$(cat "$RUNLOCK" 2>/dev/null)
-  if [ -n "$OLD" ] && kill -0 "$OLD" 2>/dev/null; then
+  if [ -n "$OLD" ] && os_alive "$OLD"; then
     echo "BUSY: round pid $OLD is still running (lock $RUNLOCK)" >&2; exit 75
   fi
   # The previous round's runner is dead, so no round is running: its .loop.lock is stale
@@ -892,51 +905,47 @@ fi
 # --- processes this script must never kill: itself and its ancestors ---------
 SAFE=" $$ "
 p=$PPID
-while [ "$p" -gt 1 ] 2>/dev/null; do SAFE="$SAFE$p "; p=$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' '); [ -z "$p" ] && break; done
+while [ "$p" -gt 1 ] 2>/dev/null; do SAFE="$SAFE$p "; p=$(os_ppid "$p"); [ -z "$p" ] && break; done
 # ...nor anything in the caller's own job (e.g. `run-round.sh implement | tail -1`): same process group.
-# The worker runs in its own group (setpgrp below), so its leftovers are still swept.
-MYPGID=$(ps -o pgid= -p $$ 2>/dev/null | tr -d ' ')
+# The worker runs in its own group (os_group_exec), so its leftovers are still swept.
+MYPGID=$(os_pgid $$)
 
 # Leftover policy: a process is swept only if its cwd is inside this repo AND its command
-# looks like a build/test/server tool. Shells, editors, the Claude app and this script's
-# own process tree are never touched, so a terminal the user left open in the repo survives.
+# looks like a build/test/server tool. Shells, editors, every agent's own app and CLI (each adapter's
+# agent_protected) and this script's own process tree are never touched, so a terminal the user left
+# open in the repo survives.
 SWEEP_PATTERN=${LOOP_SWEEP_PATTERN:-'(^|/)(vite|node|npm|npx|pnpm|yarn|tsc|esbuild|blender|cargo|rustc|playwright|chrom[a-z]*|python3?|tail|watchman)( |$)'}
 KILLED=""
-cwds() {  # "<pid> <cwd>" for every process of this user: /proc on Linux/WSL, lsof on macOS (built in)
-  if [ -e /proc/self/cwd ]; then
-    local d c
-    for d in /proc/[0-9]*; do
-      [ -O "$d" ] || continue
-      c=$(readlink "$d/cwd" 2>/dev/null) || continue
-      echo "${d#/proc/} $c"
-    done
-  else
-    lsof -a -d cwd -u "$(id -un)" -Fpn 2>/dev/null | awk '/^p/ {pid=substr($0,2)} /^n/ {print pid, substr($0,2)}'
-  fi
-}
+PROTECTED=()   # command-line fragments of every known agent's app and CLI
+while IFS= read -r l; do [ -n "$l" ] && PROTECTED+=("$l"); done < <(for a in $(agent_names); do ( . "$LOOP_HOME/agents/$a.sh" && agent_protected ) 2>/dev/null; done)
 sweep() {  # sets KILLED="<pid>(<cmd>) ..." — no subshell, so the list survives
   KILLED=""
   while read -r pid cwd; do
     [ -z "$pid" ] && continue
     case "$SAFE" in *" $pid "*) continue ;; esac
-    [ -n "$MYPGID" ] && [ "$(ps -o pgid= -p "$pid" 2>/dev/null | tr -d ' ')" = "$MYPGID" ] && continue
-    local cmd; cmd=$(ps -o command= -p "$pid" 2>/dev/null)
+    [ -n "$MYPGID" ] && [ "$(os_pgid "$pid")" = "$MYPGID" ] && continue
+    local cmd pr skip=""; cmd=$(os_cmdline "$pid")
     [ -z "$cmd" ] && continue
-    case "$cmd" in *Claude.app*|*"Claude Helper"*|*claude-code/*|*"$CLAUDE"*) continue ;; esac
+    for pr in ${PROTECTED[@]+"${PROTECTED[@]}"}; do case "$cmd" in *"$pr"*) skip=1; break ;; esac; done
+    [ -z "$skip" ] || continue
     echo "$cmd" | grep -qE "$SWEEP_PATTERN" || continue
     local tag; tag="$pid($(echo "$cmd" | cut -c1-30 | tr ' ' '_'))"
     if [ "${1:-}" = dry ]; then KILLED="$KILLED $tag"; continue; fi
-    kill -TERM "$pid" 2>/dev/null && KILLED="$KILLED $tag"
-  done < <(cwds | awk -v root="$ROOT" '
+    os_signal TERM "$pid" && KILLED="$KILLED $tag"
+  done < <(os_cwds | awk -v root="$ROOT" '
       {pid=$1; d=substr($0, length($1)+2); if (d==root || index(d, root "/")==1) print pid, d}')
-  if [ -n "$KILLED" ] && [ "${1:-}" != dry ]; then sleep 2; for k in $KILLED; do kill -KILL "${k%%(*}" 2>/dev/null; done; fi
+  if [ -n "$KILLED" ] && [ "${1:-}" != dry ]; then sleep 2; for k in $KILLED; do os_signal KILL "${k%%(*}"; done; fi
 }
 
 if [ "$ROLE" = check ]; then  # init's diagnosis: same rules as a real round, nothing changed
   P=missing; command -v perl >/dev/null && perl -MJSON::PP -e1 2>/dev/null && P=ok
-  C=missing; [ -x "$CLAUDE" ] && C=$CLAUDE
-  B=no; [ -f "$RUNLOCK" ] && kill -0 "$(cat "$RUNLOCK" 2>/dev/null)" 2>/dev/null && B="pid $(cat "$RUNLOCK")"
-  L=none; [ -f "$ROOT/.loop.lock" ] && L="$(( ( $(date +%s) - $(stat -c %Y "$ROOT/.loop.lock" 2>/dev/null || stat -f %m "$ROOT/.loop.lock") ) / 60 ))min-old"
+  # agent=[implement:<name>:<CLI path|missing> decide:<name>:<CLI path|missing>]: each worker role's agent and its CLI
+  C=""; for RA in implement:${LOOP_AGENT_IMPLEMENT:-$DEFAULT_AGENT} decide:${LOOP_AGENT_DECIDE:-$DEFAULT_AGENT}; do
+    A=${RA#*:}
+    if [ -f "$LOOP_HOME/agents/$A.sh" ]; then X=$( ( . "$LOOP_HOME/agents/$A.sh" && agent_bin ) 2>/dev/null ); X=${X:-missing}; else X=no-adapter; fi
+    C="$C ${RA%%:*}:$A:$X"; done; C=${C# }
+  B=no; [ -f "$RUNLOCK" ] && os_alive "$(cat "$RUNLOCK" 2>/dev/null)" && B="pid $(cat "$RUNLOCK")"
+  L=none; [ -f "$ROOT/.loop.lock" ] && L="$(( ( $(date +%s) - $(os_mtime "$ROOT/.loop.lock") ) / 60 ))min-old"
   # stop=no|user|resolve|run|decide|accept|supervisor|other: who wrote STOP (its `by=` field).
   # No by= at all (e.g. `touch STOP`) = the user; a by= nobody knows = other (someone's write in progress).
   S=no
@@ -947,10 +956,10 @@ if [ "$ROLE" = check ]; then  # init's diagnosis: same rules as a real round, no
   # hold=none|<minutes>min-old; hold-session=<id> from the marker, so resolve can check it still owns it.
   H=none; HS=none
   if [ -f "$HOLD" ]; then
-    H="$(( ( $(date +%s) - $(stat -c %Y "$HOLD" 2>/dev/null || stat -f %m "$HOLD") ) / 60 ))min-old"
+    H="$(( ( $(date +%s) - $(os_mtime "$HOLD") ) / 60 ))min-old"
     HS=$(sed -nE 's/.*"session" *: *"([^"]*)".*/\1/p' "$HOLD" 2>/dev/null | head -1); [ -n "$HS" ] || HS=unknown
   fi
-  K=none; [ -f "$PARKED" ] && K="$(( ( $(date +%s) - $(stat -c %Y "$PARKED" 2>/dev/null || stat -f %m "$PARKED") ) / 60 ))min-old"
+  K=none; [ -f "$PARKED" ] && K="$(( ( $(date +%s) - $(os_mtime "$PARKED") ) / 60 ))min-old"
   M="implement:${LOOP_MODEL_IMPLEMENT:-unset}/${LOOP_EFFORT_IMPLEMENT:-unset} decide:${LOOP_MODEL_DECIDE:-unset}/${LOOP_EFFORT_DECIDE:-unset} main:${LOOP_MODEL_MAIN:-unset}/${LOOP_EFFORT_MAIN:-unset}"
   # Subagent overrides (optional, chosen at init): listed only when set, with the effective pair
   # (the unset half inherits the subagent's role, same as the agents= comparison below).
@@ -975,7 +984,9 @@ if [ "$ROLE" = check ]; then  # init's diagnosis: same rules as a real round, no
   #   stale=[N: <ID> …]  the pending `[核准]` lines whose 「提於 YYYY-MM-DD」 is LOOP_PROPOSAL_TTL days old or
   #               more (part of pending=, not on top of it; [0:] when TTL is 0)
   #   dirty=yes|no   git status --porcelain
-  #   ctx=<pct>|?  context use of the calling session (ctx-usage.sh; needs CLAUDE_CODE_SESSION_ID and LOOP_CTX_WINDOW)
+  #   ctx=<pct>|?  context use of the calling session (ctx-usage.sh: an agent session it recognises, and LOOP_CTX_WINDOW)
+  #   caller=<session id>|none window-tool=yes|no  who called (ctx-usage.sh's session=) and whether its host
+  #                   knows the real window only through its own tool (next then requires --ctx)
   #   compacted=<n>|? reread=yes|no  compactions in the caller's transcript; reread=yes when the caller is
   #                   the main session recorded in .autoloop/main.json and n is above its "compacted"
   #                   (then a second line spells out what to do, since the protocol it needs was compacted away)
@@ -1035,12 +1046,14 @@ if [ "$ROLE" = check ]; then  # init's diagnosis: same rules as a real round, no
     END { print $n + 0, " ", $d + 0, " [", $s + 0, ":", join("", map { " $_" } @s), "]" }' "$ST" 2>/dev/null || echo "? ? [?]")"
   D=no; [ -n "$(git -C "$ROOT" status --porcelain 2>/dev/null)" ] && D=yes
   CX='?'; CC='?'; RD=no
-  if [ -n "${CLAUDE_CODE_SESSION_ID:-}" ]; then
-    CU=$(bash "$LOOP_HOME/ctx-usage.sh" 2>/dev/null)
+  CU=$(bash "$LOOP_HOME/ctx-usage.sh" 2>/dev/null)
+  CALLER=$(sed -nE 's/.*(^| )session=([^ ]+).*/\2/p' <<< "$CU"); CALLER=${CALLER:-none}
+  WTOOL=$(sed -nE 's/.*(^| )window-tool=(yes|no).*/\2/p' <<< "$CU"); WTOOL=${WTOOL:-no}
+  if [ "$CALLER" != none ]; then
     CX=$(sed -nE 's/.*pct=([0-9]+|\?).*/\1/p' <<< "$CU"); CC=$(sed -nE 's/.*compacted=([0-9]+).*/\1/p' <<< "$CU")
     [ -n "$CX" ] || CX='?'; [ -n "$CC" ] || CC='?'
     if [ "$CC" != '?' ]; then
-      RC0=$(perl -MJSON::PP -0777 -ne 'my $j = eval { decode_json($_) } or exit; print $j->{compacted} // 0 if ($j->{sessionId} // "") eq $ENV{CLAUDE_CODE_SESSION_ID}' "$ROOT/.autoloop/main.json" 2>/dev/null)
+      RC0=$(CALLER=$CALLER perl -MJSON::PP -0777 -ne 'my $j = eval { decode_json($_) } or exit; print $j->{compacted} // 0 if ($j->{sessionId} // "") eq $ENV{CALLER}' "$ROOT/.autoloop/main.json" 2>/dev/null)
       [ -n "$RC0" ] && [ "$CC" -gt "$RC0" ] 2>/dev/null && RD=yes
     fi
   fi
@@ -1061,40 +1074,16 @@ if [ "$ROLE" = check ]; then  # init's diagnosis: same rules as a real round, no
         my %h; $h{ (/^([^-]+)/)[0] // "?" }++ for @w;
         print join " ", map { "$_:$h{$_}" } sort keys %h;
       } }' 2>/dev/null || echo "?")
-  # agents=ok|none|<name>:<field>=<actual>≠<expected> …: .claude/agents/*.md frontmatter model/effort
-  # against the policy init applies: by default each subagent equals one of the three roles exactly —
-  # reviewer, decider = decide round; explorer = implement round;
-  # visual-qa (optional: only repos with screens have the file; absent is not an error) = decide round.
-  # LOOP_MODEL_<SUBAGENT>/LOOP_EFFORT_<SUBAGENT> (REVIEWER, DECIDER, EXPLORER, VISUAL_QA), when set,
-  # replace that half of the expectation. Reported only; the main session reminds once at start-up, init realigns.
-  AG=none
-  if ls "$ROOT"/.claude/agents/*.md >/dev/null 2>&1; then
-    AG=$(perl -CSD -Mutf8 -e '
-      my %exp;
-      for (["reviewer", "REVIEWER", "DECIDE"], ["decider", "DECIDER", "DECIDE"], ["explorer", "EXPLORER", "IMPLEMENT"], ["visual-qa", "VISUAL_QA", "DECIDE"]) {
-        my ($n, $k, $r) = @$_; my ($om, $oe) = ($ENV{"LOOP_MODEL_$k"}, $ENV{"LOOP_EFFORT_$k"});
-        $exp{$n} = [defined $om && length $om ? $om : $ENV{"LOOP_MODEL_$r"}, defined $oe && length $oe ? $oe : $ENV{"LOOP_EFFORT_$r"}];
-      }
-      my @bad;
-      for my $f (@ARGV) {
-        (my $n = $f) =~ s{.*/}{}; $n =~ s/\.md$//; my $e = $exp{$n} or next; my ($em, $ee) = @$e;
-        next unless defined $em && length $em;   # role not configured in env: nothing to compare
-        open my $fh, "<", $f or next; local $/; my $t = <$fh>; my ($fm) = $t =~ /\A---\r?\n(.*?)\r?\n---/s; $fm //= "";
-        my ($m) = $fm =~ /^model:[ \t]*"?([^"\r\n]+?)"?[ \t]*$/m; my ($ef) = $fm =~ /^effort:[ \t]*"?([^"\r\n]+?)"?[ \t]*$/m;
-        push @bad, "$n:model=" . ($m // "unset") . "≠$em" unless defined $m && (lc $m eq lc $em || index(lc $em, lc $m) >= 0);
-        push @bad, "$n:effort=" . ($ef // "unset") . "≠$ee" if defined $ee && length $ee && !(defined $ef && lc $ef eq lc $ee);
-      }
-      print @bad ? join(" ", @bad) : "ok"' "$ROOT"/.claude/agents/*.md 2>/dev/null || echo "?")
-  fi
+  # agents=ok|none|<name>:<field>=<actual>≠<expected> …: the subagent files' model/effort against the
+  # policy init applies (agent_subagents_check in the implement agent's adapter). Reported only; the
+  # main session reminds once at start-up, init realigns.
+  AG=$(agent_subagents_check); AG=${AG:-?}
   # waits=ok|<NAME>=<sec>≥<stall|wait-max>… : the repo's wait limits (env keys with a WAIT word, e.g.
   # LOOP_LOAD_WAIT; *_MS in milliseconds) that reach LOOP_STALL (a script that waits that long without
   # writing $LOOP_WAIT_BEAT is killed as stalled) or LOOP_WAIT_MAX (killed even with the heartbeat).
-  # Values from .claude/settings.local.json, then .claude/settings.json "env", then this process's env.
-  WT=$(perl -MJSON::PP -e '
-    my %v;
-    for my $f (reverse @ARGV) { open my $in, "<", $f or next; local $/; my $j = eval { decode_json(<$in>) } or next;
-      my $e = ref $j->{env} eq "HASH" ? $j->{env} : {}; $v{$_} = $e->{$_} for keys %$e }   # local (first arg) wins
-    for (keys %ENV) { $v{$_} //= $ENV{$_} }
+  # Values as the settings resolve (environment, .autoloop/local.json, .autoloop.json: loaded above).
+  WT=$(perl -e '
+    my %v = %ENV;
     my $num = sub { my $x = shift; defined $x && $x =~ /^\s*(\d+)\s*$/ ? $1 : undef };
     my $stall = $num->($v{LOOP_STALL}) // 1800; my $max = $num->($v{LOOP_WAIT_MAX}) // 7200; $max = $stall if $max < $stall;
     my @w;
@@ -1103,11 +1092,12 @@ if [ "$ROLE" = check ]; then  # init's diagnosis: same rules as a real round, no
       my $n = $num->($v{$k}) // next; $n = int($n / 1000) if $k =~ /_MS$/i;
       push @w, "$k=$n≥" . ($n >= $max ? "wait-max:$max" : "stall:$stall") if $n >= $stall;
     }
-    print @w ? join(" ", @w) : "ok"' "$ROOT/.claude/settings.local.json" "$ROOT/.claude/settings.json" 2>/dev/null || echo "?")
+    print @w ? join(" ", @w) : "ok"' 2>/dev/null || echo "?")
   sweep dry
-  MK=missing; [ -f "$MARKER" ] && MK="${MV:-none}/$MB"
+  MK=missing; [ -f "$INSTALL" ] && MK="${MV:-none}/$MB"
+  CF=missing; [ -f "$CONFIG" ] && CF=ok
   PF=$PROFILE; case "$PF" in strict|explore) ;; *) PF="invalid($PF)" ;; esac
-  echo "check: version=$VERSION build=$BUILD marker=$MK root=$ROOT perl=$P claude=$C bgtasks=$BGTASKS round-running=$B round-phase=[$(phase_view)] loop-lock=$L stop=$S hold=$H hold-session=$HS parked=$K ignored=$IGN models=[$M] profile=$PF agents=[$AG] waits=[$WT] open=[$O] new-ids=[$NI] resolved=$RS next=$NX rounds=$RNS accept=$AC unblock=$UB round-cost=$RC2 pending=$PN answered=${AN:-0} stale=${SN:-[?]} recent=[$RC] dirty=$D disk=$(disk_view) ctx=$CX compacted=$CC reread=$RD machine=[mode:$QM gate:$QG $MS] res=[$QRV] would-kill=[${KILLED# }]"
+  echo "check: version=$VERSION build=$BUILD marker=$MK config=$CF root=$ROOT perl=$P agent=[$C] bgtasks=$BGTASKS round-running=$B round-phase=[$(phase_view)] loop-lock=$L stop=$S hold=$H hold-session=$HS parked=$K ignored=$IGN models=[$M] profile=$PF agents=[$AG] waits=[$WT] open=[$O] new-ids=[$NI] resolved=$RS next=$NX rounds=$RNS accept=$AC unblock=$UB round-cost=$RC2 pending=$PN answered=${AN:-0} stale=${SN:-[?]} recent=[$RC] dirty=$D disk=$(disk_view) ctx=$CX compacted=$CC reread=$RD caller=$CALLER window-tool=$WTOOL machine=[mode:$QM gate:$QG $MS] res=[$QRV] would-kill=[${KILLED# }]"
   [ "$WT" = ok ] || [ "$WT" = '?' ] || echo "warn: wait limit at or above the stall window: $WT — a repo script waiting that long without writing \$LOOP_WAIT_BEAT is killed as stalled (LOOP_STALL); past LOOP_WAIT_MAX it is killed even with the heartbeat. Make the script write the heartbeat while it waits, or lower its limit."
   [ "$RD" = yes ] && echo "reread: this session was compacted (compacted=$CC, main.json records $RC0). Before anything else: Read $LOOP_HOME/run.md in full and follow its section 上下文被壓縮之後 (reload the desktop-app tools, then record compacted=$CC with the state subcommand; next reads the counters and a pending 停 from .autoloop/main.json itself)."
   exit 0
@@ -1163,7 +1153,7 @@ if { [ "$ROLE" = implement ] || [ "$ROLE" = accept ]; } && [ "$QMODE" != off ]; 
   # try_lock <fd> <mode>: non-blocking LOCK_SH (shared) or LOCK_EX (exclusive) on the fd. A lock taken
   # here stays with this process after perl exits (it belongs to the open file, which the fd keeps).
   try_lock() {
-    perl -MFcntl=:flock -e 'open(my $s, ">&=", $ARGV[0]) or die; flock($s, ($ARGV[1] eq "shared" ? LOCK_SH : LOCK_EX) | LOCK_NB) or exit 1' "$1" "$2"
+    os_try_lock "$1" "$2"
   }
   # acquire <queue dir> <mode> <fd> <what>: wait in line for <queue dir>/slot (already open on <fd>).
   # The ticket goes down before the first try, so a round that arrives while others wait never
@@ -1248,25 +1238,29 @@ scratch_done() {  # remove this round's scratch when the round ended normally (o
 # --- launch the worker in its own process group --------------------------------
 START=$(date +%s)
 ROUND_BASE=$(git rev-parse --verify -q HEAD 2>/dev/null || true)
-[ "$BGTASKS" = on ] || export CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1
-export BASH_MAX_TIMEOUT_MS=${BASH_MAX_TIMEOUT_MS:-$(( BASH_MAX * 1000 ))} BASH_DEFAULT_TIMEOUT_MS=${BASH_DEFAULT_TIMEOUT_MS:-600000}
-# A known session id tells us where the worker's transcript is (progress signal for the stall check).
-SID=$(uuidgen 2>/dev/null || cat /proc/sys/kernel/random/uuid 2>/dev/null); SID=$(echo "$SID" | tr A-Z a-z)
-SID_ARGS=(); [ -n "$SID" ] && SID_ARGS=(--session-id "$SID")
+# The adapter fixes the worker's session id in advance where the agent allows it (its transcript is the
+# stall check's progress signal) and sets the worker's own environment (background tasks, command cap).
+agent_prepare; SID=${AGENT_SID:-}
 # The PLAN item this round is about (what an implement round will do; the summary's item=, which
 # next.pl uses to tell a second stall on the same item from a first).
 ITEM=-; if [ "$ROLE" = implement ]; then ITEM=$(plan_next | cut -d'|' -f1); [ -n "$ITEM" ] || ITEM=none; fi
 [ "$ROLE" = accept ] && ITEM=$MILESTONE
-# The shell the worker's Bash tool runs in is the user's (Claude Code: CLAUDE_CODE_SHELL, else $SHELL),
-# and the worker cannot tell: it writes bash habits (web-games PERF-37: `for p in $SRV` under zsh kept
-# two pids as one word, `kill` failed, the cleanup `wait` hung for 30 min). Say which one it is.
-WSHELL=${CLAUDE_CODE_SHELL:-${SHELL:-}}; WSHELL=${WSHELL##*/}
+# The shell the worker's command tool runs in is the user's (agent_shell), and the worker cannot tell:
+# it writes bash habits (web-games PERF-37: `for p in $SRV` under zsh kept two pids as one word, `kill`
+# failed, the cleanup `wait` hung for 30 min). Say which one it is.
+WSHELL=$(agent_shell)
 case "$WSHELL" in
   zsh) SHELL_LINE="BASH-SHELL: zsh — Bash 工具跑在 zsh：沒加引號的 \$變數不會照空白拆成多個字（\`for p in \$PIDS\` 只跑一次）、glob 沒有符合會直接報錯；起停服務、watcher 照「背景程序與腳本」寫成 #!/bin/bash 腳本檔。" ;;
   bash) SHELL_LINE="BASH-SHELL: bash" ;;
-  *) WSHELL=unknown; SHELL_LINE="BASH-SHELL: unknown (SHELL=${SHELL:-unset}) — 先跑 \`ps -p \$\$ -o comm=\` 看是哪一種；起停服務、watcher 照「背景程序與腳本」寫成 #!/bin/bash 腳本檔。" ;;
+  *) WSHELL=unknown; SHELL_LINE="BASH-SHELL: unknown (SHELL=${SHELL:-unset}) — 先跑 \`$(os_shell_probe)\` 看是哪一種；起停服務、watcher 照「背景程序與腳本」寫成 #!/bin/bash 腳本檔。" ;;
 esac
-PROMPT_TEXT="$(cat "$PROMPT")
+# The agent's note (agents/<name>.md: how subagents, the command tool and context work on this agent)
+# follows the role prompt, which only uses neutral words.
+PROMPT_TEXT="$(cat "$PROMPT")"
+[ -f "$LOOP_HOME/agents/$AGENT.md" ] && PROMPT_TEXT="$PROMPT_TEXT
+
+$(cat "$LOOP_HOME/agents/$AGENT.md")"
+PROMPT_TEXT="$PROMPT_TEXT
 
 $SHELL_LINE"
 [ -n "$STALLED_TAIL" ] && PROMPT_TEXT="$PROMPT_TEXT
@@ -1281,53 +1275,47 @@ rm -f "$BEAT"
 # what the slot guarantees this round and which resources it holds;
 # LOOP_RUNNER is this script, for the worker's `gates` calls; LOOP_WAIT_BEAT is the wait heartbeat;
 # LOOP_SCRATCH is this round's scratch directory; LOOP_ROUND_BASE is HEAD when the round started, so the
-# repo's checks (instruction file 「完成條件」) can tell what this round changed: `git diff --name-only $LOOP_ROUND_BASE`.
+# repo's checks (instruction file 「完成條件」) can tell what this round changed: `git diff --name-only $LOOP_ROUND_BASE`;
+# LOOP_SESSION_ID is the worker's own session id (what it writes into STOP), LOOP_AGENT its agent.
 [ -n "$SOFT_S" ] || SOFT_S=$(( ROUND_SOFT * 60 )); [ -n "$CAP_S" ] || CAP_S=$(( ROUND_MAX * 60 ))
 CTXWIN=${LOOP_CTX_WINDOW:-$(awk -v m="$MODEL" '$1 == m { w = $2 } END { print w }' "$STATE/ctx-window" 2>/dev/null)}
-LOOP_PROFILE=$PROFILE LOOP_CTX_WINDOW=$CTXWIN LOOP_WORKER_CTX=$WORKER_CTX LOOP_ROUND_START=$START LOOP_ROUND_BASE=$ROUND_BASE LOOP_ROUND_SOFT=$(( SOFT_S / 60 )) LOOP_WAIT_BEAT=$BEAT LOOP_SCRATCH=$SCRATCH LOOP_MACHINE_SLOT=$QMODE LOOP_MACHINE_RES=$QRES LOOP_RUNNER=$LOOP_HOME/run-round.sh perl -e 'setpgrp(0,0); exec @ARGV or die "exec: $!"' -- \
-  "$CLAUDE" -p "$PROMPT_TEXT" ${SID_ARGS[@]+"${SID_ARGS[@]}"} \
-  --permission-mode auto --permission-prompts none \
-  --model "$MODEL" --effort "$EFFORT" --max-budget-usd "$BUDGET" \
-  --output-format json > "$OUT" 2> "$ERR" < /dev/null 9>&- 10>&- 11>&- 12>&- 13>&- 14>&- 15>&- 16>&- 17>&- &
+export LOOP_PROFILE=$PROFILE LOOP_CTX_WINDOW=$CTXWIN LOOP_WORKER_CTX=$WORKER_CTX LOOP_ROUND_START=$START LOOP_ROUND_BASE=$ROUND_BASE LOOP_ROUND_SOFT=$(( SOFT_S / 60 )) LOOP_WAIT_BEAT=$BEAT LOOP_SCRATCH=$SCRATCH LOOP_MACHINE_SLOT=$QMODE LOOP_MACHINE_RES=$QRES LOOP_RUNNER=$LOOP_HOME/run-round.sh LOOP_SESSION_ID=$SID LOOP_AGENT=$AGENT
+agent_exec "$PROMPT_TEXT" > "$OUT" 2> "$ERR" < /dev/null 9>&- 10>&- 11>&- 12>&- 13>&- 14>&- 15>&- 16>&- 17>&- &
 PID=$!
 set_phase running "$START" mode=$QMODE res=${QRES:-none} item=$ITEM queued=${QUEUED}s
-echo "round started: role=$ROLE model=$MODEL effort=$EFFORT pid=$PID item=$ITEM stall=${STALL}s wait-max=${WAIT_MAX}s soft=${SOFT_S}s cap=${CAP_S}s budget=\$$BUDGET bgtasks=$BGTASKS bash-max=$(( BASH_MAX_TIMEOUT_MS / 1000 ))s slot=$QMODE queued=${QUEUED}s res=${QRES:-none} shell=$WSHELL session=${SID:-unknown} ctx-window=${CTXWIN:-?} worker-ctx=${WORKER_CTX}% profile=$PROFILE log=$OUT"
+echo "round started: role=$ROLE agent=$AGENT model=$MODEL effort=$EFFORT pid=$PID item=$ITEM stall=${STALL}s wait-max=${WAIT_MAX}s soft=${SOFT_S}s cap=${CAP_S}s budget=\$$BUDGET bgtasks=$BGTASKS bash-max=${AGENT_BASH_MAX:-$BASH_MAX}s slot=$QMODE queued=${QUEUED}s res=${QRES:-none} shell=$WSHELL session=${SID:-unknown} ctx-window=${CTXWIN:-?} worker-ctx=${WORKER_CTX}% profile=$PROFILE log=$OUT"
 # If this script is stopped (TaskStop, Ctrl-C, kill), take the worker group down with it.
 # The stopper (TaskStop) may SIGKILL this script moments after the TERM, so do the
 # cheap, important things first: free the locks and write the summary; sweep last.
 on_signal() {
   trap - TERM INT HUP
-  kill -TERM -- "-$PID" 2>/dev/null
+  os_signal_group TERM "$PID"
   rm -f "$ROOT/.loop.lock" "$RUNLOCK" "$PHASE" "$LEDGER" "$LEDGER.tmp" "$BEAT" ${HOLDERS[@]+"${HOLDERS[@]}"}
   echo "$TS $ROLE $MODEL exit=130 $(( $(date +%s) - START ))s queued=${QUEUED}s interrupted | LOOP-STATUS: INTERRUPTED — run-round was stopped by a signal; worker group $PID killed" | tee "$SUM"
   scratch_done "LOOP-STATUS: INTERRUPTED"
-  kill -KILL -- "-$PID" 2>/dev/null
+  os_signal_group KILL "$PID"
   sweep
   exit 130
 }
 trap on_signal TERM INT HUP
 
-# progress: "<newest transcript mtime> <CPU seconds used by the worker's descendants so far>". The
-# worker's own CPU is left out on purpose: an idle or wedged claude process still ticks; its children
-# (Bash, gates, builds) only use CPU when real work runs. Transcript writes cover the model's own
-# turns and its subagents (they run in-process and write under <session>/subagents/).
-# The CPU figure is a ledger, not a snapshot: a process's CPU vanishes from `ps` when it exits, and a
-# gate that runs every test in its own short-lived process (nextest) under idle parents (cargo,
-# python) never shows 1 s of growth between two snapshots however hard it works (cloudtick: ten
+# progress: "<newest transcript write> <CPU seconds used by the worker's descendants so far>". The
+# worker's own CPU is left out on purpose: an idle or wedged agent process still ticks; its children
+# (commands, gates, builds) only use CPU when real work runs. Transcript writes (agent_activity) cover
+# the model's own turns and its subagents.
+# The CPU figure is a ledger, not a snapshot: a process's CPU vanishes from the process table when it
+# exits, and a gate that runs every test in its own short-lived process (nextest) under idle parents
+# (cargo, python) never shows 1 s of growth between two snapshots however hard it works (cloudtick: ten
 # 170 s test runs killed as stalled). So every 2 s the loop samples the descendants and adds what each
 # pid gained since it was last seen (all of it for a new pid); CPU already counted is never lost.
 # A child is counted up to the last sample it was alive in, so one that lives well under 2 s is only
 # partly counted (a gate of 1 s CPU-bound children still shows ~6 s per 30 s, well over the 1 s bar).
 # Children reparented away from the worker (orphans) are not followed.
-CFG=${CLAUDE_CONFIG_DIR:-$HOME/.claude}
 progress() {  # `progress sample` only updates the ledger; plain `progress` also prints the line
-  ps -axo pid=,ppid=,time= 2>/dev/null | perl -MFile::Glob=:bsd_glob -e '
-    my ($root, $cfg, $sid, $ledger, $mode) = @ARGV; my (%kids, %cpu, %prev);
-    while (<STDIN>) {
-      my ($p, $pp, $t) = split " "; next unless defined $t;
-      my $d = $t =~ s/^(\d+)-// ? $1 : 0; my @f = split /:/, $t; my $s = 0; $s = $s * 60 + $_ for @f;
-      push @{ $kids{$pp} }, $p; $cpu{$p} = $d * 86400 + $s;
-    }
+  local total
+  total=$(os_proc_cpu | perl -e '
+    my ($root, $ledger) = @ARGV; my (%kids, %cpu, %prev);
+    while (<STDIN>) { my ($p, $pp, $s) = split " "; next unless defined $s; push @{ $kids{$pp} }, $p; $cpu{$p} = $s }
     my $total = 0;
     if (open my $in, "<", $ledger) { $total = <$in> + 0; while (<$in>) { my ($p, $c) = split " "; $prev{$p} = $c } }
     my %now; my @q = @{ $kids{$root} // [] };
@@ -1339,34 +1327,28 @@ progress() {  # `progress sample` only updates the ledger; plain `progress` also
       printf $out "%.2f\n", $total; printf $out "%s %.2f\n", $_, $now{$_} for keys %now;
       close $out; rename "$ledger.tmp", $ledger;
     }
-    exit if $mode eq "sample";
-    my $m = 0;
-    if ($sid ne "") {
-      my @todo = (glob("$cfg/projects/*/$sid.jsonl"), glob("$cfg/projects/*/$sid"));
-      while (@todo) { my $f = shift @todo; my $t = (stat $f)[9] // 0; $m = $t if $t > $m;
-        if (-d $f && opendir my $dh, $f) { push @todo, map { "$f/$_" } grep { !/^\.\.?$/ } readdir $dh } }
-    }
-    printf "%d %.2f\n", $m, $total;' "$PID" "$CFG" "${SID:-}" "$LEDGER" "${1:-}"
+    printf "%.2f", $total;' "$PID" "$LEDGER")
+  [ "${1:-}" = sample ] && return 0
+  echo "$(agent_activity) ${total:-0}"
 }
 # What the machine looked like at a kill, for the tail file: the worker's process tree (pid, elapsed,
 # CPU, command) and the load averages.
 proc_tree() {
-  ps -axo pid=,ppid=,etime=,time=,command= 2>/dev/null | perl -e '
+  os_proc_list | perl -e '
     my $root = shift; my (%kids, %line);
     while (<STDIN>) { my ($p, $pp, $e, $t, $c) = /^\s*(\d+)\s+(\d+)\s+(\S+)\s+(\S+)\s+(.*)$/ or next; push @{ $kids{$pp} }, $p; $line{$p} = "$p elapsed=$e cpu=$t " . substr($c, 0, 160) }
     my @q = ([$root, 0]); my $n = 0;
     while (@q && $n < 25) { my ($p, $d) = @{ shift @q }; next unless $line{$p}; print "  ", "  " x $d, $line{$p}, "\n"; $n++; unshift @q, map { [$_, $d + 1] } @{ $kids{$p} // [] } }' "$1"
 }
-loadavg() { { cut -d' ' -f1-3 /proc/loadavg 2>/dev/null || sysctl -n vm.loadavg 2>/dev/null; } | tr -d '{}' | awk '{print $1, $2, $3}'; }
 rm -f "$LEDGER"
 # LAST_MOVE: last progress of any kind (a fresh wait beat included); LAST_REAL: last transcript write or CPU.
 STALLED=0; WHY=""; LAST_MOVE=$START; LAST_REAL=$START; LAST_M=0; LAST_CPU=0; LAST_B=0; N=0
-while kill -0 "$PID" 2>/dev/null; do
+while os_alive "$PID"; do
   N=$(( N + 1 ))
   if [ $(( N % 15 )) -eq 0 ]; then   # every ~30 s
     read -r M CPU <<< "$(progress)"
     NOW=$(date +%s)
-    B=0; [ -f "$BEAT" ] && B=$(mtime "$BEAT")
+    B=0; [ -f "$BEAT" ] && B=$(os_mtime "$BEAT")
     if [ "${M:-0}" -gt "$LAST_M" ] || perl -e 'exit !($ARGV[0] - $ARGV[1] >= 1)' "${CPU:-0}" "$LAST_CPU"; then
       LAST_MOVE=$NOW; LAST_REAL=$NOW
     elif [ "$B" -gt "$LAST_B" ]; then
@@ -1380,10 +1362,10 @@ while kill -0 "$PID" 2>/dev/null; do
     if [ -n "$WHY" ]; then
       case "$WHY" in over*) echo "STALLED: $WHY: killing process group $PID" >&2 ;;
         *) echo "STALLED: $WHY (no transcript write, no CPU in the worker's descendants): killing process group $PID" >&2 ;; esac
-      KILL_AT=$NOW; KILL_SINCE=$(( NOW - LAST_REAL )); KILL_LOAD=$(loadavg); KILL_TREE=$(proc_tree "$PID")
+      KILL_AT=$NOW; KILL_SINCE=$(( NOW - LAST_REAL )); KILL_LOAD=$(os_loadavg); KILL_TREE=$(proc_tree "$PID")
       KILL_MACHINE="slot=$QMODE"; case "$QMODE" in exclusive|shared) KILL_MACHINE="$KILL_MACHINE $(queue_state "$MDIR")" ;; esac
       KILL_BEAT=none; [ "$B" -gt 0 ] && KILL_BEAT="$(( NOW - B ))s ago: $(head -c 200 "$BEAT" 2>/dev/null | tr '\n' ' ')"
-      kill -TERM -- "-$PID" 2>/dev/null; sleep 5; kill -KILL -- "-$PID" 2>/dev/null
+      os_signal_group TERM "$PID"; sleep 5; os_signal_group KILL "$PID"
       STALLED=1; break
     fi
   else
@@ -1392,7 +1374,7 @@ while kill -0 "$PID" 2>/dev/null; do
   sleep 2
 done
 wait "$PID" 2>/dev/null; EXIT=$?
-kill -KILL -- "-$PID" 2>/dev/null   # anything left in the group
+os_signal_group KILL "$PID"   # anything left in the group
 ELAPSED=$(( $(date +%s) - START ))
 
 # --- cleanup --------------------------------------------------------------------
@@ -1402,51 +1384,14 @@ if [ -f "$ROOT/.loop.lock" ]; then LOCK_NOTE=" lock=removed($(head -c 120 "$ROOT
 rm -f "$RUNLOCK" "$PHASE" "$LEDGER" "$LEDGER.tmp" "$BEAT" ${HOLDERS[@]+"${HOLDERS[@]}"}
 
 # --- tail file: where a stalled worker was ---------------------------------------
-# The killed worker printed no JSON, so the summary alone said only STALLED (web-games UI-2c: the
-# answer was in the transcript). The transcript path is known from the start (--session-id), so
-# take its last tool calls, main and subagents: when each started, what it ran, whether it returned.
-# Prints the tail's tool section; its first line is "LAST <one-line description>" for the summary.
-tool_tail() {
-  perl -MJSON::PP -MTime::Local=timegm -e '
-    my ($cfg, $sid, $killat) = @ARGV; my (@uses, %done);
-    my @todo = (glob("$cfg/projects/*/$sid.jsonl"), glob("$cfg/projects/*/$sid"));
-    my @files;
-    while (@todo) { my $f = shift @todo; if (-d $f) { opendir my $dh, $f or next; push @todo, map { "$f/$_" } grep { !/^\.\.?$/ } readdir $dh } elsif ($f =~ /\.jsonl$/) { push @files, $f } }
-    for my $f (@files) {
-      (my $src = $f) =~ s{.*/}{}; $src =~ s/\.jsonl$//; $src = "main" if $src eq $sid;
-      open my $in, "<", $f or next;
-      while (<$in>) {
-        my $j = eval { decode_json($_) } or next; my $c = ref $j->{message} eq "HASH" ? $j->{message}{content} : undef;
-        next unless ref $c eq "ARRAY";
-        for my $b (@$c) {
-          next unless ref $b eq "HASH";
-          if (($b->{type} // "") eq "tool_use") {
-            my $i = ref $b->{input} eq "HASH" ? $b->{input} : {};
-            my ($what) = grep { defined && !ref && length } @$i{qw(command file_path pattern description prompt url)};
-            $what //= ""; $what =~ s/\s+/ /g; $what = substr($what, 0, 200);
-            push @uses, { ts => $j->{timestamp} // "", id => $b->{id} // "", name => $b->{name} // "?", what => $what, src => $src };
-          } elsif (($b->{type} // "") eq "tool_result") { $done{ $b->{tool_use_id} // "" } = $j->{timestamp} // "" }
-        }
-      }
-    }
-    sub epoch { my ($y, $mo, $d, $h, $mi, $s) = (shift // "") =~ /^(\d+)-(\d+)-(\d+)T(\d+):(\d+):(\d+)/ or return; timegm($s, $mi, $h, $d, $mo - 1, $y) }
-    # A result written at or after the kill is the kill itself (Claude Code records the killed call
-    # as a result, exit 137), not the call returning: web-games PERF-37 hung for 30 min in a cleanup
-    # `wait` and the tail said "returned".
-    for my $id (keys %done) { my $t = epoch($done{$id}); delete $done{$id} if defined $t && $t >= $killat }
-    @uses = sort { $a->{ts} cmp $b->{ts} } @uses;
-    unless (@uses) { print "LAST no tool call in the transcript", (@files ? "" : " (no transcript found)"), "\n"; exit }
-    my ($last) = grep { !exists $done{ $_->{id} } } reverse @uses; $last //= $uses[-1];
-    my $st = sub { my $u = shift; my $t = epoch($u->{ts}); exists $done{ $u->{id} } ? "returned" : "no result, running " . (defined $t ? $killat - $t : "?") . "s at the kill" };
-    (my $short = $last->{what}) =~ s/^(.{100}).+/$1…/;
-    print "LAST $last->{name} \"$short\" (" . $st->($last) . ($last->{src} eq "main" ? "" : ", in $last->{src}") . ")\n";
-    my @show = @uses > 10 ? @uses[-10 .. -1] : @uses;
-    print "  $_->{ts} [$_->{src}] $_->{name}: $_->{what} — " . $st->($_) . "\n" for @show;' "$CFG" "${SID:-none}" "$1"
-}
+# The killed worker printed no result, so the summary alone said only STALLED (web-games UI-2c: the
+# answer was in the transcript). agent_tool_tail reads the worker's last tool calls, main and
+# subagents: when each started, what it ran, whether it returned. Its first line is "LAST <one-line
+# description>" for the summary.
 TAIL=""
 if [ "$STALLED" = 1 ]; then
   TAIL=$LOGDIR/$TS-$ROLE.tail.txt
-  TT=$(tool_tail "$KILL_AT"); LAST=$(sed -n '1s/^LAST //p' <<< "$TT")
+  TT=$(agent_tool_tail "$KILL_AT"); LAST=$(sed -n '1s/^LAST //p' <<< "$TT")
   {
     echo "stalled: $WHY; killed after $(( KILL_AT - START ))s; last transcript write or CPU ${KILL_SINCE}s before the kill"
     echo "item: $ITEM"
@@ -1467,36 +1412,10 @@ fi
 if [ "$STALLED" = 1 ]; then
   STATUS="LOOP-STATUS: STALLED ($WHY; killed after ${ELAPSED}s; last: ${LAST:-?}; load=${KILL_LOAD%% *}; tail=${TAIL#"$ROOT"/})"
   IS_ERR=true; DENIALS=0; COST=0; TURNS=0; SUBAGENTS=none
-elif PARSED=$(perl -MJSON::PP -0777 -ne '   # perl core module: no jq needed
-    my $j = eval { JSON::PP->new->utf8->decode($_) }; ref $j eq "HASH" or exit 1;
-    binmode STDOUT, ":encoding(UTF-8)";
-    my $r = $j->{result} // "";
-    my ($st) = grep { /^LOOP-STATUS:/ } reverse split /\n/, $r;
-    # No status line = the worker ended its turn without reporting (typically it backgrounded a
-    # subagent and "waited" for a wake-up that never comes in -p mode). That is an error, not unknown.
-    unless (defined $st) { (my $h = substr($r, 0, 200)) =~ tr/\n/ /; $st = "LOOP-STATUS: ERROR (no status line: the worker ended its turn without reporting; result: $h)"; }
-    # subagents=[spawned:N bg:N killed:N] from the subagent_stats of the CLI (killed = all causes summed).
-    my $s = $j->{subagent_stats}; my $sa = "none";
-    if (ref $s eq "HASH") {
-      my $k = $s->{killed}; my $kn = ref $k eq "HASH" ? (($k->{parent} // 0) + ($k->{user} // 0) + ($k->{system} // 0)) : ($k // 0);
-      $sa = sprintf "spawned:%d bg:%d killed:%d", $s->{spawned} // 0, $s->{started_in_background} // 0, $kn;
-    }
-    printf "%s\t%d\t%.2f\t%d\t%s\t%s\n", ($j->{is_error} ? "true" : "false"),
-      scalar @{ $j->{permission_denials} // [] }, $j->{total_cost_usd} // 0, $j->{num_turns} // 0, $sa, $st;
-  ' "$OUT" 2>/dev/null); then
+elif PARSED=$(agent_result "$OUT"); then
   IFS=$'\t' read -r IS_ERR DENIALS COST TURNS SUBAGENTS STATUS <<< "$PARSED"
-  # Remember this model's window for the next round's LOOP_CTX_WINDOW: the modelUsage entry named by
-  # --model (key or canonicalModel), else, for an alias, the one that read the most input (the worker
-  # itself, not a subagent on another model). One line per --model value, newest wins.
-  W=$(RR_MODEL="$MODEL" perl -MJSON::PP -0777 -ne '
-    my $j = eval { JSON::PP->new->utf8->decode($_) } or exit; my $mu = $j->{modelUsage}; ref $mu eq "HASH" or exit;
-    my $want = $ENV{RR_MODEL}; my ($best, $bn) = (undef, -1);
-    for my $k (keys %$mu) { my $u = $mu->{$k}; ref $u eq "HASH" or next;
-      if ($k eq $want || ($u->{canonicalModel} // "") eq $want) { $best = $u; last }
-      my $n = ($u->{inputTokens} // 0) + ($u->{cacheReadInputTokens} // 0) + ($u->{cacheCreationInputTokens} // 0);
-      ($best, $bn) = ($u, $n) if $n > $bn; }
-    my $w = $best && $best->{contextWindow}; print $w if defined $w && $w =~ /^[1-9][0-9]*$/;
-  ' "$OUT" 2>/dev/null)
+  # Remember this model's window for the next round's LOOP_CTX_WINDOW. One line per --model value, newest wins.
+  W=$(agent_ctx_window "$OUT")
   if [ -n "$W" ]; then
     { awk -v m="$MODEL" '$1 != m' "$STATE/ctx-window" 2>/dev/null; echo "$MODEL $W"; } > "$STATE/ctx-window.$$" && mv "$STATE/ctx-window.$$" "$STATE/ctx-window"
   fi

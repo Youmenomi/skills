@@ -30,7 +30,7 @@ done
 [ -n "$OLDBUILD" ] && echo "$OLDBUILD" > "$REPO/skills/autoloop/assets/BUILD"
 B=$(cat "$REPO/skills/autoloop/assets/BUILD")
 for n in a b c d; do
-  perl -pi -e 's/"build":"[^"]*"/"build":"'"$B"'"/' "$(sb $n)/.claude/autoloop.json"
+  perl -pi -e 's/"build":"[^"]*"/"build":"'"$B"'"/' "$(sb $n)/.autoloop/install.json"
   git -C "$(sb $n)" -c user.name=t -c user.email=t@l commit -qam "build" 2>/dev/null
 done
 

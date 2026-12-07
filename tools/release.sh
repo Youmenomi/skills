@@ -6,7 +6,7 @@
 #   bump = highest type among pending files (semver: patch = fix, minor = feature, major = incompatible)
 #   Run the sandbox cases from tests/loop/CASES.md ("分層" table) BEFORE this script and record them
 #   in `tested:`; a pending file without it is refused here.
-#   every release needs /autoloop init in each repo: .claude/autoloop.json carries the full
+#   every release needs /autoloop init in each repo: .autoloop/install.json carries the full
 #   version and /autoloop run requires an exact match.
 #
 # Run it on the dev branch with a clean tree. It bumps skills/autoloop/assets/VERSION, rewrites
@@ -61,4 +61,4 @@ if [ "$BR" != main ]; then
   fi
 fi
 echo "released autoloop $NEW ($bump) → tag autoloop-v$NEW; $FF."
-echo "next: git push origin $BR main --follow-tags; ./install.sh; then /autoloop init in every repo (.claude/autoloop.json must say $NEW)"
+echo "next: git push origin $BR main --follow-tags; ./install.sh; then /autoloop init in every repo (.autoloop/install.json must say $NEW)"

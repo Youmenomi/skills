@@ -11,13 +11,13 @@ description: 自動開發 loop（Claude Code 版）。`/autoloop init` 準備 re
 - `/autoloop audit`：想知道架構本身有沒有選錯時用（milestone、方向感覺不對）。另開 session 叫它，它不讀開發者的設計推理，從需求、約束、程式碼與依賴重新判斷，報告寫在 `.autoloop/audit/`；要採納的提案再帶到 `resolve`。只讀，loop 跑著也可以用。
 - **里程碑驗收**：PLAN 項目加 `- 里程碑：<名稱>｜完成後：驗收[、audit（範圍）]`（resolve 排輪時會建議），那一項 DONE 後主 session 自動開一輪驗收（`accept.md`，用決策輪的模型）：只拿規格與你的決定、像使用者一樣操作成品，再對照 PLAN 找出驗收條件漏掉的；結果寫成 `docs/progress/accept/<ID>.md` 與提案，嚴重的開 NEEDS-USER，寫了 `audit` 的在等你清單建議你跑 `/autoloop audit`。想驗收一個已經做完的狀態，就在那一項補上 `- 里程碑：`；想等同主題的後續工作做完再驗，就請 resolve 把標記往後移（「排輪」第 9 點）。
 - **插需求、回答、核准提案**（loop 跑著時要加新工作、改規則、回答 AUTH、核准或擱置提案、移里程碑）：一律另開 session 叫 `/autoloop resolve`，它幫你評估、拍板後在兩輪之間寫進 repo（見最後「寫入使用者的決定」），下一個實作輪套用。主 session 只開輪、報狀態，不收決定：在那裡說了，它會請你改用 resolve。
-- **模式**：repo 的 `env` 設 `LOOP_PROFILE=strict`（嚴謹，正式開發）或 `explore`（探索，實驗與原型），init 第一次問、之後照用。探索模式只省每一輪的品質手續：每輪只跑最快一級的 gate（依路徑加跑照做）、判準只寫一行 `- 有效：…`、指令檔「實驗目標」範圍內的新工作直接進 PLAN（等你清單記 `[知會]`）、reviewer 每輪照審但只抓會讓後面幾輪跟著錯的問題、決策輪偏向可逆的選項、init 不建 visual-qa 與里程碑。不變的：單一 writer、STOP、停滯就殺、預算、時間與上下文檢查點、一輪多項、AUTH 照樣問你、不 push。實驗做出方向後改成 `strict` 重跑 init，它會補上嚴謹需要的規則並列出只有一行判準的 TODO 項目。
-- 沒給子指令：看 repo 有沒有 `.claude/autoloop.json`，沒有就當 `init`，有就當 `run`，並說一句你選了哪個。
+- **模式**：repo 的 `.autoloop.json` 設 `LOOP_PROFILE=strict`（嚴謹，正式開發）或 `explore`（探索，實驗與原型），init 第一次問、之後照用。探索模式只省每一輪的品質手續：每輪只跑最快一級的 gate（依路徑加跑照做）、判準只寫一行 `- 有效：…`、指令檔「實驗目標」範圍內的新工作直接進 PLAN（等你清單記 `[知會]`）、reviewer 每輪照審但只抓會讓後面幾輪跟著錯的問題、決策輪偏向可逆的選項、init 不建 visual-qa 與里程碑。不變的：單一 writer、STOP、停滯就殺、預算、時間與上下文檢查點、一輪多項、AUTH 照樣問你、不 push。實驗做出方向後改成 `strict` 重跑 init，它會補上嚴謹需要的規則並列出只有一行判準的 TODO 項目。
+- 沒給子指令：看 repo 有沒有 `.autoloop.json` 與 `.autoloop/install.json`，缺一個就當 `init`，都有就當 `run`，並說一句你選了哪個。
 
-本 skill 的所有執行檔都在安裝目錄的 `assets/`：`init.md`／`run.md`（加上開場用的 `run-start.md`）／`resolve.md`（三個子指令的協定，見「子指令」）、`run-round.sh`（輪次啟動器）、`next.pl`（run 主 session 的下一步，`run-round.sh next` 呼叫它）、`audit.md`（`audit` 子指令的協定）、`decide.md`（決策輪 prompt）、`accept.md`（驗收輪 prompt：標了里程碑的項目做完後，黑箱把成品用一遍）、`implement.md`（實作輪 prompt）、`reviewer.md`（reviewer 子代理的內文範本，init 抄進 repo）、`visual-qa.md`（看圖檢查子代理的內文範本，只有有畫面的 repo 才抄）、`ctx-usage.sh`、`VERSION`（semver）、`BUILD`（安裝時產生）、`RUNNER.md`（執行器規格，給 Claude Code 以外的平台）。skill 可以裝在 repo 層或使用者層，所以路徑要用找的，而且要以**文字形式**記住，因為允許規則是字串比對：
+本 skill 的所有執行檔都在安裝目錄的 `assets/`：`init.md`／`run.md`（加上開場用的 `run-start.md`）／`resolve.md`（三個子指令的協定，見「子指令」）、`run-round.sh`（輪次啟動器）、`next.pl`（run 主 session 的下一步，`run-round.sh next` 呼叫它）、`audit.md`（`audit` 子指令的協定）、`decide.md`（決策輪 prompt）、`accept.md`（驗收輪 prompt：標了里程碑的項目做完後，黑箱把成品用一遍）、`implement.md`（實作輪 prompt）、`reviewer.md`（reviewer 子代理的內文範本，init 抄進 repo）、`visual-qa.md`（看圖檢查子代理的內文範本，只有有畫面的 repo 才抄）、`ctx-usage.sh`（量自己的上下文）、`agents/`、`os/`、`hosts/`（平台轉接檔：哪個 agent 當工作者、哪個作業系統、互動 session 在哪個 host 上；目前只有 Claude Code 與 macOS／Linux）、`VERSION`（semver）、`BUILD`（安裝時產生）、`RUNNER.md`（執行器與轉接檔的規格）。skill 可以裝在 repo 層或使用者層，所以路徑要用找的，而且要以**文字形式**記住，因為允許規則是字串比對：
 - repo 層：`.claude/skills/autoloop/assets`（相對 repo 根目錄）
 - 使用者層：`~/.claude/skills/autoloop/assets`（**寫 `~`，不要展開成 `/Users/...`**）
-下文寫作 `$A`。`init` 把找到的那個字串寫進 `.claude/autoloop.json`，`run` 之後一律照那個字串呼叫，例如 `bash ~/.claude/skills/autoloop/assets/run-round.sh implement`。
+下文寫作 `$A`。`init` 把找到的那個字串寫進 `.autoloop/install.json`（這台機器的安裝狀態，不追蹤），`run` 之後一律照那個字串呼叫，例如 `bash ~/.claude/skills/autoloop/assets/run-round.sh implement`。
 
 **`LOOP-STATUS` 行**只屬於工作者（`implement.md`、`decide.md`、`accept.md`）的回覆；init、run 主 session、resolve、audit 對使用者說話時都不要加。
 
@@ -82,7 +82,7 @@ description: 自動開發 loop（Claude Code 版）。`/autoloop init` 準備 re
 
 這個 skill 不指定模型。四個要選模型的角色（init session、run 主 session、實作輪、決策輪；resolve、audit 與驗收輪用決策輪的設定）各做什麼、需要什麼能力，以及選模型時怎麼對照平台官方說明，寫在 `$A/init.md` 的「角色與模型需求」，只有 init 選模型時要讀。
 
-三個長期角色的模型與強度記在 repo 的 `.claude/settings.json` 的 `env`，init 開場讓使用者選、一律明寫：`LOOP_MODEL_IMPLEMENT`／`LOOP_EFFORT_IMPLEMENT`（實作輪）、`LOOP_MODEL_DECIDE`／`LOOP_EFFORT_DECIDE`（決策輪）、`LOOP_MODEL_MAIN`／`LOOP_EFFORT_MAIN`（run 主 session）。`run-round.sh` **沒有後備預設**，工作者的值沒設就拒絕啟動；主 session 不能改自己的模型，所以 run 只拿它比對、不符時請使用者確認。子代理（`.claude/agents/` 的 reviewer、decider、explorer，有畫面的 repo 另有 visual-qa）預設跟某個角色同一組，init 時可選「個別指定」，寫成選填的 `LOOP_MODEL_<子代理>`／`LOOP_EFFORT_<子代理>`（見 `$A/init.md`「角色與模型需求」）。init session 只用一次，不存設定，靠開場自我檢查。
+設定分三種：repo 根目錄的 `.autoloop.json`（追蹤，這個 repo 怎麼跑的規則，平的 JSON 物件、鍵是 `LOOP_*`）、`.autoloop/local.json`（不追蹤，個人覆寫）、`.autoloop/install.json`（不追蹤，這台機器的安裝狀態）；環境變數裡已有的 `LOOP_*` 蓋過兩個設定檔。三個長期角色的模型與強度記在 `.autoloop.json`，init 開場讓使用者選、一律明寫：`LOOP_MODEL_IMPLEMENT`／`LOOP_EFFORT_IMPLEMENT`（實作輪）、`LOOP_MODEL_DECIDE`／`LOOP_EFFORT_DECIDE`（決策輪）、`LOOP_MODEL_MAIN`／`LOOP_EFFORT_MAIN`（run 主 session）。`run-round.sh` **沒有後備預設**，工作者的值沒設就拒絕啟動；主 session 不能改自己的模型，所以 run 只拿它比對、不符時請使用者確認。子代理（agent 的子代理定義檔，Claude Code 是 `.claude/agents/`：reviewer、decider、explorer，有畫面的 repo 另有 visual-qa）預設跟某個角色同一組，init 時可選「個別指定」，寫成選填的 `LOOP_MODEL_<子代理>`／`LOOP_EFFORT_<子代理>`（見 `$A/init.md`「角色與模型需求」）。init session 只用一次，不存設定，靠開場自我檢查。
 
 **平台**：`run-round.sh` 用 Claude Code 的 `claude -p` 啟動工作者；run 主迴圈也用到 Claude Code 的背景執行與完成喚醒、TaskStop、AskUserQuestion，以及桌面 app 的標題與推播（缺後兩者時有降級規則）。其他平台見 `$A/RUNNER.md`：它寫明執行器必須保證的行為、主迴圈需要的平台能力與替代做法、驗收清單，讓該平台的 AI 寫出自己的執行器。
 

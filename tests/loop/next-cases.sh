@@ -19,10 +19,11 @@ BUILDF=$REPO/skills/autoloop/assets/BUILD; OLDBUILD=$(cat "$BUILDF" 2>/dev/null)
 "$REPO/tests/loop/sandbox.sh" "$NAME" >/dev/null || { echo "sandbox failed"; exit 1; }
 if [ -n "$OLDBUILD" ]; then
   echo "$OLDBUILD" > "$BUILDF"
-  perl -pi -e 's/"build":"[^"]*"/"build":"'"$OLDBUILD"'"/' "$SB/.claude/autoloop.json"
+  perl -pi -e 's/"build":"[^"]*"/"build":"'"$OLDBUILD"'"/' "$SB/.autoloop/install.json"
   git -C "$SB" -c user.name=t -c user.email=t@l commit -qam "keep BUILD"
 fi
 cd "$SB" || exit 1
+INSTALL_JSON=$(cat .autoloop/install.json)
 BASE=$(git rev-parse HEAD)
 RR=.claude/skills/autoloop/assets/run-round.sh
 FAIL=0; PASS=0
@@ -36,6 +37,7 @@ N=0
 reset() {   # back to the committed sandbox, no autoloop state
   git reset -q --hard "$BASE" && git clean -qfd -e .claude/skills
   rm -rf .autoloop STOP; mkdir -p .autoloop/logs; N=0
+  printf '%s\n' "$INSTALL_JSON" > .autoloop/install.json   # this machine's install state: not in git, so put it back
   unset CLAUDE_CODE_SESSION_ID LOOP_PRODUCT_IDS; export HOME=$REAL_HOME
 }
 REAL_HOME=$HOME
@@ -206,9 +208,9 @@ reset; sleep 30 & SP=$!; echo $SP > .autoloop/round.pid; nx; kill $SP 2>/dev/nul
 want "a round already running → busy" "has 'action=busy'"
 reset; nx --exit 2
 want "run-round exit 2 → stop" "has 'action=stop reason=run-round 用法或檔案錯誤（結束碼 2）'"
-reset; perl -pi -e 's/"build":"[^"]*"/"build":"old"/' .claude/autoloop.json; nx
+reset; perl -pi -e 's/"build":"[^"]*"/"build":"old"/' .autoloop/install.json; nx
 want "marker ≠ skill → stop, rerun init" "has 'action=stop reason=skill 已更新'"
-reset; nx; (unset LOOP_MODEL_DECIDE; OUT=$(bash $RR next 2>&1); grep -q 'action=stop reason=設定不完整' <<< "$OUT") && ok "a role without a model → stop, run init" || bad "a role without a model → stop, run init"
+reset; nx; (unset LOOP_MODEL_DECIDE; perl -MJSON::PP -0777 -i -pe '$j = decode_json($_); delete $j->{LOOP_MODEL_DECIDE}; $_ = encode_json($j)' .autoloop.json; OUT=$(bash $RR next 2>&1); grep -q 'action=stop reason=設定不完整' <<< "$OUT") && ok "a role without a model → stop, run init" || bad "a role without a model → stop, run init"
 reset; nx; (OUT=$(LOOP_PROFILE=fast bash $RR next 2>&1); grep -q 'action=stop reason=LOOP_PROFILE 的值不對（invalid(fast)）' <<< "$OUT") && ok "114 LOOP_PROFILE other than strict/explore → stop, run init" || bad "114 LOOP_PROFILE other than strict/explore → stop, run init"
 reset; nx; (OUT=$(LOOP_PROFILE=explore bash $RR next 2>&1); ! grep -q 'LOOP_PROFILE' <<< "$OUT") && ok "114 explore is a valid profile for next" || bad "114 explore is a valid profile for next"
 

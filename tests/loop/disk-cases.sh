@@ -19,7 +19,7 @@ BUILDF=$REPO/skills/autoloop/assets/BUILD; OLDBUILD=$(cat "$BUILDF" 2>/dev/null)
 "$REPO/tests/loop/sandbox.sh" "$NAME" >/dev/null || { echo "sandbox failed"; exit 1; }
 if [ -n "$OLDBUILD" ]; then
   echo "$OLDBUILD" > "$BUILDF"
-  perl -pi -e 's/"build":"[^"]*"/"build":"'"$OLDBUILD"'"/' "$SB/.claude/autoloop.json"
+  perl -pi -e 's/"build":"[^"]*"/"build":"'"$OLDBUILD"'"/' "$SB/.autoloop/install.json"
   git -C "$SB" -c user.name=t -c user.email=t@l commit -qam "keep BUILD"
 fi
 cd "$SB" || exit 1

@@ -27,7 +27,7 @@ for n in a b c d e; do "$REPO/tests/loop/sandbox.sh" "stall-$TS-$n" >/dev/null |
 [ -n "$OLDBUILD" ] && echo "$OLDBUILD" > "$REPO/skills/autoloop/assets/BUILD"
 B=$(cat "$REPO/skills/autoloop/assets/BUILD")
 for n in a b c d e; do
-  perl -pi -e 's/"build":"[^"]*"/"build":"'"$B"'"/' "$(sb $n)/.claude/autoloop.json"
+  perl -pi -e 's/"build":"[^"]*"/"build":"'"$B"'"/' "$(sb $n)/.autoloop/install.json"
   git -C "$(sb $n)" -c user.name=t -c user.email=t@l commit -qam "build" 2>/dev/null
 done
 summary() { grep 'LOOP-STATUS:' "$OUT/$1.out" | tail -1; }
@@ -49,13 +49,15 @@ want "LOOP_LOAD_WAIT=1800, LOOP_STALL=1800 → waits lists it" "grep -qF 'waits=
 want "… and a warn: line names LOOP_WAIT_BEAT" "grep -q '^warn: wait limit at or above the stall window: LOOP_LOAD_WAIT=1800' <<< \"\$O\" && grep -qF 'LOOP_WAIT_BEAT' <<< \"\$O\""
 O=$(LOOP_LOAD_WAIT=600 ck)
 want "a wait below the stall window → waits=[ok], no warn" "grep -qF 'waits=[ok]' <<< \"\$O\" && ! grep -q '^warn:' <<< \"\$O\""
-perl -MJSON::PP -0777 -i -pe 'my $j = decode_json($_); $j->{env}{LOOP_PHONE_WAIT_MS} = "9000000"; $j->{env}{LOOP_STALL} = "600"; $_ = JSON::PP->new->canonical->pretty->encode($j)' "$(sb d)/.claude/settings.json"
-O=$(LOOP_STALL=5000 ck)
-want "settings.json env wins over the process env; _MS in ms; past LOOP_WAIT_MAX says wait-max" "grep -qF 'waits=[LOOP_PHONE_WAIT_MS=9000≥wait-max:7200]' <<< \"\$O\""
-echo '{"env":{"LOOP_STALL":"10000","LOOP_WAIT_MAX":"20000"}}' > "$(sb d)/.claude/settings.local.json"
+perl -MJSON::PP -0777 -i -pe 'my $j = decode_json($_); $j->{LOOP_PHONE_WAIT_MS} = "9000000"; $j->{LOOP_STALL} = "600"; $_ = JSON::PP->new->canonical->pretty->encode($j)' "$(sb d)/.autoloop.json"
 O=$(ck)
-want "settings.local.json wins over settings.json" "grep -qF 'waits=[ok]' <<< \"\$O\""
-rm -f "$(sb d)/.claude/settings.local.json"; git -C "$(sb d)" checkout -q -- .claude/settings.json
+want ".autoloop.json is read; _MS in ms; past LOOP_WAIT_MAX says wait-max" "grep -qF 'waits=[LOOP_PHONE_WAIT_MS=9000≥wait-max:7200]' <<< \"\$O\""
+O=$(LOOP_WAIT_MAX=10000 ck)
+want "the process env wins over the file" "grep -qF 'waits=[LOOP_PHONE_WAIT_MS=9000≥stall:600]' <<< \"\$O\""
+echo '{"LOOP_STALL":"10000","LOOP_WAIT_MAX":"20000"}' > "$(sb d)/.autoloop/local.json"
+O=$(ck)
+want ".autoloop/local.json wins over .autoloop.json" "grep -qF 'waits=[ok]' <<< \"\$O\""
+rm -f "$(sb d)/.autoloop/local.json"; git -C "$(sb d)" checkout -q -- .autoloop.json
 
 echo "97 decide --stalled"
 LOOP_ROOT=$(sb d) bash "$RR" decide --model fake --effort low --stalled 20990101-000000-implement > "$OUT/d1.out" 2>&1; R=$?

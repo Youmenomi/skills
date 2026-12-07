@@ -6,6 +6,7 @@
 #      always a released state) and a change under skills/ needs one (CHECK_RANGE="<before>..HEAD").
 #      On dev the change-file rule is not enforced; dev carries a single change file until release.
 #   4. shell syntax
+#   5. the autoloop core names no agent or OS
 set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd); cd "$ROOT"
 fail=0
@@ -47,5 +48,13 @@ elif [ "$BRANCH" = main ] && git rev-parse --is-inside-work-tree >/dev/null 2>&1
   fi
 fi
 
-for s in skills/*/assets/*.sh install.sh tools/release.sh; do bash -n "$s" || { echo "FAIL: syntax $s"; fail=1; }; done
+for s in skills/*/assets/*.sh skills/*/assets/agents/*.sh skills/*/assets/os/*.sh install.sh tools/release.sh; do bash -n "$s" || { echo "FAIL: syntax $s"; fail=1; }; done
+
+# 5. autoloop core is platform-free: the runner, next.pl, ctx-usage.sh and the worker prompts' main files
+#    name no agent or OS. Those details live in assets/agents/<name>.{sh,md}, assets/os/<name>.sh and
+#    assets/hosts/<name>.md (RUNNER.md 第 0 節).
+CORE="$A/run-round.sh $A/next.pl $A/ctx-usage.sh $A/implement.md $A/decide.md $A/accept.md $A/reviewer.md $A/visual-qa.md"
+if grep -nHiE 'claude|codex|setpgrp|lsof|/proc/|sysctl|uuidgen|(^|[^a-z_])ps -|stat -[cf] ' $CORE; then
+  echo "FAIL: platform words in the autoloop core (move them to an agents/, os/ or hosts/ file)"; fail=1
+fi
 [ "$fail" = 0 ] && echo "OK" || exit 1
