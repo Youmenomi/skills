@@ -31,7 +31,7 @@ git clone https://github.com/Youmenomi/skills.git && cd skills && ./install.sh
 | `/autoloop resolve` | loop 停下或有事等你時，另開 session 叫它：講清楚為什麼停、要決定什麼、每個選項的後果與建議；你拍板後，等兩輪之間的空檔（期間主 session 不開新的一輪）照 supervisor 流程把決定寫進 repo，主 session 隨即自己繼續。只寫純文件；模型比對決策輪的設定 |
 | `/autoloop audit` | 想知道架構本身有沒有選錯時（milestone、方向感覺不對）手動叫：不讀開發者的設計推理，從需求、約束、程式碼與依賴重新判斷，報告寫在 `.autoloop/audit/`，結論只寫成提案，要採納的再帶到 `resolve`。只讀；模型比對決策輪的設定 |
 
-兩條讓 loop 不跑偏的規則（autoloop 與 claudeloop 共用）：**代理發現的新工作只能提案**，寫進切片記錄與等你清單的 `[核准]` 行，你核准才進 PLAN（放太久自動擱置；init 時可改成不需核准）；**提議要可證偽**，驗收條件、方案、提案都附「達成判準／沒達到長什麼樣」與「最可能錯在哪」，寫不出「沒達到」的只能當記錄。主 session 摘要帶最近切片的產品／非產品比例，連續三個非產品切片會提醒一次。
+兩條讓 loop 不跑偏的規則：**代理發現的新工作只能提案**，寫進切片記錄與等你清單的 `[核准]` 行，你核准才進 PLAN（放太久自動擱置；init 時可改成不需核准）；**提議要可證偽**，驗收條件、方案、提案都附「達成判準／沒達到長什麼樣」與「最可能錯在哪」，寫不出「沒達到」的只能當記錄。主 session 摘要帶最近切片的產品／非產品比例，連續三個非產品切片會提醒一次。
 
 所有執行檔（輪次啟動器、兩個 prompt、上下文計算、版本、給其他平台的執行器規格）都在 `skills/autoloop/assets/`，repo 裡不放任何腳本。skill 可以裝在使用者層（`~/.claude/skills/`，`npx skills add -g`）或 repo 層（`<repo>/.claude/skills/`，不加 `-g`），`init` 會把找到的那個路徑寫進 `.claude/autoloop.json` 和允許規則。`/autoloop run` 開場要求 `.claude/autoloop.json` 的版號和 skill 的 `VERSION` 完全相同，不符就只提示重跑 `/autoloop init`，不自動改。
 
@@ -42,17 +42,6 @@ git clone https://github.com/Youmenomi/skills.git && cd skills && ./install.sh
 - 同一台機器上跑多個 repo 的 loop：實作輪會自動排隊（`~/.cache/autoloop` 的整機槽位，flock 實作，程序死了自動釋放）。預設共用（各 repo 的實作輪並行）；驗收含效能量測之類對負載敏感檢查的項目在 PLAN 標題標 `[獨占]`（或加欄位 `- 獨占：是`），那一輪整機只跑它，其他 repo 的實作輪等它做完才開始；要用同機別的 repo 也會用的裝置（實機手機、模擬器）的項目標 `[獨占:手機]`（或欄位 `- 獨占：手機`），只鎖那個裝置、各裝置各自排隊，整機照樣共用。`/autoloop init` 會找出這些項目建議加標記。不必設定任何環境變數（`LOOP_QUEUE_MODE=off` 可讓一個 repo 不排）。決策輪不排。
 - 執行器（`run-round.sh`）與主迴圈依賴 Claude Code。其他平台：`skills/autoloop/assets/RUNNER.md` 寫明執行器必須保證的行為與驗收清單，init 會請該平台的 AI 依它寫出自己的執行器。
 - 桌面 app 以外的環境少了標題、側欄藍點與手機推播，其餘相同（`assets/run.md` 內有降級規則）。
-
-### claudeloop — 自動開發 loop，桌面 app 版（試作中）
-
-autoloop 的後繼，只支援 Claude 桌面 app 的 Code tab。差別在於工作者不是 `claude -p` 程序，而是主 session 開場用 `start_session` 開好的兩個長命 session（工作者、顧問），每輪先 `clear_session` 洗成空白對話再用 `SendMessage` 派工，所以背景 gate 不會被丟掉、卡權限看得到、側欄固定三張卡；主 session 就是你的窗口，問狀況、插需求、回答問題、停或繼續都在同一個 session 說。（app 只允許在你親口說話的回合開 session，所以不能每輪開新的，換代也要你開新 session。）
-
-| 子指令 | 做什麼 |
-|---|---|
-| `/claudeloop init` | 和 autoloop 的 init 同構：建或瘦身 harness、選三個角色（工作者、顧問、主 session）的模型、寫允許規則、ignore 與 `.claude/claudeloop.json`。可以直接在 autoloop 的 repo 上跑，兩邊的標記互不影響 |
-| `/claudeloop run` | 主 session 每輪 `loop.sh check` 挑角色（NEEDS-USER 有沒分流的 OPEN 就開顧問，否則開工作者做 PLAN 最上面可做的一項）、`start_session` 開 session、背景跑 `loop.sh watch` 當看門狗、收一行 `LOOP-STATUS`、留一行摘要；顧問把要你決定的事寫成簡報，主 session 照貼、問你、在輪間寫入；上下文到門檻就開下一代主 session 交棒 |
-
-和 autoloop 的機制差異：沒有 hold、parked、round.pid 與 STOP 的 by 協定，主 session 是唯一的輪間寫入者；停滯偵測與 token 上限在 `loop.sh watch`（看 `claude agents --json`、transcript mtime、子程序 CPU）；回合結束不等於做完，主 session 只認最後回覆的 `LOOP-STATUS` 行。PLAN 項目多了可選的 `- 前置：` 與 `- 獨占：`，第一期單工作者，第二期平行。驗證清單在 `tests/claudeloop/CASES.md`。
 
 ## 結構
 
