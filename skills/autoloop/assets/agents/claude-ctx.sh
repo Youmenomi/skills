@@ -14,7 +14,7 @@ SID=${CLAUDE_CODE_SESSION_ID:-}
 # In the desktop app the real window is known only from get_usage (the main session passes its
 # percentUsed to `next --ctx`).
 WT=no; [ "${CLAUDE_CODE_ENTRYPOINT:-}" = claude-desktop ] && WT=yes
-TAIL="agent=claude session=${SID:-none} window-tool=$WT"
+TAIL="agent=claude session=${SID:-none} window-tool=$WT host=claude-code"   # host: hosts/claude-code.md
 [ -z "$SID" ] && { echo "ctx=? window=? pct=? over=unknown (no CLAUDE_CODE_SESSION_ID) $TAIL"; exit 0; }
 CFG=${CLAUDE_CONFIG_DIR:-$HOME/.claude}
 PROJ=$(pwd -P | sed 's#[/.]#-#g')   # ~/.claude/projects encodes the cwd this way

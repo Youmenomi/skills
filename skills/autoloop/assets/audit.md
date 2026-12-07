@@ -12,9 +12,9 @@
 
 ## 開場
 
-1. 讀 `.autoloop/install.json`（沒有 → 請先跑 `/autoloop init`，結束）；`RR="<assets>/run-round.sh"`。
-2. **自我檢查**：自己的模型（桌面 app 用 `get_session` 傳 `"self"`，純 CLI 看 `ctx-usage.sh` 的 `model=`）與 `printenv CLAUDE_EFFORT`，對照決策輪的 `LOOP_MODEL_DECIDE`／`LOOP_EFFORT_DECIDE`（讀 `.autoloop.json`，`.autoloop/local.json` 有就蓋過它）。比較輕 → AskUserQuestion「切換後重開（建議）／照目前的繼續」。
-3. **範圍**：問使用者一題 AskUserQuestion（headless 就用預設）：「整個 repo（建議）」／「指定模組或目錄」；並問有沒有特別懷疑的地方（選單內建的「其他」讓使用者寫）。使用者的懷疑當成要查證的假設，不當成結論。
+1. 讀 `.autoloop/install.json`（沒有 → 請先跑 `/autoloop init`，結束）；`RR="<assets>/run-round.sh"`。跑 `bash $RR check`，用 Read 把它的 `host=<名>` 對應的 `<assets>/hosts/<名>.md`（host 能力表）整份讀進來：本檔用 `〔…〕` 標出的能力照那張表做。
+2. **自我檢查**：〔自己的模型與強度〕對照決策輪的 `LOOP_MODEL_DECIDE`／`LOOP_EFFORT_DECIDE`（讀 `.autoloop.json`，`.autoloop/local.json` 有就蓋過它）。比較輕 →〔提問〕「切換後重開（建議）／照目前的繼續」。
+3. **範圍**：〔提問〕一題（〔headless〕就用預設）：「整個 repo（建議）」／「指定模組或目錄」；並問有沒有特別懷疑的地方（選單內建的「其他」讓使用者寫）。使用者的懷疑當成要查證的假設，不當成結論。
 4. **審的版本**：一律審 HEAD。`bash $RR check` 的 `round-running=yes` 或 `dirty=yes` 時，工作樹可能有做到一半的切片：把 HEAD 匯出到暫存區再讀（`git archive HEAD | tar -x -C <暫存目錄>`），不讀工作樹；不碰 loop 的任何標記。報告寫明審的 commit。
 
 ## 讀什麼、不讀什麼

@@ -1,6 +1,6 @@
 ---
 name: autoloop
-description: 自動開發 loop（Claude Code 版）。`/autoloop init` 準備 repo 並選模型；`/autoloop run` 讓本 session 當主迴圈，每輪開獨立的 claude -p 工作者做一個切片，要人決定的事分流、不停整個 loop；`/autoloop resolve` 在 loop 停下時講清楚狀況、把你的決定寫進 repo；`/autoloop audit` 手動做架構審查，結論只寫成提案。
+description: 自動開發 loop。`/autoloop init` 準備 repo 並選模型；`/autoloop run` 讓本 session 當主迴圈，每輪開獨立的無頭工作者做一個切片，要人決定的事分流、不停整個 loop；`/autoloop resolve` 在 loop 停下時講清楚狀況、把你的決定寫進 repo；`/autoloop audit` 手動做架構審查，結論只寫成提案。
 ---
 
 # 用法
@@ -14,16 +14,15 @@ description: 自動開發 loop（Claude Code 版）。`/autoloop init` 準備 re
 - **模式**：repo 的 `.autoloop.json` 設 `LOOP_PROFILE=strict`（嚴謹，正式開發）或 `explore`（探索，實驗與原型），init 第一次問、之後照用。探索模式只省每一輪的品質手續：每輪只跑最快一級的 gate（依路徑加跑照做）、判準只寫一行 `- 有效：…`、指令檔「實驗目標」範圍內的新工作直接進 PLAN（等你清單記 `[知會]`）、reviewer 每輪照審但只抓會讓後面幾輪跟著錯的問題、決策輪偏向可逆的選項、init 不建 visual-qa 與里程碑。不變的：單一 writer、STOP、停滯就殺、預算、時間與上下文檢查點、一輪多項、AUTH 照樣問你、不 push。實驗做出方向後改成 `strict` 重跑 init，它會補上嚴謹需要的規則並列出只有一行判準的 TODO 項目。
 - 沒給子指令：看 repo 有沒有 `.autoloop.json` 與 `.autoloop/install.json`，缺一個就當 `init`，都有就當 `run`，並說一句你選了哪個。
 
-本 skill 的所有執行檔都在安裝目錄的 `assets/`：`init.md`／`run.md`（加上開場用的 `run-start.md`）／`resolve.md`（三個子指令的協定，見「子指令」）、`run-round.sh`（輪次啟動器）、`next.pl`（run 主 session 的下一步，`run-round.sh next` 呼叫它）、`audit.md`（`audit` 子指令的協定）、`decide.md`（決策輪 prompt）、`accept.md`（驗收輪 prompt：標了里程碑的項目做完後，黑箱把成品用一遍）、`implement.md`（實作輪 prompt）、`reviewer.md`（reviewer 子代理的內文範本，init 抄進 repo）、`visual-qa.md`（看圖檢查子代理的內文範本，只有有畫面的 repo 才抄）、`ctx-usage.sh`（量自己的上下文）、`agents/`、`os/`、`hosts/`（平台轉接檔：哪個 agent 當工作者、哪個作業系統、互動 session 在哪個 host 上；目前只有 Claude Code 與 macOS／Linux）、`VERSION`（semver）、`BUILD`（安裝時產生）、`RUNNER.md`（執行器與轉接檔的規格）。skill 可以裝在 repo 層或使用者層，所以路徑要用找的，而且要以**文字形式**記住，因為允許規則是字串比對：
-- repo 層：`.claude/skills/autoloop/assets`（相對 repo 根目錄）
-- 使用者層：`~/.claude/skills/autoloop/assets`（**寫 `~`，不要展開成 `/Users/...`**）
-下文寫作 `$A`。`init` 把找到的那個字串寫進 `.autoloop/install.json`（這台機器的安裝狀態，不追蹤），`run` 之後一律照那個字串呼叫，例如 `bash ~/.claude/skills/autoloop/assets/run-round.sh implement`。
+本 skill 的所有執行檔都在安裝目錄的 `assets/`：`init.md`／`run.md`（加上開場用的 `run-start.md`）／`resolve.md`（三個子指令的協定，見「子指令」）、`run-round.sh`（輪次啟動器）、`next.pl`（run 主 session 的下一步，`run-round.sh next` 呼叫它）、`audit.md`（`audit` 子指令的協定）、`decide.md`（決策輪 prompt）、`accept.md`（驗收輪 prompt：標了里程碑的項目做完後，黑箱把成品用一遍）、`implement.md`（實作輪 prompt）、`reviewer.md`（reviewer 子代理的內文範本，init 抄進 repo）、`visual-qa.md`（看圖檢查子代理的內文範本，只有有畫面的 repo 才抄）、`ctx-usage.sh`（量自己的上下文）、`agents/`、`os/`、`hosts/`（平台轉接檔：哪個 agent 當工作者、哪個作業系統、互動 session 在哪個 host 上；目前只有 Claude Code 與 macOS／Linux）、`VERSION`（semver）、`BUILD`（安裝時產生）、`RUNNER.md`（執行器與轉接檔的規格）。skill 可以裝在 repo 層或使用者層（位置見 host 能力表的〔skill 位置〕），所以路徑要用找的，而且要以**文字形式**記住（使用者層寫 `~`，不要展開成 `/Users/...`），因為允許規則是字串比對。下文寫作 `$A`。`init` 把找到的那個字串寫進 `.autoloop/install.json`（這台機器的安裝狀態，不追蹤），`run` 之後一律照那個字串呼叫，例如 `bash <$A>/run-round.sh implement`。
+
+**host 能力表**：init、run、resolve、audit 的協定只寫能力名，用 `〔…〕` 標出（〔提問〕〔改標題〕〔推播〕〔量上下文〕…），每個 host 的做法寫在 `$A/hosts/<名>.md`。子指令開場第一件事是認 host（`bash <$A>/ctx-usage.sh` 或 `check` 印的 `host=`），用 Read 把那份能力表和協定一起整份讀進來；上下文被壓縮之後兩份一起重讀。表的「沒有時」一欄是那個工具查不到時的做法。
 
 **`LOOP-STATUS` 行**只屬於工作者（`implement.md`、`decide.md`、`accept.md`）的回覆；init、run 主 session、resolve、audit 對使用者說話時都不要加。
 
 **語言**：對使用者說的話、選單的題目與選項，一律用使用者的語言（看對話；對話還沒有內容時看 repo 文件的語言）。skill 本身用中文寫，不代表要用中文回；使用者用英文就用英文。
 
-**問使用者**（init、run、resolve 用 AskUserQuestion 時）：對話框會蓋住前面的說明，使用者常常只看得到題目，所以題目要自己講得懂：題目文字本身含一句白話背景（發生了什麼、為什麼要你決定），不依賴前面的訊息；代號（NU-、OPS-、提案 ID）旁邊寫它是什麼；機制或術語第一次出現時用一句話說它是什麼、選了會發生什麼；選項標籤用白話，細節放選項說明。一個項目牽涉兩個以上使用者還沒聽過的概念時，先用文字講清楚、等使用者回覆，確認聽懂了再開選項題。使用者回「看不懂」或沒選選項，就換個說法重講，不原題重問。
+**問使用者**（init、run、resolve〔提問〕時）：對話框會蓋住前面的說明，使用者常常只看得到題目，所以題目要自己講得懂：題目文字本身含一句白話背景（發生了什麼、為什麼要你決定），不依賴前面的訊息；代號（NU-、OPS-、提案 ID）旁邊寫它是什麼；機制或術語第一次出現時用一句話說它是什麼、選了會發生什麼；選項標籤用白話，細節放選項說明。一個項目牽涉兩個以上使用者還沒聽過的概念時，先用文字講清楚、等使用者回覆，確認聽懂了再開選項題。使用者回「看不懂」或沒選選項，就換個說法重講，不原題重問。
 
 **等你清單**：STATUS 裡固定一節 `## 等你（不擋 loop）`，每項一行 `- [目視|核准|素材|其他|決定|知會] <要做什麼>：<位置或解除什麼>`。放的是要使用者做、但不需要停下 loop 的事；擋住 loop 的決定在 NEEDS-USER。實作輪負責增刪，run 主 session 負責讓使用者一直看得到。**代理發現的新工作只能提案**（`- [核准] 提案 <ID> <一句>：<切片記錄路徑>｜提於 <YYYY-MM-DD>`），使用者核准才進 PLAN；例外兩種：小修直接併進還沒開始的那一輪、記 `[知會] 已併`，不嚴重、又併不進去的既有問題寫進既有問題清單（「排輪」第 10、11 點）。提案一直留在等你清單，直到使用者在 resolve 說核准、不核准或先放著；放滿 `LOOP_PROPOSAL_TTL` 天（預設 7，0 關）還沒處理的算**逾期**：照樣留在清單、不自動擱置（web-games：逾期自動移走的 19 筆，使用者都沒看過，其中 12 筆仍成立），只是 run 開場改成只給數字、resolve 開場先講它們。`## 擱置提案` 只放使用者決定的，每行結尾記 `｜不核准 <YYYY-MM-DD>` 或 `｜先放著 <YYYY-MM-DD>`（沒記的當成先放著）；里程碑驗收輪回頭看先放著的那些。計數看 `check` 的 `pending=`，逾期的是其中的 `stale=`。
 
@@ -82,9 +81,9 @@ description: 自動開發 loop（Claude Code 版）。`/autoloop init` 準備 re
 
 這個 skill 不指定模型。四個要選模型的角色（init session、run 主 session、實作輪、決策輪；resolve、audit 與驗收輪用決策輪的設定）各做什麼、需要什麼能力，以及選模型時怎麼對照平台官方說明，寫在 `$A/init.md` 的「角色與模型需求」，只有 init 選模型時要讀。
 
-設定分三種：repo 根目錄的 `.autoloop.json`（追蹤，這個 repo 怎麼跑的規則，平的 JSON 物件、鍵是 `LOOP_*`）、`.autoloop/local.json`（不追蹤，個人覆寫）、`.autoloop/install.json`（不追蹤，這台機器的安裝狀態）；環境變數裡已有的 `LOOP_*` 蓋過兩個設定檔。三個長期角色的模型與強度記在 `.autoloop.json`，init 開場讓使用者選、一律明寫：`LOOP_MODEL_IMPLEMENT`／`LOOP_EFFORT_IMPLEMENT`（實作輪）、`LOOP_MODEL_DECIDE`／`LOOP_EFFORT_DECIDE`（決策輪）、`LOOP_MODEL_MAIN`／`LOOP_EFFORT_MAIN`（run 主 session）。`run-round.sh` **沒有後備預設**，工作者的值沒設就拒絕啟動；主 session 不能改自己的模型，所以 run 只拿它比對、不符時請使用者確認。子代理（agent 的子代理定義檔，Claude Code 是 `.claude/agents/`：reviewer、decider、explorer，有畫面的 repo 另有 visual-qa）預設跟某個角色同一組，init 時可選「個別指定」，寫成選填的 `LOOP_MODEL_<子代理>`／`LOOP_EFFORT_<子代理>`（見 `$A/init.md`「角色與模型需求」）。init session 只用一次，不存設定，靠開場自我檢查。
+設定分三種：repo 根目錄的 `.autoloop.json`（追蹤，這個 repo 怎麼跑的規則，平的 JSON 物件、鍵是 `LOOP_*`）、`.autoloop/local.json`（不追蹤，個人覆寫）、`.autoloop/install.json`（不追蹤，這台機器的安裝狀態）；環境變數裡已有的 `LOOP_*` 蓋過兩個設定檔。三個長期角色的模型與強度記在 `.autoloop.json`，init 開場讓使用者選、一律明寫：`LOOP_MODEL_IMPLEMENT`／`LOOP_EFFORT_IMPLEMENT`（實作輪）、`LOOP_MODEL_DECIDE`／`LOOP_EFFORT_DECIDE`（決策輪）、`LOOP_MODEL_MAIN`／`LOOP_EFFORT_MAIN`（run 主 session）。`run-round.sh` **沒有後備預設**，工作者的值沒設就拒絕啟動；主 session 不能改自己的模型，所以 run 只拿它比對、不符時請使用者確認。子代理（〔子代理定義檔〕：reviewer、decider、explorer，有畫面的 repo 另有 visual-qa）預設跟某個角色同一組，init 時可選「個別指定」，寫成選填的 `LOOP_MODEL_<子代理>`／`LOOP_EFFORT_<子代理>`（見 `$A/init.md`「角色與模型需求」）。init session 只用一次，不存設定，靠開場自我檢查。
 
-**平台**：`run-round.sh` 用 Claude Code 的 `claude -p` 啟動工作者；run 主迴圈也用到 Claude Code 的背景執行與完成喚醒、TaskStop、AskUserQuestion，以及桌面 app 的標題與推播（缺後兩者時有降級規則）。其他平台見 `$A/RUNNER.md`：它寫明執行器必須保證的行為、主迴圈需要的平台能力與替代做法、驗收清單，讓該平台的 AI 寫出自己的執行器。
+**平台**：`run-round.sh` 是不分平台的核心，工作者用哪個 agent（`agents/<名>.sh`，預設 `agents/DEFAULT`）、跑在哪個作業系統（`os/<名>.sh`）由轉接檔決定；互動 session 用的工具在 host 能力表（`hosts/<名>.md`）。目前只有 Claude Code 與 macOS／Linux。加平台見 `$A/RUNNER.md`：第 0 節是轉接檔的函式契約，另有核心保證的行為與驗收清單。
 
 ---
 
@@ -97,9 +96,9 @@ description: 自動開發 loop（Claude Code 版）。`/autoloop init` 準備 re
 - `resolve` → `assets/resolve.md`
 - `audit` → `assets/audit.md`
 
-**上下文被壓縮之後**：Claude Code 會把長對話換成摘要（閒置約 1 小時、上下文達 20 萬時的閒置壓縮最常見，run 主 session 最容易遇到）。壓縮後本檔原文還在，但上面讀進來的協定只剩檔名，摘要裡的流程會漏細節。所以只要看到對話開頭是「This session is being continued from a previous conversation」的摘要，或 `check` 印出 `reread=yes`，就先停下手上的事：把你這個子指令的協定整份重讀（run 照 `run.md` 的「上下文被壓縮之後」恢復狀態），再繼續；不要照摘要裡記得的流程做。桌面 app 工具（`set_session_title`、`set_unread`、`get_session`）的 `session_id` 一律是字串 `"self"`，不是 `CLAUDE_CODE_SESSION_ID`。
+**上下文被壓縮之後**：host 會把長對話換成摘要（Claude Code：閒置約 1 小時、上下文達 20 萬時的閒置壓縮最常見，run 主 session 最容易遇到）。壓縮後本檔原文還在，但上面讀進來的協定與 host 能力表只剩檔名，摘要裡的流程會漏細節。所以只要看到對話開頭是「This session is being continued from a previous conversation」的摘要，或 `check` 印出 `reread=yes`，就先停下手上的事：把你這個子指令的協定與 host 能力表整份重讀（run 照 `run.md` 的「上下文被壓縮之後」恢復狀態），再繼續；不要照摘要裡記得的流程做。
 
-本 skill 目錄就是載入時系統訊息寫的「Base directory for this skill」（repo 層 `.claude/skills/autoloop`，或使用者層 `~/.claude/skills/autoloop`）。「寫入使用者的決定」是 run 與 resolve 共用的流程，留在本檔最後。
+本 skill 目錄就是載入時系統訊息寫的「Base directory for this skill」（〔skill 位置〕的 repo 層或使用者層）。「寫入使用者的決定」是 run 與 resolve 共用的流程，留在本檔最後。
 
 **`run-round.sh` 認的是呼叫當下目錄的 git 根目錄**（`check` 印成 `root=`）。三個子指令一律在 repo 根目錄呼叫它，同一個命令裡 `cd` 到別處（例如 scratchpad 的 clone）之後就不要再呼叫；篩 `check` 的欄位時一定連 `root=` 一起留著看，`root=` 不是這個 repo 就整筆作廢、回到 repo 根目錄重跑，不拿它判斷有沒有輪次在跑。
 
@@ -107,10 +106,10 @@ description: 自動開發 loop（Claude Code 版）。`/autoloop init` 準備 re
 
 # 寫入使用者的決定（resolve）
 
-誰可以寫：只有 **resolve**（靠 `.autoloop/hold` 佔住兩輪之間的空檔；標記從放下到拆掉全程要有心跳，等輪次結束的期間也要，一律 `touch -c`，和 `.loop.lock` 同一套規則，見 resolve「寫入」）。**run 主 session 不寫**：使用者在那裡說的決定，它請使用者改用 resolve。**init 不走這段**：它不在 loop 跑著的時候寫（有輪次在跑、或主 session 還會開下一輪時，init 只診斷不寫入）。所有 writer 共同的規矩：**不刪別人的標記**：`.autoloop/hold` 只有 `hold-session` 是自己時才刪，`STOP` 只有 `stop=` 是自己的角色時才刪；看到別人的就停下來講清楚，不接手。**改狀態的步驟一步一個命令**：commit、`rm STOP`、刪 hold、刪 parked 各自單獨執行並看結束碼，前一步確認成功才做下一步；不串在同一段腳本或 `&&`／`;` 鏈裡，不靠 `set -e`。**只寫純文件**：NEEDS-USER、PLAN、STATUS、ADR 狀態、使用者核准的指令檔措辭、外部操作紀錄、使用者看過的版本說明這類對外文字、LICENSE／NOTICE 這類純文字；程式碼、測試、腳本、`.claude/` 設定與 agents 檔一律不碰，寫成 RESOLVED 的 `需求：` 項目交實作輪，實作輪也碰不到的：子代理檔的建立與對齊建議重跑 `/autoloop init`，其餘（`.claude/` 其他設定、指令檔的規則）列給使用者自己改。
+誰可以寫：只有 **resolve**（靠 `.autoloop/hold` 佔住兩輪之間的空檔；標記從放下到拆掉全程要有心跳，等輪次結束的期間也要，一律 `touch -c`，和 `.loop.lock` 同一套規則，見 resolve「寫入」）。**run 主 session 不寫**：使用者在那裡說的決定，它請使用者改用 resolve。**init 不走這段**：它不在 loop 跑著的時候寫（有輪次在跑、或主 session 還會開下一輪時，init 只診斷不寫入）。所有 writer 共同的規矩：**不刪別人的標記**：`.autoloop/hold` 只有 `hold-session` 是自己時才刪，`STOP` 只有 `stop=` 是自己的角色時才刪；看到別人的就停下來講清楚，不接手。**改狀態的步驟一步一個命令**：commit、`rm STOP`、刪 hold、刪 parked 各自單獨執行並看結束碼，前一步確認成功才做下一步；不串在同一段腳本或 `&&`／`;` 鏈裡，不靠 `set -e`。**只寫純文件**：NEEDS-USER、PLAN、STATUS、ADR 狀態、使用者核准的指令檔措辭、外部操作紀錄、使用者看過的版本說明這類對外文字、LICENSE／NOTICE 這類純文字；程式碼、測試、腳本、agent 設定目錄（〔允許規則〕所在的檔、〔子代理定義檔〕）一律不碰，寫成 RESOLVED 的 `需求：` 項目交實作輪，實作輪也碰不到的：子代理檔的建立與對齊建議重跑 `/autoloop init`，其餘（agent 設定目錄的其他設定、指令檔的規則）列給使用者自己改。
 
 1. 確認沒有輪次在跑：`bash $RR check` 的 `round-running=no`，`.loop.lock` 不存在或依指令檔的心跳規則已過期。否則不寫。
-2. 寫 `STOP`，內容一行 `by=resolve session=<CLAUDE_CODE_SESSION_ID> at=<ISO> items=<要寫的項目>`（repo 的 harness 只看檔案存不存在，內容讓 `check` 的 `stop=` 分辨是誰放的），再確認一次 `round-running=no`；resolve 另外確認 `hold-session` 仍是自己（見 resolve「寫入」第 5 步）。
+2. 寫 `STOP`，內容一行 `by=resolve session=<〔自己的 session id〕> at=<ISO> items=<要寫的項目>`（repo 的 harness 只看檔案存不存在，內容讓 `check` 的 `stop=` 分辨是誰放的），再確認一次 `round-running=no`；resolve 另外確認 `hold-session` 仍是自己（見 resolve「寫入」第 5 步）。
 3. 依 repo 指令檔的 Supervisor 規則（可改的範圍、文件檢查）改文件。新項目（NU、PLAN、提案）的號碼到這一步才定：重讀 NEEDS-USER、PLAN、STATUS 與最近的切片記錄，取下一個沒用過的（討論時用暫名，輪次可能在你等空檔時用掉同一個號碼）。
    - NEEDS-USER：該項「使用者決定」欄只寫使用者的原話與他選的選項標籤，加日期（YYYY-MM-DD，使用者）。選項說明、你的建議、你為了落地補的做法都不是使用者說的：另起一行 `- 補充（使用者未逐字確認）：…`，寫完回報使用者。之後 PLAN、切片記錄、指令檔引用這個決定時，只有原話與選項標籤可以寫成「使用者決定」，補充的部分寫「resolve 補充」。狀態：決定在這次寫入就全部落地（下面幾條改完 PLAN，沒有留給實作輪的「套用方式」）→ 直接 `APPLIED`；還有要實作輪做的（`需求：` 項目、PLAN 在停止清單裡、改指令檔的規則）→ `RESOLVED`。不要為了記帳留 RESOLVED：PLAN 沒有 TODO 時，只為套用它而開的實作輪可能被 repo 的開場腳本以「PLAN 沒有 TODO」擋下。
    - 決策輪分流時標成 BLOCKED、阻擋欄寫「<該項 ID>（等使用者決定）」的 PLAN 項目：改回 `TODO`（位置不動），已有證據的照上面「決定後只驗受影響的部分」加一行；決定是不做的照「不做的寫法」。PLAN 在停止清單裡就寫進該項「套用方式」，交給實作輪。

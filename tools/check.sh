@@ -7,6 +7,7 @@
 #      On dev the change-file rule is not enforced; dev carries a single change file until release.
 #   4. shell syntax
 #   5. the autoloop core names no agent or OS
+#   6. every 〔capability〕 the interactive protocols use has a row in each hosts/*.md
 set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd); cd "$ROOT"
 fail=0
@@ -57,4 +58,12 @@ CORE="$A/run-round.sh $A/next.pl $A/ctx-usage.sh $A/implement.md $A/decide.md $A
 if grep -nHiE 'claude|codex|setpgrp|lsof|/proc/|sysctl|uuidgen|(^|[^a-z_])ps -|stat -[cf] ' $CORE; then
   echo "FAIL: platform words in the autoloop core (move them to an agents/, os/ or hosts/ file)"; fail=1
 fi
+# 6. every capability the interactive protocols name as 〔…〕 has a row in every host table (hosts/*.md),
+#    so a protocol never asks for something a host does not say how to do.
+CAPS=$(perl -CSD -Mutf8 -ne 'print "$1\n" while /〔([^〕…]+)〕/g' skills/autoloop/SKILL.md $A/run.md $A/run-start.md $A/resolve.md $A/audit.md $A/init.md $A/next.pl | sort -u)
+for h in $A/hosts/*.md; do
+  HAVE=$(perl -CSD -Mutf8 -ne 'next unless /^\| 〔/; my ($c) = split /\|/, substr($_, 1); print "$1\n" while $c =~ /〔([^〕]+)〕/g' "$h" | sort -u)
+  MISS=$(comm -23 <(echo "$CAPS") <(echo "$HAVE"))
+  [ -z "$MISS" ] || { echo "FAIL: $h has no row for: $(echo $MISS)"; fail=1; }
+done
 [ "$fail" = 0 ] && echo "OK" || exit 1

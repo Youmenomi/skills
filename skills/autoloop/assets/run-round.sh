@@ -987,6 +987,8 @@ if [ "$ROLE" = check ]; then  # init's diagnosis: same rules as a real round, no
   #   ctx=<pct>|?  context use of the calling session (ctx-usage.sh: an agent session it recognises, and LOOP_CTX_WINDOW)
   #   caller=<session id>|none window-tool=yes|no  who called (ctx-usage.sh's session=) and whether its host
   #                   knows the real window only through its own tool (next then requires --ctx)
+  #   host=<name>|none  the interactive host of the caller (ctx-usage.sh's host=): its capability table is
+  #                   hosts/<name>.md, which the protocols read with themselves
   #   compacted=<n>|? reread=yes|no  compactions in the caller's transcript; reread=yes when the caller is
   #                   the main session recorded in .autoloop/main.json and n is above its "compacted"
   #                   (then a second line spells out what to do, since the protocol it needs was compacted away)
@@ -1049,6 +1051,7 @@ if [ "$ROLE" = check ]; then  # init's diagnosis: same rules as a real round, no
   CU=$(bash "$LOOP_HOME/ctx-usage.sh" 2>/dev/null)
   CALLER=$(sed -nE 's/.*(^| )session=([^ ]+).*/\2/p' <<< "$CU"); CALLER=${CALLER:-none}
   WTOOL=$(sed -nE 's/.*(^| )window-tool=(yes|no).*/\2/p' <<< "$CU"); WTOOL=${WTOOL:-no}
+  HOST=$(sed -nE 's/.*(^| )host=([a-z0-9-]+).*/\2/p' <<< "$CU"); HOST=${HOST:-none}
   if [ "$CALLER" != none ]; then
     CX=$(sed -nE 's/.*pct=([0-9]+|\?).*/\1/p' <<< "$CU"); CC=$(sed -nE 's/.*compacted=([0-9]+).*/\1/p' <<< "$CU")
     [ -n "$CX" ] || CX='?'; [ -n "$CC" ] || CC='?'
@@ -1097,9 +1100,9 @@ if [ "$ROLE" = check ]; then  # init's diagnosis: same rules as a real round, no
   MK=missing; [ -f "$INSTALL" ] && MK="${MV:-none}/$MB"
   CF=missing; [ -f "$CONFIG" ] && CF=ok
   PF=$PROFILE; case "$PF" in strict|explore) ;; *) PF="invalid($PF)" ;; esac
-  echo "check: version=$VERSION build=$BUILD marker=$MK config=$CF root=$ROOT perl=$P agent=[$C] bgtasks=$BGTASKS round-running=$B round-phase=[$(phase_view)] loop-lock=$L stop=$S hold=$H hold-session=$HS parked=$K ignored=$IGN models=[$M] profile=$PF agents=[$AG] waits=[$WT] open=[$O] new-ids=[$NI] resolved=$RS next=$NX rounds=$RNS accept=$AC unblock=$UB round-cost=$RC2 pending=$PN answered=${AN:-0} stale=${SN:-[?]} recent=[$RC] dirty=$D disk=$(disk_view) ctx=$CX compacted=$CC reread=$RD caller=$CALLER window-tool=$WTOOL machine=[mode:$QM gate:$QG $MS] res=[$QRV] would-kill=[${KILLED# }]"
+  echo "check: version=$VERSION build=$BUILD marker=$MK config=$CF root=$ROOT perl=$P agent=[$C] bgtasks=$BGTASKS round-running=$B round-phase=[$(phase_view)] loop-lock=$L stop=$S hold=$H hold-session=$HS parked=$K ignored=$IGN models=[$M] profile=$PF agents=[$AG] waits=[$WT] open=[$O] new-ids=[$NI] resolved=$RS next=$NX rounds=$RNS accept=$AC unblock=$UB round-cost=$RC2 pending=$PN answered=${AN:-0} stale=${SN:-[?]} recent=[$RC] dirty=$D disk=$(disk_view) ctx=$CX compacted=$CC reread=$RD caller=$CALLER window-tool=$WTOOL host=$HOST machine=[mode:$QM gate:$QG $MS] res=[$QRV] would-kill=[${KILLED# }]"
   [ "$WT" = ok ] || [ "$WT" = '?' ] || echo "warn: wait limit at or above the stall window: $WT — a repo script waiting that long without writing \$LOOP_WAIT_BEAT is killed as stalled (LOOP_STALL); past LOOP_WAIT_MAX it is killed even with the heartbeat. Make the script write the heartbeat while it waits, or lower its limit."
-  [ "$RD" = yes ] && echo "reread: this session was compacted (compacted=$CC, main.json records $RC0). Before anything else: Read $LOOP_HOME/run.md in full and follow its section 上下文被壓縮之後 (reload the desktop-app tools, then record compacted=$CC with the state subcommand; next reads the counters and a pending 停 from .autoloop/main.json itself)."
+  [ "$RD" = yes ] && echo "reread: this session was compacted (compacted=$CC, main.json records $RC0). Before anything else: Read $LOOP_HOME/run.md and $LOOP_HOME/hosts/$HOST.md in full and follow run.md's section 上下文被壓縮之後 (〔載入工具〕 again, then record compacted=$CC with the state subcommand; next reads the counters and a pending 停 from .autoloop/main.json itself)."
   exit 0
 fi
 

@@ -2,7 +2,7 @@
 # next.pl — what the run main session does next. Called as `run-round.sh next [--start] [--exit N]
 # [--hold-timeout] [--ctx PCT]`, which passes its own `check` output in NEXT_CHECK and runs this from
 # the repo root. --ctx is the session's context use in % of its real window, as the desktop app's
-# get_usage reports it; without it, check's ctx= (only known when LOOP_CTX_WINDOW is set).
+# the host's 〔量上下文〕 reports it; without it, check's ctx= (only known when LOOP_CTX_WINDOW is set).
 #
 # Read-only and deterministic: it reads `check`, the newest round summary (.autoloop/logs/*.summary),
 # .autoloop/main.json and .autoloop/parked, and prints what to do. It writes nothing; every counter
@@ -16,7 +16,7 @@
 #   summary: the round's one-line summary; {一句} is for the main session to fill in (after a round)
 #   notify:  new-pending <n> | streak <n> | denials <n>   (non-stop notifications, `;`-separated)
 #   agents:, waits:  check's agents=/waits= when not ok (--start only; run-start.md says what to tell the user)
-#   title:   the session title to set (session_id "self")
+#   title:   the session title to set (〔改標題〕)
 #   parked:  the line to write into .autoloop/parked (action=park)
 #   state:   key=value… to pass to `run-round.sh state`, before anything else
 #   then:    what to do, in one sentence
@@ -34,7 +34,7 @@ while (@ARGV) {
   elsif ($a eq "--ctx") { $opt{ctx} = shift @ARGV; die "next: --ctx needs a percentage or none\n" unless defined $opt{ctx} && $opt{ctx} =~ /^(\d+|none)$/ }
   else { print STDERR "usage: run-round.sh next [--start] [--exit N] [--hold-timeout] [--ctx PCT|none]\n"; exit 2 }
 }
-# --ctx none = get_usage was called but could not say; fall back to the estimate like a CLI run
+# --ctx none = 〔量上下文〕 was tried but could not say; fall back to the estimate like a CLI run
 my $ctxasked = defined $opt{ctx};
 $opt{ctx} = undef if $ctxasked && $opt{ctx} eq "none";
 
@@ -143,7 +143,7 @@ sub ctxnote { defined $ctx ? "上下文 $ctx%" : "" }
 sub stop {   # notify-and-stop, no parked marker (the cases a single decision does not fix); $mark ✓ for a normal finish
   my ($why, $mark) = @_;
   title(($mark // "⚠") . " loop $REPO · $why");
-  then("通知並停：set_unread true、發一則推播（使用者剛說過話也照發，在看的話工具自己會回 not sent）、在對話裡說明原因（$why）與使用者該做什麼，結束 turn；不放停靠標記。使用者說「繼續」時再跑 next。");
+  then("通知並停：〔設未讀〕、〔推播〕一則（使用者剛說過話也照發，不自己判斷使用者在不在）、在對話裡說明原因（$why）與使用者該做什麼，結束 turn；不放停靠標記。使用者說「繼續」時再跑 next。");
   emit("stop", $why);
 }
 sub park {   # stop and wait for a decision: parked marker + background wait
@@ -155,7 +155,7 @@ sub park {   # stop and wait for a decision: parked marker + background wait
   $p{app} = $m->{appSessionId} if ($m->{appSessionId} // "") =~ /^local_/;   # the desktop app id resolve messages
   $out{parked} = JSON::PP->new->canonical->encode(\%p);
   title("⏸ loop $REPO · 等你：$why");
-  then("停下等使用者：把 parked: 那行寫進 .autoloop/parked；推播一則、set_unread true（使用者剛說過話也照做，不自己判斷使用者在不在）；在對話裡列出要使用者決定的項目（全停的項目、理由、supervisor 建議）與其他等使用者的項目；背景執行 bash \$RR wait-parked，結束 turn。");
+  then("停下等使用者：把 parked: 那行寫進 .autoloop/parked；〔推播〕一則、〔設未讀〕（使用者剛說過話也照做，不自己判斷使用者在不在）；在對話裡列出要使用者決定的項目（全停的項目、理由、supervisor 建議）與其他等使用者的項目；背景執行 bash \$RR wait-parked，結束 turn。");
   emit("park", $why);
 }
 
@@ -166,19 +166,19 @@ if ($c{reread} eq "yes") {
   emit("reread", "上下文被壓縮過（compacted=$c{compacted}）");
 }
 # Where the host knows the real window only through its own tool (check's window-tool=yes, e.g. the
-# desktop app's get_usage), a call without --ctx is a forgotten step (case 81: every next after a
+# desktop app's 〔量上下文〕), a call without --ctx is a forgotten step (case 81: every next after a
 # compaction dropped it), so refuse rather than skip the threshold silently.
 if (!$ctxasked && $c{"window-tool"} eq "yes") {
   my @args = grep { defined } ($opt{start} ? "--start" : undef, defined $opt{exit} ? "--exit $opt{exit}" : undef,
     $opt{holdtimeout} ? "--hold-timeout" : undef);
-  then("先呼叫 get_usage（\"self\"），再跑 bash \$RR next " . join(" ", @args, "--ctx <context.percentUsed>") . "（get_usage 不能用就帶 --ctx none）；這次的輸出不算，什麼都不做。");
-  emit("need-ctx", "桌面 app 裡跑 next 要帶 --ctx");
+  then("先〔量上下文〕，再跑 bash \$RR next " . join(" ", @args, "--ctx <n>") . "（量不到就帶 --ctx none）；這次的輸出不算，什麼都不做。");
+  emit("need-ctx", "這個 host 跑 next 要帶 --ctx");
 }
 if ($c{config} eq "missing") { stop("沒有 .autoloop.json，請先跑 /autoloop init") }
 if ($c{marker} eq "missing") { stop("這台機器還沒在這個 repo 跑過 init（沒有 .autoloop/install.json），請先跑 /autoloop init") }
 if ($c{marker} ne "$c{version}/$c{build}") {
   title("⚠ loop $REPO · skill 已更新，請重跑 init");
-  then("通知並停：set_unread true、推播一則；告訴使用者 repo 是 $c{marker}、skill 是 $c{version}/$c{build}，請重跑 /autoloop init 後開新的 run session（本 session 載的是舊協定，不再開輪）；結束 turn。");
+  then("通知並停：〔設未讀〕、〔推播〕一則；告訴使用者 repo 是 $c{marker}、skill 是 $c{version}/$c{build}，請重跑 /autoloop init 後開新的 run session（本 session 載的是舊協定，不再開輪）；結束 turn。");
   emit("stop", "skill 已更新");
 }
 if ($c{ignored} eq "no" || $c{models} =~ /unset/) { stop("設定不完整（ignored=$c{ignored} models=[$c{models}]），請先跑 /autoloop init") }
@@ -187,7 +187,7 @@ if (($c{profile} // "strict") =~ /^invalid/) { stop("LOOP_PROFILE 的值不對�
 # this one starts nothing and touches no file, so the new session's main.json and parked stay intact.
 if (!$opt{start} && $sid ne "" && ($m->{sessionId} // "") ne "" && $m->{sessionId} ne $sid) {
   title("■ loop $REPO · 已交給另一個主 session");
-  then("另一個主 session（$m->{sessionId}）已接手：不開輪、不寫 state、不刪任何檔案、不推播；在對話裡說一句「loop 已由另一個主 session 接手，本 session 不再開輪；如果其實沒有別的主 session（例如這個 session 的 id 換了），在這裡重新執行 /autoloop run 就會接回」，結束 turn。");
+  then("另一個主 session（$m->{sessionId}）已接手：不開輪、不寫 state、不刪任何檔案、不〔推播〕；在對話裡說一句「loop 已由另一個主 session 接手，本 session 不再開輪；如果其實沒有別的主 session（例如這個 session 的 id 換了），在這裡重新執行 /autoloop run 就會接回」，結束 turn。");
   emit("stop", "已由另一個主 session 接手");
 }
 if ($c{"round-running"} ne "no" || (defined $opt{exit} && $opt{exit} == 75)) {
@@ -275,7 +275,7 @@ if ($fresh) {
   my $planempty = $c{next} eq "none" && $c{stop} eq "no";
   if ($w eq "INTERRUPTED") {
     title("⚠ loop $REPO · 輪次被中斷");
-    then("是你自己 TaskStop 的 → 照使用者的指令處理；不是 → 通知並停（set_unread true、推播一則、在對話裡說明），結束 turn。");
+    then("是你自己〔停背景工作〕的 → 照使用者的指令處理；不是 → 通知並停（〔設未讀〕、〔推播〕一則、在對話裡說明），結束 turn。");
     emit("interrupted", "輪次被中斷");
   }
   if ($w eq "STOPPED" && $c{stop} ne "no") {
@@ -333,12 +333,12 @@ if ($fresh) {
 # under a ▶ title after its main session decided on its own to wait for /compact).
 if (($m->{stopAfterRound} // "") eq "compact") {
   title("⏸ loop $REPO · 等你 /compact（停在第${round}輪後），壓完說「繼續」");
-  then("使用者要在兩輪之間壓縮：不開輪、不放停靠標記；set_unread true、推播一則，在對話裡說已停在第 $round 輪，最後一句固定是：「現在可以打 /compact；壓完請說『繼續』，我不會自己醒。」結束 turn。使用者說「繼續」時先 bash \$RR state stopAfterRound= 再跑 next。");
+  then("使用者要在兩輪之間壓縮：不開輪、不放停靠標記；〔設未讀〕、〔推播〕一則，在對話裡說已停在第 $round 輪，最後一句固定是：「現在可以打 /compact；壓完請說『繼續』，我不會自己醒。」結束 turn。使用者說「繼續」時先 bash \$RR state stopAfterRound= 再跑 next。");
   emit("stop", "使用者要壓縮");
 }
 if ($m->{stopAfterRound}) {
   title("■ loop $REPO · 已停（使用者說停，$round 輪）");
-  then("使用者說過「停」：不開輪、不放停靠標記；set_unread true、推播一則、在對話裡說已停在第 $round 輪，結束 turn。使用者說「繼續」時先 bash \$RR state stopAfterRound= 再跑 next。");
+  then("使用者說過「停」：不開輪、不放停靠標記；〔設未讀〕、〔推播〕一則、在對話裡說已停在第 $round 輪，結束 turn。使用者說「繼續」時先 bash \$RR state stopAfterRound= 再跑 next。");
   emit("stop", "使用者說停");
 }
 if ($ctxover && !$m->{ctxNotified}) {
@@ -369,7 +369,7 @@ if ($accept eq "" && $open{new} == 0 && $c{next} eq "none" && !$stallcase && !((
 if (($c{disk} // "") =~ /^low:(\S+)<(\S+)$/) {
   my ($free, $min) = ($1, $2);
   title("⚠ loop $REPO · 磁碟只剩 $free");
-  then("通知並停：set_unread true、推播一則、在對話裡說明 repo 所在磁碟只剩 $free（低於 LOOP_DISK_MIN $min），不開輪；不要自己刪檔騰空間，請使用者決定清什麼（.autoloop/scratch/ 裡是沒正常結束的輪次留下的暫存，可以先看它；repo 的證據目錄要不要清由使用者決定），結束 turn；不放停靠標記。使用者說「繼續」時再跑 next。");
+  then("通知並停：〔設未讀〕、〔推播〕一則、在對話裡說明 repo 所在磁碟只剩 $free（低於 LOOP_DISK_MIN $min），不開輪；不要自己刪檔騰空間，請使用者決定清什麼（.autoloop/scratch/ 裡是沒正常結束的輪次留下的暫存，可以先看它；repo 的證據目錄要不要清由使用者決定），結束 turn；不放停靠標記。使用者說「繼續」時再跑 next。");
   emit("stop", "磁碟只剩 $free");
 }
 if (($c{disk} // "") =~ /^invalid/) { stop("LOOP_DISK_MIN 的值不對（$c{disk}），要像 5G、500M 或 0：請改 .autoloop.json") }

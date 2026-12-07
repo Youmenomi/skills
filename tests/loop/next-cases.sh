@@ -255,6 +255,8 @@ OUT=$(LOOP_CTX_WINDOW=1000000 bash $RR next --ctx 10 2>&1)
 want "--ctx wins over the estimate" "has 'action=start'"
 reset; export HOME=$SB/.home CLAUDE_CODE_SESSION_ID=fake-sid; tr_write 50000 compacted; bash $RR state sessionId=fake-sid >/dev/null; sum CONTINUE; nx
 want "compacted since main.json → reread first" "has 'action=reread' && ! has 'summary:'"
+CK=$(bash $RR check)
+want "check names the host and the reread line asks for its capability table too" "grep -q ' host=claude-code ' <<< \"\$CK\" && grep -q '^reread: .*/run.md and .*/hosts/claude-code.md in full' <<< \"\$CK\""
 bash $RR state compacted=1 >/dev/null; nx
 want "after state compacted=1 → judged normally" "has 'summary:' && has 'action=start'"
 want "…and that summary says the context was compacted, once" "has '上下文被壓縮過（第 1 次）' && line state | grep -q 'notedCompacted=1'"
@@ -263,7 +265,7 @@ want "the next summary does not repeat it" "has 'summary:' && ! has '上下文�
 apply; bash $RR state compacted=3 notedCompacted=3 sessionId=old-sid >/dev/null; nx --start
 want "--start takes the compaction count from this session's transcript, not the previous session's" "line state | grep -q 'compacted=1 notedCompacted=1'"
 reset; sum CONTINUE; OUT=$(CLAUDE_CODE_ENTRYPOINT=claude-desktop bash $RR next --exit 0 2>&1)
-want "desktop app without --ctx → need-ctx, the retry keeps --exit, nothing to pass to state" "has 'action=need-ctx' && has 'next --exit 0 --ctx <context.percentUsed>' && ! has 'state:' && ! has 'summary:'"
+want "desktop app without --ctx → need-ctx, the retry keeps --exit, nothing to pass to state" "has 'action=need-ctx' && has 'next --exit 0 --ctx <n>' && ! has 'state:' && ! has 'summary:'"
 OUT=$(CLAUDE_CODE_ENTRYPOINT=claude-desktop bash $RR next --exit 0 --ctx 12 2>&1)
 want "…with --ctx → judged normally" "has 'summary:' && has 'ctx=12%'"
 OUT=$(CLAUDE_CODE_ENTRYPOINT=claude-desktop bash $RR next --exit 0 --ctx none 2>&1)
