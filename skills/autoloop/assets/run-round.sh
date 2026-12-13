@@ -30,6 +30,7 @@
 #             77 mismatch: the repo's install state (.autoloop/install.json) version/build differs from
 #                this skill's VERSION/BUILD (the skill was reinstalled): run /autoloop init, then a new /autoloop run
 #             78 not enough free disk space (LOOP_DISK_MIN; check prints disk=low:<free><<min>): start nothing
+#             79 the worker would not sign in the way LOOP_WORKER_AUTH says (check prints worker-auth=<mode>:<actual>)
 #             130 the round was interrupted (TaskStop, Ctrl-C, kill)
 #             124 the worker stalled (no progress for the stall window, or only wait heartbeats for
 #                 LOOP_WAIT_MAX) and was killed; .autoloop/logs/<ts>-<role>.tail.txt says where it was
@@ -110,7 +111,7 @@ case "$ROLE" in
   review-package) RP_ARGS=("$@"); set -- ;;  # the reviewer's diff file (.autoloop/review/); not options
   items) ITEMS_ARGS=("$@"); set -- ;;  # one round, several PLAN items: per-item patches (.autoloop/items/); not options
   settings) [ $# -eq 0 ] || { echo "usage: run-round.sh settings" >&2; exit 2; } ;;  # read-only: the settings table
-  *) echo "usage: run-round.sh <implement|decide|accept|sweep|check> [--model ID] [--effort L] [--stall SEC] [--wait-max SEC] [--budget USD] [--prompt FILE] [--stalled <round>] | run-round.sh state <key>=<value>... | run-round.sh next [--start] [--exit N] [--hold-timeout] [--ctx PCT] | run-round.sh wait-hold|wait-parked [--idle SEC] [--max SEC] [--poll SEC] | run-round.sh wait-round [--max SEC] [--poll SEC] | run-round.sh wait-queue [--max SEC] [--poll SEC] | run-round.sh wait-long [--soft SEC] [--poll SEC] | run-round.sh gates [run <tier> [--covered-by T,...] [--note X] -- <command...>] | run-round.sh review-package [--since <tree>] | run-round.sh items <save <ID> -m MSG -- <path...>|drop <ID>|list|commit|reset> | run-round.sh settings" >&2; exit 2 ;;
+  *) echo "usage: run-round.sh <implement|decide|accept|sweep|check> [--model ID] [--effort L] [--stall SEC] [--wait-max SEC] [--budget USD] [--prompt FILE] [--stalled <round>] [--milestone <ID>] [--periodic] | run-round.sh state <key>=<value>... | run-round.sh next [--start] [--exit N] [--hold-timeout] [--ctx PCT] | run-round.sh wait-hold|wait-parked [--idle SEC] [--max SEC] [--poll SEC] | run-round.sh wait-round [--max SEC] [--poll SEC] | run-round.sh wait-queue [--max SEC] [--poll SEC] | run-round.sh wait-long [--soft SEC] [--poll SEC] | run-round.sh gates [run <tier> [--covered-by T,...] [--note X] -- <command...>] | run-round.sh review-package [--since <tree>] | run-round.sh items <save <ID> -m MSG -- <path...>|drop <ID>|list|commit|reset> | run-round.sh settings" >&2; exit 2 ;;
 esac
 # The agent that runs this role's worker: LOOP_AGENT_IMPLEMENT for implement rounds, LOOP_AGENT_DECIDE for
 # decide and accept rounds (default: the name in agents/DEFAULT); the other subcommands use the implement agent's adapter
@@ -198,6 +199,12 @@ disk_view() {  # ok:<free> | low:<free><<min> | off | ? | invalid(<value>)
 # Without them a gate must finish inside one foreground command, so the adapter raises that cap to
 # LOOP_BASH_MAX: a 25-minute gate just needs the worker to pass a timeout.
 BGTASKS=off; [ "${LOOP_BACKGROUND_TASKS:-}" = 1 ] && BGTASKS=on
+# LOOP_WORKER_AUTH (personal, .autoloop/local.json): how workers sign in. inherit (default) = whatever the
+# environment gives; api-key = the API key only; subscription = the agent's own login only. What each
+# means for the environment is the agent adapter's business (agent_auth_unset, agent_exec); a round in
+# api-key or subscription mode starts only when agent_auth says the worker would sign in that way (exit
+# 79 otherwise: never a silent fallback to the other bill), and its summary's auth= says how it really did.
+WORKER_AUTH=${LOOP_WORKER_AUTH:-inherit}
 while [ $# -gt 0 ]; do
   case "$1" in
     --model) MODEL=$2; shift 2 ;;
@@ -206,6 +213,7 @@ while [ $# -gt 0 ]; do
     --wait-max) WAIT_MAX=$2; shift 2 ;;
     --stalled) STALLED_CASE=$2; shift 2 ;;
     --milestone) MILESTONE=$2; shift 2 ;;
+    --periodic) PERIODIC_RUN=1; shift ;;
     --soft) SOFT_S=$2; shift 2 ;;
     --round-max) CAP_S=$2; shift 2 ;;
     --budget) BUDGET=$2; shift 2 ;;
@@ -222,7 +230,14 @@ case "$ROLE" in check|state|next|wait-*|gates|review-package|items|settings) ;; 
 case "$ROLE" in sweep|check|state|next|wait-*|gates|review-package|items|settings) ;; *)
   [ -f "$PROMPT" ] || { echo "prompt file not found: $PROMPT" >&2; exit 2; }
   R=$(echo "$ROLE" | tr a-z A-Z)
-  [ -n "$MODEL" ] && [ -n "$EFFORT" ] || { echo "LOOP_MODEL_$R / LOOP_EFFORT_$R not set (and no --model/--effort): run /autoloop init to choose them" >&2; exit 2; } ;;
+  [ -n "$MODEL" ] && [ -n "$EFFORT" ] || { echo "LOOP_MODEL_$R / LOOP_EFFORT_$R not set (and no --model/--effort): run /autoloop init to choose them" >&2; exit 2; }
+  case "$WORKER_AUTH" in
+    inherit) ;;
+    api-key|subscription)
+      WA=$(agent_auth "$WORKER_AUTH")
+      [ "$WA" = "$WORKER_AUTH" ] || { echo "AUTH: LOOP_WORKER_AUTH=$WORKER_AUTH but a worker would sign in as ${WA:-?}$([ "$WA" = missing-key ] && echo ' (no API key in the environment)') — not starting a round" >&2; exit 79; } ;;
+    *) echo "LOOP_WORKER_AUTH must be inherit, api-key or subscription (is $WORKER_AUTH)" >&2; exit 2 ;;
+  esac ;;
 esac
 
 STATE=$ROOT/.autoloop
@@ -370,14 +385,22 @@ queue_mode() {  # resolved mode (may be an invalid value: the caller reports it)
   # a due load-sensitive gate tier (gate_due, below) raises it to exclusive, even over an explicit
   # [共用]: what the gate needs has nothing to do with what the item needs. `off` is never raised
   # (that repo is not in the queue at all).
+  # A periodic round (--periodic) does no PLAN item: its mode is LOOP_QUEUE_MODE, raised to exclusive
+  # when its tier is one LOOP_GATE_EXCLUSIVE names. Other rounds never run the periodic tier, so a due
+  # periodic tier no longer raises them.
   local m=${QMODE_OPT:-}
   if [ -n "$m" ]; then echo "$m"; return; fi
+  if [ -n "${PERIODIC_RUN:-}" ]; then
+    m=${LOOP_QUEUE_MODE:-shared}
+    case "$m" in exclusive|off) ;; *) spec_tiers "${LOOP_GATE_EXCLUSIVE:-}" | grep -qxF -- "$(periodic_tier)" && m=exclusive ;; esac
+    echo "$m"; return
+  fi
   m=$(plan_next | cut -d'|' -f2); [ -n "$m" ] || m=${LOOP_QUEUE_MODE:-shared}
-  case "$m" in exclusive|off) ;; *) [ -z "$(gate_due)" ] || m=exclusive ;; esac
+  case "$m" in exclusive|off) ;; *) [ -z "$(gate_due "$(spec_without "${LOOP_GATE_EXCLUSIVE:-}" "$(periodic_tier)")")" ] || m=exclusive ;; esac
   echo "$m"
 }
 queue_res() {  # resources of the next implement round, comma list sorted ("" = none): --res, else the PLAN item's, else LOOP_QUEUE_RES
-  local r=${QRES_OPT:-}; [ -n "$r" ] || r=$(plan_next | cut -d'|' -f3); [ -n "$r" ] || r=${LOOP_QUEUE_RES:-}
+  local r=${QRES_OPT:-}; [ -n "$r" ] || [ -n "${PERIODIC_RUN:-}" ] || r=$(plan_next | cut -d'|' -f3); [ -n "$r" ] || r=${LOOP_QUEUE_RES:-}
   perl -CSDA -Mutf8 -e 'my %s; $s{lc $_} = 1 for grep { length } split /[\s,，、]+/, shift; print join ",", sort keys %s' "$r"
 }
 bad_res() {  # the first unusable name in a resource list ("" = all usable): letters, digits, _ . - (not first), at most 8 names
@@ -573,6 +596,23 @@ snapshot_tree() {  # snapshot_tree <pathspecs to leave out>: hash of the working
 }
 code_tree() { snapshot_tree "${LOOP_GATE_IGNORE:-docs} STOP .loop.lock"; }
 GLOG=$STATE/gates.log; MAXH=${LOOP_GATE_REUSE_MAX:-24}   # the gate ledger, shared with queue_mode's gate_due (the value is checked in the gates role)
+# The user's 「這次不用」 for a due periodic check (`gates skip`): same line format as the ledger, in a file
+# of its own so a skip never counts as a pass to reuse (gate_passes reads only GLOG). gate_due reads both:
+# a skip moves the clock like a pass, so the check is due again only after the code changes and the
+# threshold passes from the skip.
+GSKIP=$STATE/gates.skip
+# LOOP_GATE_PERIODIC: the periodic full check, one `<tier>[:<hours>h][:<slices>]` (same thresholds as
+# gate_due; e.g. `full:24h`). Due-ness is computed from the ledger every time (check's periodic=), never
+# kept as a list entry, so a reminder cannot get lost or go stale. Workers do not run it on their own:
+# only an implement round started with --periodic (the main session, after the user said so) does.
+spec_tiers() { perl -e 'for (grep { length } split /[\s,]+/, shift // "") { my @p = split /:/; pop @p while @p > 1 && $p[-1] =~ /^\d+h?$/i; print join(":", @p), "\n" }' "$1"; }
+spec_without() { perl -e 'my ($spec, $drop) = @ARGV; print join " ", grep { my @p = split /:/; pop @p while @p > 1 && $p[-1] =~ /^\d+h?$/i; join(":", @p) ne $drop } grep { length } split /[\s,]+/, $spec // ""' "$1" "$2"; }
+periodic_tier() { spec_tiers "${LOOP_GATE_PERIODIC:-}" | head -1; }
+periodic_bad() {  # "" when LOOP_GATE_PERIODIC is unset or one usable spec; else the value
+  local v=${LOOP_GATE_PERIODIC:-}
+  [ -z "$v" ] && return 0
+  [[ "$v" =~ ^[A-Za-z0-9_.-][A-Za-z0-9_.:-]*$ ]] && [ "$(spec_tiers "$v" | wc -l | tr -d ' ')" = 1 ] || echo "$v"
+}
 gate_passes() {  # gate_passes <tree> [<tier>,…] [<command>]: "<tier> <ISO> <age min> <note>" per tier, newest first
   # With <command>, a pass of the FIRST tier listed counts only if it ran that same command: one tier
   # name used for two different commands (each item's own gate in a multi-item round) must run both —
@@ -613,14 +653,15 @@ gate_due() {  # gate_due [<spec>]: the spec defaults to LOOP_GATE_EXCLUSIVE (`ga
   [ -n "$spec" ] || return 0
   tree=$(cd "$ROOT" && code_tree) || return 0
   perl -e '
-    my ($spec, $tree, $glog, $maxh, $now, $root) = @ARGV;
+    my ($spec, $tree, $glog, $maxh, $now, $root, $gskip) = @ARGV;
     $maxh = 24 unless $maxh =~ /^\d+$/;
     my (%last, %fresh, %ltree);
-    if (open my $in, "<", $glog) {
+    for my $f ($glog, $gskip) {   # a skip (gates skip) moves the clock like a pass
+      open my $in, "<", $f or next;
       while (<$in>) { chomp; my ($t, $tier, $ep) = split / /, $_, 4;
         next unless defined $ep && $ep =~ /^\d+$/;
         if (!defined $last{$tier} || $ep >= $last{$tier}) { $last{$tier} = $ep; $ltree{$tier} = $t }
-        $fresh{$tier} = 1 if $t eq $tree && $now - $ep < $maxh * 3600 }
+        $fresh{$tier} = 1 if $f eq $glog && $t eq $tree && $now - $ep < $maxh * 3600 }
       close $in;
     }
     for my $item (grep { length } split /[\s,]+/, $spec) {
@@ -643,11 +684,11 @@ gate_due() {  # gate_due [<spec>]: the spec defaults to LOOP_GATE_EXCLUSIVE (`ga
         my $n = <$out>; close $out; chomp $n if defined $n;
         if (defined $n && $n =~ /^\d+$/ && $n >= $slices) { print "$tier slices=$n\n"; exit }
       }
-    }' "$spec" "$tree" "$GLOG" "$MAXH" "$(date +%s)" "$ROOT"
+    }' "$spec" "$tree" "$GLOG" "$MAXH" "$(date +%s)" "$ROOT" "$GSKIP"
 }
 if [ "$ROLE" = gates ]; then
   case "$MAXH" in ''|*[!0-9]*) echo "LOOP_GATE_REUSE_MAX must be whole hours: $MAXH" >&2; exit 2 ;; esac
-  GUSAGE="usage: run-round.sh gates | run-round.sh gates run <tier> [--covered-by <tier>,...] [--note TEXT] -- <command...> | run-round.sh gates due <tier> [<hours>h]"
+  GUSAGE="usage: run-round.sh gates | run-round.sh gates run <tier> [--covered-by <tier>,...] [--note TEXT] -- <command...> | run-round.sh gates due <tier> [<hours>h] | run-round.sh gates skip [<tier>]"
   # gates due <tier> [<hours>h]: is the periodic check of this tier due? Same rule as the machine slot's
   # (gate_due): never passed → due; the code tree changed since its last pass and that pass is <hours>
   # old (default 24) → due; the same code tree as its last pass → not due, however old. Exit 0 due, 1 not.
@@ -658,6 +699,16 @@ if [ "$ROLE" = gates ]; then
     DUE=$(gate_due "$DT:$DH")
     if [ -n "$DUE" ]; then echo "gates: due ${DUE}"; exit 0; fi
     echo "gates: not due $DT (passed on this code tree, or less than $DH since its last pass)"; exit 1
+  fi
+  # gates skip [<tier>]: the user said 「這次不用」 to a due periodic check (run.md): record this code tree
+  # as skipped for the tier (default: LOOP_GATE_PERIODIC's), so it is due again only after the code
+  # changes and the threshold passes. Not a pass: nothing reuses it.
+  if [ "${GATES_ARGS[0]:-}" = skip ]; then
+    ST=${GATES_ARGS[1]:-$(periodic_tier)}
+    case "$ST" in ''|*[!A-Za-z0-9_.:-]*) echo "gates skip: name the tier, or set LOOP_GATE_PERIODIC" >&2; exit 2 ;; esac
+    TREE=$(code_tree) && [ -n "$TREE" ] || { echo "gates: cannot hash the code tree in $ROOT" >&2; exit 2; }
+    mkdir -p "$STATE" && echo "$TREE $ST $(date +%s) $(date -u +%Y-%m-%dT%H:%M:%SZ) skipped by the user" >> "$GSKIP" || exit 2
+    echo "gates: skipped $ST on tree $TREE (due again after the code changes and its threshold passes)"; exit 0
   fi
   if [ ${#GATES_ARGS[@]} -gt 0 ]; then   # parse before hashing: a bad call changes nothing
     [ "${GATES_ARGS[0]}" = run ] && [ ${#GATES_ARGS[@]} -ge 2 ] || { echo "$GUSAGE" >&2; exit 2; }
@@ -837,14 +888,16 @@ if [ "$ROLE" = settings ]; then
       [LOOP_MODEL_DECIDE => "未設（不能開輪）", "決策輪、驗收輪、resolve、audit 的模型"], [LOOP_EFFORT_DECIDE => "未設（不能開輪）", "同上的強度"],
       [LOOP_MODEL_MAIN => "未設", "run 主 session 模型"], [LOOP_EFFORT_MAIN => "未設", "run 主 session 強度"],
       (map { ["LOOP_MODEL_$_" => "跟角色走", "子代理覆寫"], ["LOOP_EFFORT_$_" => "跟角色走", "子代理覆寫"] } qw(REVIEWER DECIDER EXPLORER VISUAL_QA)),
-      [LOOP_BUDGET => "20", "每輪費用上限（美元）"], [LOOP_STALL => "1800", "沒進展多久算停滯（秒）"],
+      [LOOP_WORKER_AUTH => "inherit（照環境）", "工作者用金鑰（api-key）還是訂閱登入（subscription）"],
+      [LOOP_BUDGET => "20", "每輪費用上限（美元；api-key 時是真的會花掉的錢）"], [LOOP_STALL => "1800", "沒進展多久算停滯（秒）"],
       [LOOP_WAIT_MAX => "7200", "只有等待心跳最多撐多久（秒）"], [LOOP_BASH_MAX => "7200", "單次指令上限（秒）"],
       [LOOP_ROUND_SOFT => "60", "時間檢查點（分鐘，0 關）"], [LOOP_ROUND_MAX => "0", "單輪硬上限（分鐘，0 不設）"],
       [LOOP_DISK_MIN => "5G", "可用空間低於這個就不開輪（0 關）"], [LOOP_SCRATCH_KEEP => "2", "沒正常結束的輪留幾份暫存目錄"],
       [LOOP_LOG_DAYS => "30", "logs／review 留幾天（摘要行不刪，0 不刪）"],
       [LOOP_MAIN_CTX => "300000", "主 session 上下文門檻（token）"], [LOOP_WORKER_CTX => "400000", "工作者上下文門檻（token）"],
       [LOOP_GATE_IGNORE => "docs", "算程式碼樹時扣掉的路徑"], [LOOP_GATE_REUSE_MAX => "24", "gate PASS 沿用多久（小時）"],
-      [LOOP_GATE_EXCLUSIVE => "無", "到期那輪要獨占整機的 gate 級別"], [LOOP_PRODUCT_IDS => "無（沒有大局提醒）", "產品項目 ID 的 regex"],
+      [LOOP_GATE_PERIODIC => "無（沒有定期完整檢查）", "定期完整檢查的級別與門檻；到期只提醒，使用者說了才跑"],
+      [LOOP_GATE_EXCLUSIVE => "無", "要獨占整機的 gate 級別"], [LOOP_PRODUCT_IDS => "無（沒有大局提醒）", "產品項目 ID 的 regex"],
       [LOOP_PROPOSAL_TTL => "7", "提案放幾天算逾期（0 關）"], [LOOP_QUEUE_MODE => "共用（標 [獨占] 的那輪獨占）", "整機槽位"],
       [LOOP_QUEUE_RES => "無", "每輪都鎖的裝置"], [LOOP_MACHINE_DIR => "~/.cache/autoloop", "槽位目錄"],
       [LOOP_SWEEP_PATTERN => "內建清單", "每輪結束清掉的程序"], [LOOP_BACKGROUND_TASKS => "關", "工作者能不能用背景"],
@@ -1031,7 +1084,7 @@ if [ "$ROLE" = check ]; then  # init's diagnosis: same rules as a real round, no
   # res=[none | <name> held:<repo>/exclusive/<age> waiting:<n> | …]: the named resources this repo's next
   # implement round would lock, each with its own holders and line; none under mode off.
   QM=$(queue_mode); case "$QM" in exclusive|shared|off) ;; *) QM="invalid($QM)" ;; esac
-  QG=none; [ "$QM" = off ] || QG=$(gate_due); QG=${QG:-none}; QG=${QG// /:}   # the due load-sensitive gate tier, if any
+  QG=none; [ "$QM" = off ] || QG=$(gate_due "$(spec_without "${LOOP_GATE_EXCLUSIVE:-}" "$(periodic_tier)")"); QG=${QG:-none}; QG=${QG// /:}   # the due load-sensitive gate tier, if any
   MS=$(machine_state)
   QRV=none; QR=""; [ "$QM" = off ] || QR=$(queue_res); BR=$(bad_res "$QR")
   if [ -n "$BR" ]; then QRV="invalid($BR)"; elif [ -n "$QR" ]; then
@@ -1096,10 +1149,24 @@ if [ "$ROLE" = check ]; then  # init's diagnosis: same rules as a real round, no
     }
     print @w ? join(" ", @w) : "ok"' 2>/dev/null || echo "?")
   sweep dry
+  # worker-auth=<mode>:<how a worker would sign in>: LOOP_WORKER_AUTH and the adapter's answer in the
+  # environment a worker gets (agent_auth: no request is sent), or invalid(<value>). next stops before a
+  # round when a mode other than inherit does not match.
+  # periodic=[none] | [tier:<t> due:<never|age=<h>h|slices=<n>> mode:<m>] | [tier:<t> ok mode:<m>] |
+  # [invalid(<value>)]: LOOP_GATE_PERIODIC and whether it is due on this code tree (gate_due, counting
+  # passes and the user's skips); mode is what a --periodic round would take. next reminds when due.
+  PB=$(periodic_bad)
+  if [ -n "$PB" ]; then PV="invalid($PB)"
+  elif [ -z "${LOOP_GATE_PERIODIC:-}" ]; then PV=none
+  else
+    PT=$(periodic_tier); PD=$(gate_due "$LOOP_GATE_PERIODIC"); PM=$(PERIODIC_RUN=1 queue_mode)
+    if [ -n "$PD" ]; then PV="tier:$PT due:${PD##* } mode:$PM"; else PV="tier:$PT ok mode:$PM"; fi
+  fi
+  case "$WORKER_AUTH" in inherit|api-key|subscription) WAV="$WORKER_AUTH:$(agent_auth "$WORKER_AUTH")" ;; *) WAV="invalid($WORKER_AUTH)" ;; esac
   MK=missing; [ -f "$INSTALL" ] && MK="${MV:-none}/$MB"
   CF=missing; [ -f "$CONFIG" ] && CF=ok
   PF=$PROFILE; case "$PF" in strict|explore) ;; *) PF="invalid($PF)" ;; esac
-  echo "check: version=$VERSION build=$BUILD marker=$MK config=$CF root=$ROOT perl=$P agent=[$C] bgtasks=$BGTASKS round-running=$B round-phase=[$(phase_view)] loop-lock=$L stop=$S hold=$H hold-session=$HS parked=$K ignored=$IGN models=[$M] profile=$PF agents=[$AG] waits=[$WT] open=[$O] new-ids=[$NI] resolved=$RS next=$NX rounds=$RNS accept=$AC unblock=$UB round-cost=$RC2 pending=$PN answered=${AN:-0} stale=${SN:-[?]} recent=[$RC] dirty=$D disk=$(disk_view) ctx=$CX compacted=$CC reread=$RD caller=$CALLER window-tool=$WTOOL host=$HOST machine=[mode:$QM gate:$QG $MS] res=[$QRV] would-kill=[${KILLED# }]"
+  echo "check: version=$VERSION build=$BUILD marker=$MK config=$CF root=$ROOT perl=$P agent=[$C] bgtasks=$BGTASKS round-running=$B round-phase=[$(phase_view)] loop-lock=$L stop=$S hold=$H hold-session=$HS parked=$K ignored=$IGN models=[$M] profile=$PF agents=[$AG] waits=[$WT] open=[$O] new-ids=[$NI] resolved=$RS next=$NX rounds=$RNS accept=$AC unblock=$UB round-cost=$RC2 pending=$PN answered=${AN:-0} stale=${SN:-[?]} recent=[$RC] dirty=$D disk=$(disk_view) periodic=[$PV] worker-auth=$WAV ctx=$CX compacted=$CC reread=$RD caller=$CALLER window-tool=$WTOOL host=$HOST machine=[mode:$QM gate:$QG $MS] res=[$QRV] would-kill=[${KILLED# }]"
   [ "$WT" = ok ] || [ "$WT" = '?' ] || echo "warn: wait limit at or above the stall window: $WT — a repo script waiting that long without writing \$LOOP_WAIT_BEAT is killed as stalled (LOOP_STALL); past LOOP_WAIT_MAX it is killed even with the heartbeat. Make the script write the heartbeat while it waits, or lower its limit."
   [ "$RD" = yes ] && echo "reread: this session was compacted (compacted=$CC, main.json records $RC0). Before anything else: Read $LOOP_HOME/run.md and $LOOP_HOME/hosts/$HOST.md in full and follow run.md's section 上下文被壓縮之後 (〔載入工具〕 again, then record compacted=$CC with the state subcommand; next reads the counters and a pending 停 from .autoloop/main.json itself)."
   exit 0
@@ -1119,6 +1186,12 @@ if [ "$ROLE" = accept ]; then
   [ -n "${MILESTONE:-}" ] || MILESTONE=$(plan_accept | cut -d'|' -f1)
   [ -n "$MILESTONE" ] || { echo "accept: no DONE milestone item without a report (PLAN \`- 里程碑：\`, reports in ${ACCEPT_DIR#"$ROOT"/})" >&2; rm -f "$RUNLOCK" "$PHASE"; exit 2; }
 elif [ -n "${MILESTONE:-}" ]; then echo "--milestone is for accept rounds only" >&2; rm -f "$RUNLOCK" "$PHASE"; exit 2
+fi
+# --periodic: this implement round runs only the periodic full check (LOOP_GATE_PERIODIC), the user
+# having asked for it. The prompt gets a last line `PERIODIC-GATE: <spec>`; the summary's item= is periodic:<tier>.
+if [ -n "${PERIODIC_RUN:-}" ]; then
+  [ "$ROLE" = implement ] || { echo "--periodic is for implement rounds only" >&2; rm -f "$RUNLOCK" "$PHASE"; exit 2; }
+  [ -n "${LOOP_GATE_PERIODIC:-}" ] && [ -z "$(periodic_bad)" ] || { echo "--periodic needs LOOP_GATE_PERIODIC as <tier>[:<hours>h][:<slices>] (is '${LOOP_GATE_PERIODIC:-}')" >&2; rm -f "$RUNLOCK" "$PHASE"; exit 2; }
 fi
 # --- machine slot and named resources (implement and accept; see MDIR above) ---------------
 QMODE=none; QRES=""; QUEUED=0; HOLDERS=()
@@ -1247,6 +1320,7 @@ agent_prepare; SID=${AGENT_SID:-}
 # next.pl uses to tell a second stall on the same item from a first).
 ITEM=-; if [ "$ROLE" = implement ]; then ITEM=$(plan_next | cut -d'|' -f1); [ -n "$ITEM" ] || ITEM=none; fi
 [ "$ROLE" = accept ] && ITEM=$MILESTONE
+[ -n "${PERIODIC_RUN:-}" ] && ITEM="periodic:$(periodic_tier)"
 # The shell the worker's command tool runs in is the user's (agent_shell), and the worker cannot tell:
 # it writes bash habits (web-games PERF-37: `for p in $SRV` under zsh kept two pids as one word, `kill`
 # failed, the cleanup `wait` hung for 30 min). Say which one it is.
@@ -1271,6 +1345,9 @@ STALLED-CASE: $STALLED_TAIL"
 [ "$ROLE" = accept ] && PROMPT_TEXT="$PROMPT_TEXT
 
 ACCEPT-MILESTONE: $MILESTONE"
+[ -n "${PERIODIC_RUN:-}" ] && PROMPT_TEXT="$PROMPT_TEXT
+
+PERIODIC-GATE: $LOOP_GATE_PERIODIC"
 rm -f "$BEAT"
 # fd 9 (the slot) and 10–17 (resources) are closed for the worker: a leftover child must not carry a
 # lock after this process is gone. LOOP_MACHINE_SLOT and LOOP_MACHINE_RES tell the repo's harness
@@ -1412,18 +1489,18 @@ fi
 # --- summary --------------------------------------------------------------------
 if [ "$STALLED" = 1 ]; then
   STATUS="LOOP-STATUS: STALLED ($WHY; killed after ${ELAPSED}s; last: ${LAST:-?}; load=${KILL_LOAD%% *}; tail=${TAIL#"$ROOT"/})"
-  IS_ERR=true; DENIALS=0; COST=0; TURNS=0; SUBAGENTS=none
+  IS_ERR=true; DENIALS=0; COST=0; TURNS=0; SUBAGENTS=none; AUTH="?"
 elif PARSED=$(agent_result "$OUT"); then
-  IFS=$'\t' read -r IS_ERR DENIALS COST TURNS SUBAGENTS STATUS <<< "$PARSED"
+  IFS=$'\t' read -r IS_ERR DENIALS COST TURNS SUBAGENTS AUTH STATUS <<< "$PARSED"
 else
   # a worker that wrote nothing at all is most often a full disk: say how much was free at the end
   STATUS="LOOP-STATUS: ERROR (no JSON; exit=$EXIT; stderr: $(head -c 200 "$ERR" | tr '\n' ' '); disk=$(disk_view))"
-  IS_ERR=true; DENIALS=0; COST=0; TURNS=0; SUBAGENTS=none
+  IS_ERR=true; DENIALS=0; COST=0; TURNS=0; SUBAGENTS=none; AUTH="?"
 fi
 # dirty=yes|no: the worker left uncommitted changes (a half-done slice nobody recorded, or the
 # protocol's own stop record alongside its leftovers; the main loop tells them apart via check's open=).
 DIRTY=no; [ -n "$(git -C "$ROOT" status --porcelain 2>/dev/null)" ] && DIRTY=yes
-SUMMARY="$TS $ROLE $MODEL exit=$EXIT ${ELAPSED}s queued=${QUEUED}s slot=$QMODE res=${QRES:-none} turns=$TURNS cost=\$$COST is_error=$IS_ERR denials=$DENIALS subagents=[$SUBAGENTS] dirty=$DIRTY item=$ITEM killed=[${KILLED# }]$LOCK_NOTE | $STATUS"
+SUMMARY="$TS $ROLE $MODEL exit=$EXIT ${ELAPSED}s queued=${QUEUED}s slot=$QMODE res=${QRES:-none} turns=$TURNS cost=\$$COST auth=${AUTH:-?} is_error=$IS_ERR denials=$DENIALS subagents=[$SUBAGENTS] dirty=$DIRTY item=$ITEM killed=[${KILLED# }]$LOCK_NOTE | $STATUS"
 echo "$SUMMARY" | tee "$SUM"
 scratch_done "$STATUS"
 [ "$STALLED" = 1 ] && exit 124

@@ -25,7 +25,7 @@
 **輸出怎麼用**，依序：
 1. `state:` → 先 `bash $RR state <那一行的內容>`，照抄不改（輪次、處理過的摘要、各種計數都靠它記住）。
 2. `summary:` → 上一輪的一行摘要。把 `{一句}` 換成你對 `worker:` 的一句話（做完的 ID 與 commit、或失敗原因，40 字內），其他欄位不改，寫在對話裡；每輪只留這一行，不複述工作者的回報。需要細節時最多讀該輪 `.autoloop/logs/<ts>-<role>.json` 的 `.result` 前 20 行，不要把整個 JSON 讀進上下文。
-3. `notify:` → 非停止通知，loop 照常：`new-pending N` → 讀 STATUS 的等你清單，在摘要下列出新增的項目（標題「新增等你的事」）並〔推播〕一則；`streak N` →〔推播〕`[<repo>] 連續 N 個非產品切片，看一下 PLAN 順序；方向感覺不對可以跑 /autoloop audit`；`denials N` → 連續 N 輪有指令被擋，讀該輪 `.json` 的 `permission_denials` 抄幾條給使用者看（唯讀指令被擋多半是 repo 自己的 hook），**不要建議改任何 settings**。
+3. `notify:` → 非停止通知，loop 照常：`new-pending N` → 讀 STATUS 的等你清單，在摘要下列出新增的項目（標題「新增等你的事」）並〔推播〕一則；`streak N` →〔推播〕`[<repo>] 連續 N 個非產品切片，看一下 PLAN 順序；方向感覺不對可以跑 /autoloop audit`；`denials N` → 連續 N 輪有指令被擋，讀該輪 `.json` 的 `permission_denials` 抄幾條給使用者看（唯讀指令被擋多半是 repo 自己的 hook），**不要建議改任何 settings**；`periodic-due <級別> <原因>` → 定期完整檢查剛到期（只在變成到期那次與開場出現），〔推播〕並在摘要下寫一句「定期完整檢查 <級別> 到期（<原因>）：要跑就說「完整檢查」，不用就說「這次不用」」；之後不再另發，摘要行尾的「完整檢查到期（+N 輪）」與每次停下的推播會帶著它；`periodic-none` → 使用者要跑完整檢查，但它已經不到期（剛通過、或程式沒改），說一句，loop 照常。
 4. `title:` →〔改標題〕；`then:` 說等 `wait-queue` 結束才改的，照它的時機改。
 5. 照 `then:` 做。各動作：
 
@@ -86,6 +86,8 @@ host 會把長對話換成摘要（自動，或使用者〔壓縮〕）。壓縮
 - **問某一輪做了什麼**（「第 5 輪做了什麼」「剛剛為什麼失敗」）：用對話裡那一輪的摘要行回答，不夠再讀該輪 `.autoloop/logs/<ts>-<role>.json` 的 `.result` 前 20 行。要看進度檔、比較方案、判斷該不該改計畫的問題（為什麼卡住、要不要換做法、某項值不值得做），請使用者另開 session 用 `/autoloop resolve` 問，這裡不讀進度檔、不給建議。
 - **「停」**：`bash $RR state stopAfterRound=yes`，再跑 `bash $RR next`：有輪次在跑就回 `busy`，讓它做完；之後 `next` 照常留摘要，然後回 `stop`、不開輪。這個要求記在 `main.json`，上下文被壓縮也不會丟。
 - **「壓縮」**（「先壓縮一次」「幫我壓一下」「上下文快滿了」「我要 /compact」之類）：你不能自己壓（〔壓縮〕）。`bash $RR state stopAfterRound=compact`，再跑 `bash $RR next`：有輪次在跑就回 `busy`，在對話裡說一句「這輪做完會停下等你 /compact」；輪次結束後 `next` 照常留摘要，然後回 `stop`，標題 `⏸ … 等你 /compact`，照它的 `then:` 做（〔設未讀〕、〔推播〕、最後一句「現在可以打 /compact；壓完請說『繼續』，我不會自己醒。」）。不要自己決定先不開輪、等使用者壓。
+- **「完整檢查」**（「跑完整檢查」「排定期檢查」之類）：`bash $RR state periodicNext=yes`，再跑 `bash $RR next`：有輪次在跑就回 `busy`，這輪做完後 `next` 開一輪只跑定期完整檢查的實作輪（`implement --periodic`）；沒在跑就直接開。有還沒分流的 OPEN 或停滯案時先跑決策輪。記在 `main.json`，上下文被壓縮也不會丟。
+- **「這次不用」**（針對到期的定期完整檢查）：`bash $RR gates skip`，再跑 `bash $RR next`。這份程式碼就不再提醒；程式再改、從現在起又滿門檻時才會再到期。
 - **「立刻停」**：對背景的 run-round〔停背景工作〕（它會把工作者整組殺掉並清理），再 `bash $RR sweep`，留摘要，停下。
 - **「收掉」／「結束」**：立刻停 + sweep + `rm -f .autoloop/main.json .autoloop/parked` + 最後摘要（本次共幾輪、commit 範圍、剩餘 OPEN），標題 `■ loop <repo> · 已結束（n 輪）`。之後不再排任何輪次。
 - **「繼續」**：`bash $RR state stopAfterRound=`、`rm -f .autoloop/parked`（若有），各自一個命令，再跑 `bash $RR next`；之前是 `next` 跑不起來而停的，重跑原本那一次（見「側欄與通知」）。
@@ -97,7 +99,7 @@ host 會把長對話換成摘要（自動，或使用者〔壓縮〕）。壓縮
 - **每次結束 turn 前檢查**：背景沒有任何 `bash $RR …`（輪次或 `wait-*`）在跑，loop 就是停著，不管原因是什麼、是 `next` 叫你停還是你自己覺得該停。停著時標題必須是停下的樣式（`next` 給的 `title:`；沒給就自己寫 `⏸ loop <repo> · <原因>`），從進行中變成停著的這一次依序做完四件事：〔改標題〕、〔設未讀〕、〔推播〕（一次停一則）、在對話裡說明原因與使用者該做什麼。已經停著、只是回答使用者的話，標題維持停下的樣式即可。標題還是 `▶`、`🚦`、`⏳` 而背景什麼都沒在跑，就是漏了。
 - 每次跑 `next` 之前都先〔量上下文〕，用這次量到的數字帶 `--ctx`，不沿用上一次的、不自己估（沙盒實測：收到使用者的話、被輪次結束叫醒時最容易省掉這一步）。
 - 每輪只留一行摘要；不讀整個 JSON、不讀大型歷史文件；不自己 grep 進度檔。
-- Bash 呼叫只有 `bash $RR next …`、`check`、`state …`、`<role>`、`wait-hold`、`wait-parked`、`wait-round …`、`wait-queue …`、`wait-long`、`sweep`，照字面寫、不加前綴。例外只有這幾個，也照字面寫：〔自己的 session id〕的那一個指令；開場接手時寫、刪自己的 `STOP`；`rm -f .autoloop/parked`（開場清前一個 session 的、「繼續」、收掉）；`next` 回 `clear-hold` 時的 `rm -f .autoloop/hold`；收掉時的 `rm -f .autoloop/main.json .autoloop/parked`；〔停背景工作〕。
+- Bash 呼叫只有 `bash $RR next …`、`check`、`state …`、`<role>`、`wait-hold`、`wait-parked`、`wait-round …`、`wait-queue …`、`wait-long`、`sweep`、`gates skip`，照字面寫、不加前綴。例外只有這幾個，也照字面寫：〔自己的 session id〕的那一個指令；開場接手時寫、刪自己的 `STOP`；`rm -f .autoloop/parked`（開場清前一個 session 的、「繼續」、收掉）；`next` 回 `clear-hold` 時的 `rm -f .autoloop/hold`；收掉時的 `rm -f .autoloop/main.json .autoloop/parked`；〔停背景工作〕。
 - 不改程式碼、不跑 gates、不 push、不建立排程任務、不改任何 settings；門檻、模型、停滯時間不在對話裡臨時改。
 - 不寫 repo 的任何文件、不替使用者做 AUTH 決定；使用者的決定交 `/autoloop resolve`；不因為「看起來很明顯」就跳過通知。
 - 一個 repo 同時只有一個主 session、一個工作者；`round.pid` 回 BUSY 就等，不強殺。暫停標記只在 `next` 回 `clear-hold` 時清；STOP 只刪開場接手時自己放的那個，不刪別人的標記。

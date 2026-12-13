@@ -26,10 +26,33 @@ agent_prepare() {
   export BASH_MAX_TIMEOUT_MS=${BASH_MAX_TIMEOUT_MS:-$(( BASH_MAX * 1000 ))} BASH_DEFAULT_TIMEOUT_MS=${BASH_DEFAULT_TIMEOUT_MS:-600000}
   AGENT_BASH_MAX=$(( BASH_MAX_TIMEOUT_MS / 1000 ))
 }
+# How a worker signs in (LOOP_WORKER_AUTH, the runner's WORKER_AUTH): inherit | api-key | subscription.
+# A `claude` started from a desktop-app session inherits CLAUDE_CODE_ENTRYPOINT=claude-desktop, and with
+# it the CLI uses the claude.ai login even when ANTHROPIC_API_KEY is set (2.1.340, measured 2026-12-14; a
+# terminal has no such variable, so a test there misleads). api-key drops that variable; subscription
+# drops the key variables, so a key in the shell profile is never used. Found by behaviour, not
+# documented: the round's result (agent_result's auth) and check's worker-auth= report what really happened.
+# agent_auth_unset <mode>: the variable names the worker's environment loses in that mode.
+agent_auth_unset() {
+  case "$1" in api-key) echo CLAUDE_CODE_ENTRYPOINT ;; subscription) echo ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN ;; esac
+}
+# agent_auth <mode>: how a worker started in that mode would sign in, without a request:
+# api-key | subscription | missing-key (api-key mode and no ANTHROPIC_API_KEY) | ? | <the CLI's own word>.
+agent_auth() {
+  local u=() v
+  [ "$1" = api-key ] && [ -z "${ANTHROPIC_API_KEY:-}" ] && { echo missing-key; return; }
+  [ -x "$AGENT_BIN" ] || { echo "?"; return; }
+  for v in $(agent_auth_unset "$1"); do u+=(-u "$v"); done
+  env ${u[@]+"${u[@]}"} "$AGENT_BIN" auth status 2>/dev/null | perl -MJSON::PP -0777 -ne '
+    my $j = eval { JSON::PP->new->decode($_) }; my $m = ref $j eq "HASH" ? $j->{authMethod} // "" : "";
+    print $m eq "api_key" ? "api-key" : $m eq "claude.ai" ? "subscription" : $m =~ /^\S+$/ ? $m : "?"' || echo "?"
+}
 # agent_exec <prompt>: replace this background shell with the worker, in its own process group. The
 # runner redirects stdout (the result JSON), stderr and stdin, and closes its lock fds.
 agent_exec() {
-  os_group_exec "$AGENT_BIN" -p "$1" ${AGENT_SID:+--session-id "$AGENT_SID"} \
+  local u=() v
+  for v in $(agent_auth_unset "${WORKER_AUTH:-inherit}"); do u+=(-u "$v"); done
+  os_group_exec env ${u[@]+"${u[@]}"} "$AGENT_BIN" -p "$1" ${AGENT_SID:+--session-id "$AGENT_SID"} \
     --permission-mode auto --permission-prompts none \
     --model "$MODEL" --effort "$EFFORT" --max-budget-usd "$BUDGET" --output-format json
 }
@@ -86,8 +109,10 @@ agent_tool_tail() {
     print "  $_->{ts} [$_->{src}] $_->{name}: $_->{what} — " . $st->($_) . "\n" for @show;' "${AGENT_SID:-none}" "$1"
 }
 # agent_result <stdout file>: the worker's result as one tab-separated line
-# "<is_error true|false> <denials> <cost USD> <turns> <subagents> <LOOP-STATUS line>"; exit 1 when the
-# file holds no result at all. subagents is "spawned:N bg:N killed:N" or "none".
+# "<is_error true|false> <denials> <cost USD> <turns> <subagents> <auth> <LOOP-STATUS line>"; exit 1 when the
+# file holds no result at all. subagents is "spawned:N bg:N killed:N" or "none". auth is how the round
+# was billed: credential_expires_at null = the API key, a time = the claude.ai login, absent = "?"
+# (the init event's apiKeySource says ANTHROPIC_API_KEY either way: useless here).
 agent_result() {
   perl -MJSON::PP -0777 -ne '
     my $j = eval { JSON::PP->new->utf8->decode($_) }; ref $j eq "HASH" or exit 1;
@@ -102,8 +127,9 @@ agent_result() {
       my $k = $s->{killed}; my $kn = ref $k eq "HASH" ? (($k->{parent} // 0) + ($k->{user} // 0) + ($k->{system} // 0)) : ($k // 0);
       $sa = sprintf "spawned:%d bg:%d killed:%d", $s->{spawned} // 0, $s->{started_in_background} // 0, $kn;
     }
-    printf "%s\t%d\t%.2f\t%d\t%s\t%s\n", ($j->{is_error} ? "true" : "false"),
-      scalar @{ $j->{permission_denials} // [] }, $j->{total_cost_usd} // 0, $j->{num_turns} // 0, $sa, $st;
+    my $au = !exists $j->{credential_expires_at} ? "?" : defined $j->{credential_expires_at} ? "subscription" : "api-key";
+    printf "%s\t%d\t%.2f\t%d\t%s\t%s\t%s\n", ($j->{is_error} ? "true" : "false"),
+      scalar @{ $j->{permission_denials} // [] }, $j->{total_cost_usd} // 0, $j->{num_turns} // 0, $sa, $au, $st;
   ' "$1" 2>/dev/null
 }
 # agent_subagents_check: check's agents= — none (no subagent files) | ok | <name>:<field>=<actual>≠<expected> …

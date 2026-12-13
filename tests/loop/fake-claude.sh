@@ -15,6 +15,13 @@
 # FAKE_CLAUDE_BEAT=<sec>: write "waiting for load" into $LOOP_WAIT_BEAT every <sec> seconds while sleeping.
 # FAKE_CLAUDE_SCRATCH=<file>: write a file into $LOOP_SCRATCH and the scratch path into <file>.
 # FAKE_CLAUDE_STATUS=<WORD>: the LOOP-STATUS word (default CONTINUE). FAKE_CLAUDE_NOJSON=1: print nothing.
+# Sign-in, as the real CLI 2.1.340 behaves (measured 2026-12-14): the API key counts only when
+# ANTHROPIC_API_KEY is set and CLAUDE_CODE_ENTRYPOINT is not claude-desktop; otherwise the claude.ai login.
+# `fake-claude.sh auth status` prints that as authMethod; a worker's result carries credential_expires_at
+# null (key) or a time (login). FAKE_CLAUDE_AUTHENV=<file>: write the sign-in variables the worker got.
+if [ -n "${ANTHROPIC_API_KEY:-}" ] && [ "${CLAUDE_CODE_ENTRYPOINT:-}" != claude-desktop ]; then AM=api_key; CE=null; else AM=claude.ai; CE='"2099-01-01T00:00:00.000Z"'; fi
+if [ "${1:-}" = auth ]; then printf '{"loggedIn":true,"authMethod":"%s","apiKeySource":"ANTHROPIC_API_KEY"}\n' "$AM"; exit 0; fi
+[ -n "${FAKE_CLAUDE_AUTHENV:-}" ] && printf 'entrypoint=%s key=%s token=%s\n' "${CLAUDE_CODE_ENTRYPOINT-unset}" "${ANTHROPIC_API_KEY:+set}" "${ANTHROPIC_AUTH_TOKEN:+set}" > "$FAKE_CLAUDE_AUTHENV"
 s=${FAKE_CLAUDE_SLEEP:-5}
 sid=""; prompt=""
 while [ $# -gt 0 ]; do case "$1" in --session-id) sid=$2; shift 2 ;; -p) prompt=$2; shift 2 ;; *) shift ;; esac; done
@@ -41,4 +48,4 @@ fi
 sleep "$s"
 [ -n "$BP" ] && kill "$BP" 2>/dev/null
 [ -n "${FAKE_CLAUDE_NOJSON:-}" ] && exit 0
-printf '{"type":"result","is_error":false,"num_turns":1,"total_cost_usd":0.01,"permission_denials":[],"result":"fake worker slept %ss\\nLOOP-STATUS: %s — fake worker (slept %ss)"}\n' "$s" "${FAKE_CLAUDE_STATUS:-CONTINUE}" "$s"
+printf '{"type":"result","is_error":false,"num_turns":1,"total_cost_usd":0.01,"permission_denials":[],"credential_expires_at":%s,"result":"fake worker slept %ss\\nLOOP-STATUS: %s — fake worker (slept %ss)"}\n' "$CE" "$s" "${FAKE_CLAUDE_STATUS:-CONTINUE}" "$s"

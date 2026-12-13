@@ -27,5 +27,5 @@ init、run、resolve、audit 是互動 session。協定文件（`run.md`、`run-
 | 〔子代理定義檔〕 | `.claude/agents/<名>.md`（reviewer、decider、explorer；有畫面的 repo 另有 visual-qa）。frontmatter：`name`、`description`、`model`、`effort`、`tools`（唯讀子代理只給讀取工具） | — |
 | 〔指令檔〕 | `AGENTS.md`；有 `CLAUDE.md` 時它優先、`AGENTS.md` 不會被讀（兩個都有就要合併） | — |
 | 〔skill 位置〕 | repo 層 `.claude/skills/autoloop/assets`（相對 repo 根目錄）；使用者層 `~/.claude/skills/autoloop/assets`（**寫 `~`，不要展開成 `/Users/...`**） | — |
-| 〔agent CLI〕 | 工作者用的 `claude`：預設 `~/.local/bin/claude`（`CLAUDE_BIN` 可改）；沒有就給 `curl -fsSL https://claude.ai/install.sh \| bash`；`claude auth status` 的 `loggedIn` 要是 true（否則請使用者在終端機執行 `claude` 登入，憑證由使用者親自處理） | — |
+| 〔agent CLI〕 | 工作者用的 `claude`：預設 `~/.local/bin/claude`（`CLAUDE_BIN` 可改）；沒有就給 `curl -fsSL https://claude.ai/install.sh \| bash`；`claude auth status` 的 `loggedIn` 要是 true（否則請使用者在終端機執行 `claude` 登入，憑證由使用者親自處理）。**扣哪一邊的陷阱**：從桌面 app 的 session 開的工作者繼承 `CLAUDE_CODE_ENTRYPOINT=claude-desktop`，`claude` 看到它就用 claude.ai 訂閱登入、不用環境裡的 `ANTHROPIC_API_KEY`（2.1.340 實測；終端機沒有這個變數，在終端機測會以為金鑰有效；`apiKeySource` 兩種情況都寫 `ANTHROPIC_API_KEY`，不能拿來判斷）。要走金鑰就設 `LOOP_WORKER_AUTH=api-key`（轉接檔拿掉那個變數），要確定扣訂閱就設 `subscription`（拿掉金鑰變數）；`check` 的 `worker-auth=` 與摘要的 `auth=` 看實際扣哪邊 | — |
 | 〔headless〕 | 沒有 `AskUserQuestion` 的 session（例如 `claude -p`） | — |

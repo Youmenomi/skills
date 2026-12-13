@@ -220,6 +220,62 @@ mkdir -p .claude/agents; printf -- '---\nname: reviewer\nmodel: m2\neffort: low\
 want "settings: an agent's frontmatter" "bash \"$RR\" settings | grep -qx '| 子代理 reviewer | m2 / low | .claude/agents/reviewer.md | 工具：Read |'"
 want "settings: extra arguments → exit 2" "bash \"$RR\" settings x >/dev/null 2>&1; [ \$? = 2 ]"
 
+echo "== 132 worker sign-in: LOOP_WORKER_AUTH (fake claude prints what it got; no request is sent)"
+plan "### T-01 a — TODO"; rm -f .autoloop/local.json
+FK=$REPO/tests/loop/fake-claude.sh; AE=$BASE-authenv; mkdir -p "$(dirname "$AE")"
+DESK="CLAUDE_BIN=$FK CLAUDE_CODE_ENTRYPOINT=claude-desktop ANTHROPIC_API_KEY=sk-fake ANTHROPIC_AUTH_TOKEN=tok-fake FAKE_CLAUDE_SLEEP=1 FAKE_CLAUDE_AUTHENV=$AE LOOP_QUEUE_MODE=off"
+wa() { env $DESK "$@" bash "$RR" check | grep -oE " worker-auth=[^ ]+" | sed "s/^ worker-auth=//"; }   # wa [VAR=v…]: check's worker-auth=
+lastsum() { ls .autoloop/logs/*-implement.summary | tail -1 | xargs cat; }
+rm -f "$AE"; O=$(env $DESK bash "$RR" implement --model m --effort low 2>&1); R=$?
+want "inherit: the environment as it is (desktop entrypoint kept)" "[ $R = 0 ] && grep -qx 'entrypoint=claude-desktop key=set token=set' '$AE'"
+want "inherit from the desktop app: billed to the login, summary auth=subscription" "lastsum | grep -q ' auth=subscription '"
+want "check: worker-auth=inherit:subscription" "[ \"\$(wa)\" = inherit:subscription ]"
+rm -f "$AE"; O=$(env $DESK LOOP_WORKER_AUTH=api-key bash "$RR" implement --model m --effort low 2>&1); R=$?
+want "api-key: the entrypoint dropped, key and token kept" "[ $R = 0 ] && grep -qx 'entrypoint=unset key=set token=set' '$AE'"
+want "api-key: summary auth=api-key" "lastsum | grep -q ' auth=api-key '"
+want "check: worker-auth=api-key:api-key" "[ \"\$(wa LOOP_WORKER_AUTH=api-key)\" = api-key:api-key ]"
+rm -f "$AE"; O=$(env $DESK LOOP_WORKER_AUTH=subscription bash "$RR" implement --model m --effort low 2>&1); R=$?
+want "subscription: key and token dropped, entrypoint kept" "[ $R = 0 ] && grep -qx 'entrypoint=claude-desktop key= token=' '$AE'"
+want "subscription: summary auth=subscription" "lastsum | grep -q ' auth=subscription '"
+rm -f "$AE"; O=$(env $DESK LOOP_WORKER_AUTH=api-key ANTHROPIC_API_KEY= bash "$RR" implement --model m --effort low 2>&1); R=$?
+want "api-key and no key: exit 79, says why, no worker, no lock" "[ $R = 79 ] && grep -q 'no API key' <<< \"\$O\" && [ ! -e '$AE' ] && [ ! -e .autoloop/round.pid ]"
+want "check: worker-auth=api-key:missing-key" "[ \"\$(wa LOOP_WORKER_AUTH=api-key ANTHROPIC_API_KEY=)\" = api-key:missing-key ]"
+O=$(env $DESK LOOP_WORKER_AUTH=subscriptoin bash "$RR" implement --model m --effort low 2>&1); R=$?
+want "a misspelt mode: exit 2, and check says invalid" "[ $R = 2 ] && grep -q 'LOOP_WORKER_AUTH must be' <<< \"\$O\" && [ \"\$(wa LOOP_WORKER_AUTH=subscriptoin)\" = 'invalid(subscriptoin)' ]"
+echo '{"LOOP_WORKER_AUTH":"api-key"}' > .autoloop/local.json
+want "the mode from .autoloop/local.json, and settings lists it" "[ \"\$(wa)\" = api-key:api-key ] && bash \"$RR\" settings | grep -q '^| LOOP_WORKER_AUTH | api-key | .autoloop/local.json |'"
+rm -f .autoloop/local.json
+
+echo "== 134 periodic full check: computed, reminded, run only on request (LOOP_GATE_PERIODIC)"
+plan "### T-01 a [共用] — TODO\n- 獨占：手機"; git add -A >/dev/null 2>&1; git -c user.name=t -c user.email=t@l commit -qm p134 >/dev/null 2>&1
+rm -f .autoloop/gates.log .autoloop/gates.skip
+pf() { bash "$RR" check | grep -oE "periodic=\[[^]]*\]"; }
+want "not set: periodic=[none]" "[ \"\$(pf)\" = 'periodic=[none]' ]"
+export LOOP_GATE_PERIODIC=full:24h
+want "never passed: due:never, shared" "[ \"\$(pf)\" = 'periodic=[tier:full due:never mode:shared]' ]"
+want "LOOP_GATE_EXCLUSIVE names it: the periodic round is exclusive, a normal round is not raised" "[ \"\$(LOOP_GATE_EXCLUSIVE=full:24h pf)\" = 'periodic=[tier:full due:never mode:exclusive]' ] && [[ \"\$(LOOP_GATE_EXCLUSIVE=full:24h field machine)\" == '[mode:shared gate:none'* ]]"
+bash "$RR" gates run full -- true >/dev/null 2>&1
+want "passed on this tree: ok" "[ \"\$(pf)\" = 'periodic=[tier:full ok mode:shared]' ]"
+echo x >> work.txt; git add -A >/dev/null 2>&1; git -c user.name=t -c user.email=t@l commit -qm code >/dev/null 2>&1
+want "code changed, pass younger than 24h: ok" "[ \"\$(pf)\" = 'periodic=[tier:full ok mode:shared]' ]"
+want "code changed, threshold 0h: due:age=0h" "[ \"\$(LOOP_GATE_PERIODIC=full:0h pf)\" = 'periodic=[tier:full due:age=0h mode:shared]' ]"
+O=$(LOOP_GATE_PERIODIC=full:0h bash "$RR" gates skip 2>&1)
+want "gates skip: this tree is skipped, not due any more" "grep -q 'skipped full' <<< \"\$O\" && [ \"\$(LOOP_GATE_PERIODIC=full:0h pf)\" = 'periodic=[tier:full ok mode:shared]' ]"
+want "a skip is not a pass: gates run does not reuse it" "bash \"$RR\" gates run full -- echo ran 2>&1 | grep -q '^ran'"
+echo y >> work.txt; git add -A >/dev/null 2>&1; git -c user.name=t -c user.email=t@l commit -qm code2 >/dev/null 2>&1
+rm -f .autoloop/gates.log
+want "after the skip the code changed again: due again (0h)" "[[ \"\$(LOOP_GATE_PERIODIC=full:0h pf)\" == 'periodic=[tier:full due:'* ]]"
+want "bad value: invalid" "[ \"\$(LOOP_GATE_PERIODIC='full x' pf)\" = 'periodic=[invalid(full x)]' ]"
+OUTF=$BASE-periodic.prompt
+O=$(CLAUDE_BIN=$REPO/tests/loop/fake-claude.sh FAKE_CLAUDE_SLEEP=1 FAKE_CLAUDE_PROMPT=$OUTF FAKE_CLAUDE_FDS=$OUTF.fds bash "$RR" implement --periodic --model m --effort low 2>&1); R=$?
+want "implement --periodic: PERIODIC-GATE last, item=periodic:full" "[ $R = 0 ] && tail -1 '$OUTF' | grep -qx 'PERIODIC-GATE: full:24h' && grep -q ' item=periodic:full ' <<< \"\$O\""
+want "the periodic round takes no PLAN item's resource" "grep -q 'res=none' <<< \"\$O\" && grep -qx 'res=' '$OUTF.fds'"
+O=$(LOOP_GATE_PERIODIC= bash "$RR" implement --periodic --model m --effort low 2>&1); R=$?
+want "--periodic without LOOP_GATE_PERIODIC: exit 2, no lock" "[ $R = 2 ] && grep -q 'needs LOOP_GATE_PERIODIC' <<< \"\$O\" && [ ! -e .autoloop/round.pid ]"
+O=$(bash "$RR" decide --periodic --model m --effort low 2>&1); R=$?
+want "--periodic on decide: exit 2" "[ $R = 2 ] && grep -q 'implement rounds only' <<< \"\$O\""
+unset LOOP_GATE_PERIODIC
+
 echo
 echo "passed=$PASS failed=$FAIL   (sandboxes under $REPO/.sandbox; tests/loop/sandbox.sh --clean removes them)"
 [ "$FAIL" = 0 ]

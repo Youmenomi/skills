@@ -44,9 +44,9 @@ REAL_HOME=$HOME
 # sum <WORD> [key=value…]: a fake summary of the next round (names sort by time, so N keeps them ordered)
 sum() {
   local w=$1; shift; N=$(( N + 1 ))
-  local exit=0 dirty=no denials=0 queued=0s killed=0 role=implement item=T-01 tail=0 slot= res=none kv
+  local exit=0 dirty=no denials=0 queued=0s killed=0 role=implement item=T-01 tail=0 slot= res=none auth=? kv
   for kv in "$@"; do eval "local ${kv%%=*}=\"${kv#*=}\""; done
-  echo "20990101-0000$(printf %02d $N) $role m exit=$exit 48s queued=$queued${slot:+ slot=$slot res=$res} turns=3 cost=\$0.11 is_error=false denials=$denials subagents=[spawned:0 bg:0 killed:$killed] dirty=$dirty item=$item killed=[] | LOOP-STATUS: $w — fake round $N" \
+  echo "20990101-0000$(printf %02d $N) $role m exit=$exit 48s queued=$queued${slot:+ slot=$slot res=$res} turns=3 cost=\$0.11 auth=$auth is_error=false denials=$denials subagents=[spawned:0 bg:0 killed:$killed] dirty=$dirty item=$item killed=[] | LOOP-STATUS: $w — fake round $N" \
     > ".autoloop/logs/20990101-0000$(printf %02d $N)-$role.summary"
   [ "$tail" = 1 ] && echo "stalled: fake" > ".autoloop/logs/20990101-0000$(printf %02d $N)-$role.tail.txt"
 }
@@ -360,6 +360,52 @@ reset; ms; mkdir -p docs/progress/accept && echo r > docs/progress/accept/T-01.m
 want "report written: back to implement on T-02" "has 'action=start role=implement' && has 'preview=T-02'"
 reset; perl -pi -e 's/ — TODO$/ — DONE/' docs/progress/PLAN.md; perl -pi -e 's/^(### T-04 .*)$/$1\n- 里程碑：最後/' docs/progress/PLAN.md; sum CONTINUE; nx
 want "last item a milestone: accept before 'PLAN done'" "has 'action=start role=accept' && ! has 'PLAN 做完了'"
+reset
+echo "132 next: LOOP_WORKER_AUTH"
+FK=$REPO/tests/loop/fake-claude.sh
+KEYED="CLAUDE_BIN=$FK CLAUDE_CODE_ENTRYPOINT= ANTHROPIC_API_KEY=sk-fake"
+nxe() { git -c user.name=t -c user.email=t@l commit -qam fixture >/dev/null 2>&1; OUT=$(env "$@" bash $RR next 2>&1); }
+reset; sum CONTINUE auth=api-key; nxe $KEYED LOOP_WORKER_AUTH=api-key
+want "summary says which bill: （金鑰）" "has 'US＄0.11（金鑰） CONTINUE' && has 'action=start role=implement'"
+reset; sum CONTINUE auth=subscription; nxe $KEYED LOOP_WORKER_AUTH=api-key
+want "api-key mode, the round went to the login: stop and say so" "has 'action=stop' && has '第 0 輪走了訂閱，但 LOOP_WORKER_AUTH=api-key'"
+reset; sum CONTINUE auth=subscription; nxe $KEYED
+want "inherit: either bill is fine, tagged （訂閱）" "has 'US＄0.11（訂閱）' && has 'action=start role=implement'"
+reset; nxe $KEYED LOOP_WORKER_AUTH=api-key ANTHROPIC_API_KEY=
+want "api-key mode, no key: stop before a round, says what to do" "has 'action=stop' && has '環境裡沒有 API 金鑰'"
+reset; OUT=$(env CLAUDE_BIN=$FK CLAUDE_CODE_ENTRYPOINT=claude-desktop ANTHROPIC_API_KEY=sk-fake LOOP_WORKER_AUTH=api-key bash $RR next --ctx none 2>&1)
+want "api-key mode from the desktop app: the adapter fixes it, the round starts" "has 'action=start role=implement'"
+reset; nxe CLAUDE_BIN=$FK LOOP_WORKER_AUTH=x
+want "a misspelt mode: stop, says the three values" "has 'action=stop' && has 'LOOP_WORKER_AUTH 的值不對（x）'"
+reset; OUT=$(bash $RR next --exit 79 2>&1)
+want "run-round refused (exit 79): stop" "has 'action=stop' && has 'LOOP_WORKER_AUTH 不符'"
+reset
+echo "134 next: periodic full check is reminded, run only when asked"
+export LOOP_GATE_PERIODIC=full:24h   # never passed in the sandbox: due:never
+reset; sum CONTINUE; nx
+want "due: the implement round goes on, no periodic round by itself" "has 'action=start role=implement' && ! has 'implement --periodic'"
+want "turned due: one notify and periodicSince" "line notify | grep -q 'periodic-due full never' && line state | grep -q 'periodicSince=0'"
+want "summary carries it" "has '完整檢查到期'"
+apply; bash $RR state round=3 >/dev/null; sum CONTINUE; nx
+want "next round: no second notify, summary counts rounds (+3 輪)" "! line notify | grep -q periodic-due && has '完整檢查到期（+3 輪）'"
+reset; bash $RR state periodicSince=0 >/dev/null; sum ASK_USER; nx
+want "a park carries it in its push" "has 'action=park' && line then | grep -q '定期完整檢查 full 到期（從沒跑過）'"
+reset; bash $RR state periodicNext=yes >/dev/null; sum CONTINUE; nx
+want "user said 完整檢查: implement --periodic, request cleared" "has 'action=start role=implement' && line then | grep -q 'implement --periodic' && has 'title: ▶ loop $NAME · 第1輪 完整檢查 full' && line state | grep -q 'periodicNext='"
+reset; bash $RR state periodicNext=yes >/dev/null; nu NU-001 OPEN; sum CONTINUE; nx
+want "untriaged OPEN first, the request stays" "has 'role=decide' && ! line state | grep -q 'periodicNext='"
+reset; perl -pi -e 's/ — TODO$/ — DONE/' docs/progress/PLAN.md; bash $RR state periodicNext=yes >/dev/null; sum CONTINUE; nx
+want "PLAN done but asked: the periodic round still starts" "line then | grep -q 'implement --periodic' && ! has 'PLAN 做完了'"
+reset; perl -pi -e 's/ — TODO$/ — DONE/' docs/progress/PLAN.md; sum CONTINUE; nx
+want "PLAN done, due: the stop says so" "has 'PLAN 做完了' && line then | grep -q '定期完整檢查 full 到期'"
+bash $RR gates run full -- true >/dev/null 2>&1
+reset; bash $RR gates run full -- true >/dev/null 2>&1; bash $RR state periodicNext=yes periodicSince=0 >/dev/null; sum CONTINUE; nx
+want "asked but not due any more: periodic-none, both cleared, implement goes on" "line notify | grep -q periodic-none && line state | grep -q 'periodicNext=' && line state | grep -q 'periodicSince=' && has 'role=implement' && ! has 'implement --periodic'"
+reset; OUT=$(LOOP_GATE_PERIODIC='full x' bash $RR next 2>&1)
+want "bad LOOP_GATE_PERIODIC: stop" "has 'action=stop' && has 'LOOP_GATE_PERIODIC 的值不對'"
+unset LOOP_GATE_PERIODIC
+reset; sum CONTINUE; nx
+want "not set: nothing about it" "! has '完整檢查' && ! line notify | grep -q periodic"
 reset
 echo "117 next: 停 kept in main.json, a takeover, wait-round"
 reset; bash $RR state round=2 stopAfterRound=yes >/dev/null; sum CONTINUE; nx

@@ -14,7 +14,7 @@
 #            [role=implement|decide round=<n> preview=<…>] reason=<…>
 #   worker:  the last round's LOOP-STATUS text (after a round)
 #   summary: the round's one-line summary; {一句} is for the main session to fill in (after a round)
-#   notify:  new-pending <n> | streak <n> | denials <n>   (non-stop notifications, `;`-separated)
+#   notify:  new-pending <n> | streak <n> | denials <n> | periodic-due <tier> <why> | periodic-none   (non-stop notifications, `;`-separated)
 #   agents:, waits:  check's agents=/waits= when not ok (--start only; run-start.md says what to tell the user)
 #   title:   the session title to set (〔改標題〕)
 #   parked:  the line to write into .autoloop/parked (action=park)
@@ -57,10 +57,23 @@ my ($line) = $ck =~ /^(check:.*)$/m;
 die "next: no check line\n" unless defined $line;
 sub f { my $k = shift; return $1 if $line =~ /(?:^|\s)\Q$k\E=\[([^\]]*)\]/; return $1 if $line =~ /(?:^|\s)\Q$k\E=(\S+)/; return "" }
 my %c = map { $_ => f($_) } qw(version build marker config round-running round-phase machine res stop hold hold-session parked ignored models profile
-  agents waits open new-ids resolved next accept pending answered recent dirty disk ctx compacted reread caller window-tool);
+  agents waits open new-ids resolved next accept pending answered recent dirty disk ctx compacted reread caller window-tool worker-auth periodic);
 my %open = (new => 0, waiting => 0, halt => 0);
 $open{$1} = $2 while $c{open} =~ /(new|waiting|halt):(\d+)/g;
 my $opentotal = $open{new} + $open{waiting} + $open{halt};
+# worker-auth=<mode>:<actual> (LOOP_WORKER_AUTH and how a worker would sign in) or invalid(<value>)
+my ($wamode, $waact) = $c{"worker-auth"} =~ /^(inherit|api-key|subscription):(\S*)$/ ? ($1, $2) : ("", "");
+my %billname = ("api-key" => "金鑰", subscription => "訂閱");
+# periodic=[tier:<t> due:<why> mode:<m>] | [tier:<t> ok mode:<m>] | [none] | [invalid(<v>)]: the periodic
+# full check (LOOP_GATE_PERIODIC). Due-ness is recomputed by check every time, so the reminder cannot get
+# lost; workers never run it on their own, only a round the user asked for (periodicNext in main.json).
+my ($ptier) = $c{periodic} =~ /(?:^|\s)tier:(\S+)/;
+my ($pwhy) = $c{periodic} =~ /(?:^|\s)due:(\S+)/;
+my ($pmode) = $c{periodic} =~ /(?:^|\s)mode:(\S+)/;
+my $pdue = defined $ptier && defined $pwhy;
+sub pwhytext { my $w = $pwhy // ""; $w eq "never" ? "從沒跑過" : $w =~ /^age=(\d+)h$/ ? "上次通過 $1 小時前" : $w =~ /^slices=(\d+)$/ ? "之後已有 $1 個 commit" : $w }
+# what every stop and park adds to its push and its words while the check is due
+my $ptail = $pdue ? "；推播與說明尾端加一句「另有：定期完整檢查 $ptier 到期（" . pwhytext() . "），要跑就說「完整檢查」，不用就說「這次不用」」" : "";
 my @newids = split ' ', $c{"new-ids"};
 my $ctx = defined $opt{ctx} ? $opt{ctx} : $c{ctx} =~ /^\d+$/ ? $c{ctx} : undef;
 my $pending = $c{pending} =~ /^\d+$/ ? $c{pending} : 0;
@@ -113,7 +126,7 @@ if ($fresh && open my $fh, "<:encoding(UTF-8)", $newest) {
   my ($head, $status) = split / \| (?=LOOP-STATUS:)/, $t, 2; $status //= "";
   my @h = split ' ', $head // "";
   %s = (ts => $h[0] // "", role => $h[1] // "", status => $status);
-  $s{$1} //= $2 while ($head // "") =~ /(?:^|\s)(exit|queued|slot|res|cost|denials|dirty|item)=(\S+)/g;
+  $s{$1} //= $2 while ($head // "") =~ /(?:^|\s)(exit|queued|slot|res|cost|auth|denials|dirty|item)=(\S+)/g;
   ($s{elapsed}) = ($head // "") =~ /exit=\S+ (\d+s)/;
   ($s{killed}) = ($head // "") =~ /subagents=\[[^\]]*killed:(\d+)/;
   ($s{word}) = $status =~ /LOOP-STATUS:\s*([A-Z_]+)/;
@@ -147,7 +160,7 @@ sub ctxnote { defined $ctx ? "上下文 " . kt($ctx) : "" }
 sub stop {   # notify-and-stop, no parked marker (the cases a single decision does not fix); $mark ✓ for a normal finish
   my ($why, $mark) = @_;
   title(($mark // "⚠") . " loop $REPO · $why");
-  then("通知並停：〔設未讀〕、〔推播〕一則（使用者剛說過話也照發，不自己判斷使用者在不在）、在對話裡說明原因（$why）與使用者該做什麼，結束 turn；不放停靠標記。使用者說「繼續」時再跑 next。");
+  then("通知並停：〔設未讀〕、〔推播〕一則（使用者剛說過話也照發，不自己判斷使用者在不在）、在對話裡說明原因（$why）與使用者該做什麼$ptail，結束 turn；不放停靠標記。使用者說「繼續」時再跑 next。");
   emit("stop", $why);
 }
 sub park {   # stop and wait for a decision: parked marker + background wait
@@ -159,7 +172,7 @@ sub park {   # stop and wait for a decision: parked marker + background wait
   $p{app} = $m->{appSessionId} if ($m->{appSessionId} // "") =~ /^local_/;   # the desktop app id resolve messages
   $out{parked} = JSON::PP->new->canonical->encode(\%p);
   title("⏸ loop $REPO · 等你：$why");
-  then("停下等使用者：把 parked: 那行寫進 .autoloop/parked；〔推播〕一則、〔設未讀〕（使用者剛說過話也照做，不自己判斷使用者在不在）；在對話裡列出要使用者決定的項目（全停的項目、理由、supervisor 建議）與其他等使用者的項目；背景執行 bash \$RR wait-parked，結束 turn。");
+  then("停下等使用者：把 parked: 那行寫進 .autoloop/parked；〔推播〕一則、〔設未讀〕（使用者剛說過話也照做，不自己判斷使用者在不在）；在對話裡列出要使用者決定的項目（全停的項目、理由、supervisor 建議）與其他等使用者的項目$ptail；背景執行 bash \$RR wait-parked，結束 turn。");
   emit("park", $why);
 }
 
@@ -178,6 +191,7 @@ if (!$ctxasked && $c{"window-tool"} eq "yes") {
   then("先〔量上下文〕，再跑 bash \$RR next " . join(" ", @args, "--ctx <n>") . "（量不到就帶 --ctx none）；這次的輸出不算，什麼都不做。");
   emit("need-ctx", "這個 host 跑 next 要帶 --ctx");
 }
+if (defined $opt{exit} && $opt{exit} == 79) { stop("工作者的登入方式和 LOOP_WORKER_AUTH 不符，沒開輪（check 的 worker-auth=$c{'worker-auth'}）") }
 if (defined $badthresh) { stop("LOOP_MAIN_CTX 要是 token 數（1000 以上），現在是 $badthresh") }
 if ($c{config} eq "missing") { stop("沒有 .autoloop.json，請先跑 /autoloop init") }
 if ($c{marker} eq "missing") { stop("這台機器還沒在這個 repo 跑過 init（沒有 .autoloop/install.json），請先跑 /autoloop init") }
@@ -229,8 +243,8 @@ if ($opt{holdtimeout}) {
 if ($opt{start}) {
   st("sessionId=$sid") if $sid ne "";
   st("lastSummary=$newestbase") if $newestbase ne "";
-  st("pending=$pending", "ctxNotified=", "errStreak=", "denStreak=", "decideRetry=", "stallItem=", "stopAfterRound=");
-  delete @$m{qw(ctxNotified errStreak denStreak decideRetry stallItem stopAfterRound)};
+  st("pending=$pending", "ctxNotified=", "errStreak=", "denStreak=", "decideRetry=", "stallItem=", "stopAfterRound=", "periodicNext=", "periodicSince=");
+  delete @$m{qw(ctxNotified errStreak denStreak decideRetry stallItem stopAfterRound periodicNext periodicSince)};
   # main.json may carry the previous session's compaction count; this session counts from its own transcript
   my $cc = $c{compacted} =~ /^\d+$/ ? $c{compacted} : "";
   st("compacted=$cc", "notedCompacted=$cc");
@@ -254,17 +268,25 @@ if ($fresh) {
   my $r5 = $recent =~ /product:(\d+) other:(\d+)/ ? "近5=產品$1/其他$2" : $recent eq "none" || $recent eq "" ? "近5=-" : do { (my $x = $recent) =~ s/:(\d+)/$1/g; "近5=$x" };
   my $q = ($s{queued} // "0s") =~ /^(\d+)s$/ && $1 > 0 ? "（排隊 " . int(($1 + 59) / 60) . "m）" : "";
   my $cost = $s{cost} // "?"; $cost =~ s/^\$//;
+  $cost .= "（$billname{$s{auth}}）" if $billname{$s{auth} // ""};
   my @notes;
   push @notes, "subagents killed:$s{killed}" if ($s{killed} // 0) > 0;
   push @notes, "dirty" if $dirty;
   push @notes, "上下文已超過 " . kt($THRESH) if $ctxover && $m->{ctxNotified};
   push @notes, "主 session 與設定不符（目前 $m->{mainMismatch}）" if $m->{mainMismatch};
+  push @notes, "完整檢查到期" . (($m->{periodicSince} // "") =~ /^\d+$/ && $round > $m->{periodicSince} ? "（+" . ($round - $m->{periodicSince}) . " 輪）" : "") if $pdue;
   my $cn = $m->{compacted} // ""; my $noted = $m->{notedCompacted} // 0;
   if ($cn =~ /^\d+$/ && $cn > ($noted =~ /^\d+$/ ? $noted : 0)) { push @notes, "上下文被壓縮過（第 $cn 次），已重讀協定"; st("notedCompacted=$cn") }
   my $note = @notes ? "（" . join("、", @notes) . "）" : "";
   my $lab = slotlabel($s{slot}, $s{res});
   $out{summary} = sprintf "#%d %s%s %s%s US＄%s %s — {一句}%s | OPEN=%d 待你=%d %s ctx=%s",
     $round, $s{role}, $lab ne "" ? " $lab" : "", $s{elapsed} // "?", $q, $cost, $w, $note, $opentotal, $pending, $r5, defined $ctx ? kt($ctx) : "?";
+
+  # LOOP_WORKER_AUTH says how workers must be billed; a round that was billed the other way is an error
+  # the user has to see (a key that stopped working, an agent update that changed the rule), not a retry
+  if ($wamode =~ /^(api-key|subscription)$/ && ($s{auth} // "?") =~ /^(api-key|subscription)$/ && $s{auth} ne $wamode) {
+    stop("第 $round 輪走了$billname{$s{auth}}，但 LOOP_WORKER_AUTH=$wamode");
+  }
 
   # non-stop notifications and counters
   my $prevpending = $m->{pending} // 0; $prevpending = 0 unless $prevpending =~ /^\d+$/;
@@ -331,6 +353,18 @@ if ($fresh) {
   } elsif ($m->{errStreak}) { st("errStreak=") }
 }
 
+# --- the periodic full check: remind once when it becomes due, start it only when asked ----------------
+# periodicSince = the round it was first seen due (the summary counts rounds since). The one push is
+# when it turns due (and at the start); afterwards the summary line and every stop's push carry it.
+if ($pdue) {
+  if (($m->{periodicSince} // "") eq "") { st("periodicSince=$round"); push @notify, "periodic-due $ptier $pwhy" }
+} elsif (($m->{periodicSince} // "") ne "") { st("periodicSince=") }
+my $periodic = "";
+if ($m->{periodicNext}) {
+  if (!$pdue) { st("periodicNext="); push @notify, "periodic-none" }
+  elsif ($open{new} == 0 && !$stallcase) { $periodic = $ptier }
+}
+
 # --- before a round: what to start ------------------------------------------------------
 # The user said 停 (run.md 使用者指令): kept in main.json, so a compaction during the round cannot lose it.
 # stopAfterRound=compact: the user wants to /compact between rounds. Only the user can run /compact, and
@@ -364,7 +398,7 @@ if ($open{new} == 0 && $open{halt} > 0) { park("有全停的項目") }
 # before more slices build on it and before "PLAN done"; untriaged OPEN items still go to a decision round first
 my $accept = ($c{accept} // "none") ne "none" && $c{accept} ne "" && $open{new} == 0 && !$stallcase ? $c{accept} : "";
 # nothing for an implement round to do: no TODO and no RESOLVED item to apply (applying one may add work)
-if ($accept eq "" && $open{new} == 0 && $c{next} eq "none" && !$stallcase && !(($c{resolved} // 0) =~ /^\d+$/ && $c{resolved} > 0)) {
+if ($accept eq "" && $periodic eq "" && $open{new} == 0 && $c{next} eq "none" && !$stallcase && !(($c{resolved} // 0) =~ /^\d+$/ && $c{resolved} > 0)) {
   park("PLAN 沒有可做的項目") if $open{waiting} > 0;
   stop("PLAN 做完了（$round 輪）", "✓");
 }
@@ -378,6 +412,14 @@ if (($c{disk} // "") =~ /^low:(\S+)<(\S+)$/) {
   emit("stop", "磁碟只剩 $free");
 }
 if (($c{disk} // "") =~ /^invalid/) { stop("LOOP_DISK_MIN 的值不對（$c{disk}），要像 5G、500M 或 0：請改 .autoloop.json") }
+# LOOP_WORKER_AUTH other than inherit: start nothing that would be billed the other way (run-round refuses
+# with exit 79 too). missing-key = api-key mode and no key in the environment the main session hands down.
+if ($c{periodic} =~ /^invalid\((.*)\)$/) { stop("LOOP_GATE_PERIODIC 的值不對（$1），要像 full:24h（<級別>[:<小時>h][:<commit 數>]）：請改 .autoloop.json") }
+if ($c{"worker-auth"} =~ /^invalid\((.*)\)$/) { stop("LOOP_WORKER_AUTH 的值不對（$1），要是 inherit、api-key 或 subscription：請改 .autoloop/local.json") }
+if ($wamode =~ /^(api-key|subscription)$/ && $waact ne $wamode) {
+  stop($waact eq "missing-key" ? "LOOP_WORKER_AUTH=api-key，但環境裡沒有 API 金鑰：把金鑰放進環境後重開 run session，或改回 inherit／subscription"
+    : "LOOP_WORKER_AUTH=$wamode，但工作者會用" . ($billname{$waact} // $waact) . "登入，不開輪");
+}
 
 my $n = $round + 1;
 st("sessionId=$sid") if $sid ne "" && !$opt{start};
@@ -398,6 +440,18 @@ if ($open{new} > 0) {
   title("▶ loop $REPO · 第${n}輪 決策" . ($tid ne "" ? " $tid" : "") . " 進行中$person");
   then("背景執行 bash \$RR decide，結束 turn，說一句「第 $n 輪（決策）進行中：$preview」。");
   emit("start", "還沒分流的 OPEN 有 $open{new} 項", role => "decide", round => $n, preview => $preview);
+}
+if ($periodic ne "") {
+  my $lab = slotlabel($pmode, ""); my $ptag = $lab ne "" ? " $lab" : "";
+  my $preview = "定期完整檢查 $periodic（" . pwhytext() . "）";
+  st("periodicNext=");
+  title("▶ loop $REPO · 第${n}輪 完整檢查 $periodic$ptag 進行中$person");
+  if ($ptag ne "") {
+    then("背景執行 bash \$RR implement --periodic，再背景執行 bash \$RR wait-long（這一輪的長時間提醒），接著前景跑 bash \$RR wait-queue --max 20，等它結束才改標題：結束碼 0 → 照 title: 改標題，結束 turn，說一句「第 $n 輪（完整檢查$ptag）進行中：$preview」；結束碼 1（還在排隊）→ 跑 next，照它的 queued 做（標題換成排隊中）；結束碼 3 → 結束 turn（輪次已結束或沒開成，會叫醒你）。");
+  } else {
+    then("背景執行 bash \$RR implement --periodic，再背景執行 bash \$RR wait-long（這一輪的長時間提醒），結束 turn，說一句「第 $n 輪（完整檢查）進行中：$preview」。");
+  }
+  emit("start", "使用者要跑定期完整檢查 $periodic", role => "implement", round => $n, preview => $preview);
 }
 if ($accept ne "") {
   my $preview = "里程碑 $accept 驗收";
