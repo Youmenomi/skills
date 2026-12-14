@@ -237,6 +237,10 @@ want "check: worker-auth=api-key:api-key" "[ \"\$(wa LOOP_WORKER_AUTH=api-key)\"
 rm -f "$AE"; O=$(env $DESK LOOP_WORKER_AUTH=subscription bash "$RR" implement --model m --effort low 2>&1); R=$?
 want "subscription: key and token dropped, entrypoint kept" "[ $R = 0 ] && grep -qx 'entrypoint=claude-desktop key= token=' '$AE'"
 want "subscription: summary auth=subscription" "lastsum | grep -q ' auth=subscription '"
+O=$(env $DESK ANTHROPIC_API_KEY= ANTHROPIC_AUTH_TOKEN= FAKE_CLAUDE_NOCRED=1 bash "$RR" implement --model m --effort low 2>&1)
+want "no expiry field and no key in the worker's environment: auth=? (not read as the key)" "lastsum | grep -q ' auth=? '"
+O=$(env $DESK LOOP_WORKER_AUTH=subscription FAKE_CLAUDE_NOCRED=1 bash "$RR" implement --model m --effort low 2>&1)
+want "subscription mode drops the key, so a missing field is auth=? too" "lastsum | grep -q ' auth=? '"
 rm -f "$AE"; O=$(env $DESK LOOP_WORKER_AUTH=api-key ANTHROPIC_API_KEY= bash "$RR" implement --model m --effort low 2>&1); R=$?
 want "api-key and no key: exit 79, says why, no worker, no lock" "[ $R = 79 ] && grep -q 'no API key' <<< \"\$O\" && [ ! -e '$AE' ] && [ ! -e .autoloop/round.pid ]"
 want "check: worker-auth=api-key:missing-key" "[ \"\$(wa LOOP_WORKER_AUTH=api-key ANTHROPIC_API_KEY=)\" = api-key:missing-key ]"

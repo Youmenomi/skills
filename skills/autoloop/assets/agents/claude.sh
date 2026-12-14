@@ -111,10 +111,14 @@ agent_tool_tail() {
 # agent_result <stdout file>: the worker's result as one tab-separated line
 # "<is_error true|false> <denials> <cost USD> <turns> <subagents> <auth> <LOOP-STATUS line>"; exit 1 when the
 # file holds no result at all. subagents is "spawned:N bg:N killed:N" or "none". auth is how the round
-# was billed: credential_expires_at null = the API key, a time = the claude.ai login, absent = "?"
+# was billed: credential_expires_at holding a time = the claude.ai login; the field missing (2.1.340,
+# measured 2026-12-14 in a real round) or null = the API key, but only when the worker's environment had
+# a key or token (a CLI that never writes the field must not read as the key); otherwise "?".
 # (the init event's apiKeySource says ANTHROPIC_API_KEY either way: useless here).
 agent_result() {
-  perl -MJSON::PP -0777 -ne '
+  local key=0
+  [ "${WORKER_AUTH:-inherit}" != subscription ] && { [ -n "${ANTHROPIC_API_KEY:-}" ] || [ -n "${ANTHROPIC_AUTH_TOKEN:-}" ]; } && key=1
+  AR_KEY=$key perl -MJSON::PP -0777 -ne '
     my $j = eval { JSON::PP->new->utf8->decode($_) }; ref $j eq "HASH" or exit 1;
     binmode STDOUT, ":encoding(UTF-8)";
     my $r = $j->{result} // "";
@@ -127,7 +131,7 @@ agent_result() {
       my $k = $s->{killed}; my $kn = ref $k eq "HASH" ? (($k->{parent} // 0) + ($k->{user} // 0) + ($k->{system} // 0)) : ($k // 0);
       $sa = sprintf "spawned:%d bg:%d killed:%d", $s->{spawned} // 0, $s->{started_in_background} // 0, $kn;
     }
-    my $au = !exists $j->{credential_expires_at} ? "?" : defined $j->{credential_expires_at} ? "subscription" : "api-key";
+    my $au = defined $j->{credential_expires_at} ? "subscription" : $ENV{AR_KEY} ? "api-key" : "?";
     printf "%s\t%d\t%.2f\t%d\t%s\t%s\t%s\n", ($j->{is_error} ? "true" : "false"),
       scalar @{ $j->{permission_denials} // [] }, $j->{total_cost_usd} // 0, $j->{num_turns} // 0, $sa, $au, $st;
   ' "$1" 2>/dev/null
