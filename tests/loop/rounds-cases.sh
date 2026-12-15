@@ -7,6 +7,7 @@
 #   tests/loop/sandbox.sh --clean        # afterwards, removes the sandboxes it made
 set -u
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
+export CLAUDE_BIN=$REPO/tests/loop/fake-claude.sh   # never the real claude: the suite must not depend on what this machine has installed
 RR=$REPO/skills/autoloop/assets/run-round.sh
 TS=$(date +%Y%m%d-%H%M%S)
 BASE=$REPO/.sandbox/rounds-$TS

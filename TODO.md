@@ -120,25 +120,25 @@ assets/
 
 ## 發布流程與 CI
 
-已決定：
-- 版本維持 0.0.0 直到滿意；保留 VERSION、`changes/`、CHANGELOG、`release.sh`。本機安裝用 `BUILD`（`install.sh` 寫入）區分，重裝就要重跑 init，版號不動。
-- 本機 `main` 等 CI 發布流程決定後再從 `dev` 建立。
-- 開發期間 dev 上只放一個 change 檔；`check.sh` 的 change 檔規則只在 CI、推到 main 時檢查。
-- 發布：合併 dev 到 main 後由 CI 跑發布（升版、CHANGELOG、刪 change 檔、tag、推 main，並把 main 同步回 dev）。
-- 公開之前：強推 dev、刪掉遠端 main。
+已決定（2026-12-15）：
+- **第一版只支援 Claude Code 在 macOS 上**；Linux 等 CI 的 Linux 測試全過才宣告支援，Codex 與原生 Windows 之後的版本再做（見上面「通用版」）。
+- 版本維持 0.0.0 到第一次發布；保留 VERSION、`changes/`、CHANGELOG、`release.sh`。本機安裝用 `BUILD`（`install.sh` 寫入）區分，重裝就要重跑 init，版號不動。
+- **發布在本機做**：發布前的沙盒實跑（真的工作者、要登入、花錢）只能在本機，`tested:` 是它的記錄，所以結算也在本機。`release.sh` 先跑 `tests/loop/run-all.sh`（全部腳本層測試）與 `check.sh`，都過才升版、寫 CHANGELOG、刪 change 檔、commit、打 tag、fast-forward `main`（本機沒有 `main` 就建立）；推送自己做。
+- `dev` 只用 **fast-forward** 合進 `main`。
+- **CI 只驗證、不發布**：每次 push 與 PR，Linux 跑 `check.sh`（幾秒），macOS 跑 `tests/loop/run-all.sh`（乾淨機器上證明測試不依賴本機狀態）。
+- 公開：第一次發布後一次強推 `dev`、`main` 與 tag，換掉遠端舊的 1.0.0／2.0.0 歷史；不先刪 `main`（避免 `npx skills add` 裝到 dev、curl 安裝 404 的空窗）。
 
 還沒決定：
-- dev 合併進 main 的方式（fast-forward、merge commit 或 rebase；不能 squash，否則 dev 同步不回去）。
-- main 的保護規則（要 PR 的話 `GITHUB_TOKEN` 推不上去，要 bypass 或 deploy key）。
-- 刪遠端 main 前要先把預設分支改成 dev；這段期間 `npx skills add` 會裝到 dev，`install.sh` 的 curl 安裝會 404。
-- 發布前人工測試的提醒（PR 模板勾選清單或不加）。
+- `main` 的保護規則（只接受 fast-forward、要不要擋直接推送）。
 - 要不要建 GitHub Release 頁面。
+- 第一版 CHANGELOG 要不要把 48 個 change 檔合併成幾條。
+- 之後：CI 加 Linux 的 `run-all.sh`，全過才在 README 宣告支援 Linux。
 
 ## 測試
 
 - 本機沙盒：`tests/loop/sandbox.sh`，情境在 `tests/loop/CASES.md`。
 - #23 init 互動流程（AskUserQuestion 確認後執行）還沒實測：第一次在真的 repo 跑 `/autoloop init` 時驗證。
-- 之後：先把腳本層情境（CASES.md 分層表：2、18、30、38、43、45、49）寫成 `tests/loop/run-script-cases.sh`，讓 `release.sh` 直接呼叫；再用假 `claude`（`CLAUDE_BIN`）把工作者層的機制情境寫成自動測試，接進 CI。
+- 腳本層情境由 `tests/loop/run-all.sh` 一次跑完，`release.sh` 與 CI 都呼叫它；之後：再用假 `claude`（`CLAUDE_BIN`）把工作者層的機制情境寫成自動測試，接進 CI。
 - 發布前必跑沙盒的規則在 `changes/README.md` 與 `release.sh` 的 `tested:` 門檻，在別的資料夾改本 repo 時也一樣（只跑 `check.sh` 不夠）。
 
 ## 跨 repo 的輪次排隊（已做：整機槽位，2026-10-27）

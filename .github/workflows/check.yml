@@ -17,3 +17,21 @@ jobs:
             export CHECK_RANGE="$BEFORE..HEAD"
           fi
           bash tools/check.sh
+  tests:
+    # Every script-layer suite (fake claude, no request, no login) on a clean macOS machine: the only
+    # platform the release claims. The system tools only (bash 3.2, system perl), as on a user's Mac.
+    runs-on: macos-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: tests/loop/run-all.sh
+        shell: /bin/bash -e {0}
+        env:
+          PATH: /usr/bin:/bin:/usr/sbin:/sbin
+        run: /bin/bash tests/loop/run-all.sh
+      - name: keep the suite logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: run-all-logs
+          path: .sandbox/run-all-*/
