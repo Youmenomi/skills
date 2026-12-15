@@ -58,7 +58,7 @@ git rm -q $pending
 bash tools/check.sh
 git add CHANGELOG.md $A/VERSION
 git commit -qm "autoloop $NEW" -m "$(for f in $pending; do echo "- $(basename "$f" .md)"; done)"
-git tag "autoloop-v$NEW"
+git tag -a -m "autoloop $NEW" "autoloop-v$NEW"   # annotated: `git push --follow-tags` pushes only annotated tags
 FF="main fast-forwarded"
 if ! git rev-parse -q --verify refs/heads/main >/dev/null; then
   git branch main "$BR"; FF="main created at the release commit"
