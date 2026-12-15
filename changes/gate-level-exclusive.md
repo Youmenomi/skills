@@ -1,6 +1,0 @@
----
-type: minor
-tested: 103（gates-cases.sh 新增 15 項：沒宣告、沒跑過、這棵樹已 PASS、off、30 小時前的 PASS、自帶窗口、`LOOP_GATE_REUSE_MAX`、切片數門檻、門檻顛倒、含 `:` 的級別名、多級別、沒有帳本；共 59 項全過）、86、74–78、89、94–97、82、98、100、102、2、18、30、38、43、45、49、50、57、58、70–73、80、90、91（腳本層全部）
-untested: 工作者層與 session 層（實際的定期完整檢查輪在獨占槽位跑過、init 問出 `LOOP_GATE_EXCLUSIVE` 並寫進 `env`）：要真的 repo 到期才驗，下次 cloudtick 或 threejs-character 的定期 CI 輪順便看 `machine=[mode:exclusive gate:…]`
----
-定期完整檢查不是 PLAN 項目，標不到 `[獨占]`，它的整機槽位以前跟著當輪最上面那個 PLAN 項目走，所以只有剛好落在標了獨占的項目時才獨占（cloudtick：Miri 的 900 秒逾時門檻在別的 repo 建置時失敗，被當成要討論的量測問題）。改成由 gate 級別自己要獨占，而且判準是「這一級對負載敏感」而不是「跑得久」——只有 lint＋測試的完整 CI 不在乎旁邊有人編譯。repo 在 `env` 宣告 `LOOP_GATE_EXCLUSIVE`，每項 `<級別>[:<小時>h][:<切片數>]`（例如 `full:24h:5`，門檻照指令檔定期檢查的門檻；級別名可含 `:`，只有結尾的 `<n>h`／`<n>` 算門檻）。`queue_mode` 在開輪前即時判斷（和讀 PLAN 標記同一個時機）：這一級已在目前這棵程式碼樹於 `LOOP_GATE_REUSE_MAX` 內 PASS 就不算到期（`gates run` 會沿用、不會真跑）；沒記錄過、最後一次 PASS 超過 `<小時>`、或那次之後的 commit 數達到 `<切片數>` 就到期，把這一輪升成 `exclusive`，即使 PLAN 項目標了 `[共用]`；`LOOP_QUEUE_MODE=off` 不升。`check` 的 `machine=[mode:… gate:<級別>:<原因>|none]` 顯示判斷結果（`never`、`age=<h>h`、`slices=<n>`）。沒宣告就完全照舊。init 的 gate 分級與定期檢查兩節要問出哪一級對負載敏感並寫進 `env`，既有 repo 重跑 init 時由設定診斷（「Gate 重複」那段）看出指令檔有這種級別卻沒宣告、列成需同意補上，所以不必手動去各 repo 設；implement.md 要工作者知道槽位已由執行器先拿，`shared` 槽位下跑到那一級而失敗就當環境因素回報，不重跑到綠。

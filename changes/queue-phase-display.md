@@ -1,6 +1,0 @@
----
-type: minor
-tested: 82、98、100（`tests/loop/next-cases.sh`）；74–78、89（`tests/loop/slot-cases.sh`）；94–97（`tests/loop/stall-cases.sh`）；86（`tests/loop/gates-cases.sh`）
-untested: 101（要真人開 `/autoloop run`、另一個 repo 佔著獨占槽位，下次用到時驗）
----
-排隊中和進行中分得出來，獨占和共用也標出來。以前一開輪標題就是「▶ 進行中」，實作輪其實可能還在等整機槽位，主 session 要等輪次結束才醒，排多久標題就錯多久；`check` 的 `round-running=pid N` 在排隊時和執行時也長得一樣。現在執行器寫 `.autoloop/phase`（`queued … for=machine|<資源>` 等隊伍時、`running … item= queued=<秒>s` 工作者啟動後，和 `round.pid` 一起刪，只在 pid 等於活著的 `round.pid` 時採信），`check` 多印 `round-phase=[none|starting|queued <角色> mode: res: for: <分>min ahead:<比它舊的活票數> held:… waiting:n|running <角色> mode: res: item: <分>min queued:<秒>s]`，摘要多 `slot=`、`res=`。新子指令 `run-round.sh wait-queue [--max SEC]`：排完隊回 0、到 `--max` 還在排回 1、沒有輪次回 3。會拿槽位的實作輪開輪後主 session 前景跑 `wait-queue --max 20` 再決定標題；還在排就 `next` 回新的 `action=queued`，標題 `🚦 loop <repo> · 第n輪 實作 <ID> [獨占] 排隊：等 web-games 獨占 12m，前面 1 輪`（等資源時 `等手機（app-x 在用 5m）`），背景再跑一次 `wait-queue`，排完被叫醒時 `next` 的 busy 給 `▶ … 進行中` 標題並說「開始執行（排了 N 分）」；沒排隊的輪次不會多叫醒主 session。實作輪的標題、對話那一句、摘要行都帶槽位標記 `[共用]`／`[獨占]`／`[獨占:手機]`／`[獨占:整機,手機]`（決策輪與 `off` 不標）。使用者中途問狀況時主 session 照 `round-phase=` 回答。PLAN 做完的標題從 `⚠` 改成 `✓ loop <repo> · PLAN 做完了（n 輪）`，不再和出錯混在一起；resolve 找主 session 時也認 `🚦`、`✓`。
