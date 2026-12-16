@@ -275,6 +275,9 @@ OUTF=$BASE-periodic.prompt
 O=$(CLAUDE_BIN=$REPO/tests/loop/fake-claude.sh FAKE_CLAUDE_SLEEP=1 FAKE_CLAUDE_PROMPT=$OUTF FAKE_CLAUDE_FDS=$OUTF.fds bash "$RR" implement --periodic --model m --effort low 2>&1); R=$?
 want "implement --periodic: PERIODIC-GATE last, item=periodic:full" "[ $R = 0 ] && tail -1 '$OUTF' | grep -qx 'PERIODIC-GATE: full:24h' && grep -q ' item=periodic:full ' <<< \"\$O\""
 want "the periodic round takes no PLAN item's resource" "grep -q 'res=none' <<< \"\$O\" && grep -qx 'res=' '$OUTF.fds'"
+want "the periodic round exports LOOP_PERIODIC_GATE (the start script lets it start with no TODO)" "grep -qx 'periodic=full:24h' '$OUTF.fds'"
+O=$(LOOP_PERIODIC_GATE=stray CLAUDE_BIN=$REPO/tests/loop/fake-claude.sh FAKE_CLAUDE_SLEEP=1 FAKE_CLAUDE_FDS=$OUTF.fds2 bash "$RR" implement --model m --effort low 2>&1); R=$?
+want "a normal round exports it empty, even with a stray value around" "[ $R = 0 ] && grep -qx 'periodic=' '$OUTF.fds2'"
 O=$(LOOP_GATE_PERIODIC= bash "$RR" implement --periodic --model m --effort low 2>&1); R=$?
 want "--periodic without LOOP_GATE_PERIODIC: exit 2, no lock" "[ $R = 2 ] && grep -q 'needs LOOP_GATE_PERIODIC' <<< \"\$O\" && [ ! -e .autoloop/round.pid ]"
 O=$(bash "$RR" decide --periodic --model m --effort low 2>&1); R=$?

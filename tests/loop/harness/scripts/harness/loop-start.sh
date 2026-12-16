@@ -21,7 +21,11 @@ if [ -n "$(git status --porcelain)" ]; then
 fi
 echo "== PLAN next =="
 next=$(grep -E '^### .* — TODO$' docs/progress/PLAN.md | head -1)
-if [ -z "$next" ]; then rm -f "$LOCK"; echo; echo "STOP CONDITION: PLAN has no TODO"; exit 3; fi
+if [ -z "$next" ]; then
+  # A periodic full-check round (autoloop exports LOOP_PERIODIC_GATE; the user asked for it) does no PLAN item.
+  if [ -n "${LOOP_PERIODIC_GATE:-}" ]; then echo "(no TODO: periodic full check $LOOP_PERIODIC_GATE only)"; exit 0; fi
+  rm -f "$LOCK"; echo; echo "STOP CONDITION: PLAN has no TODO"; exit 3
+fi
 echo "$next"
 echo "== heartbeat: touch .loop.lock before each long step =="
 exit 0

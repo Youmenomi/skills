@@ -1356,8 +1356,10 @@ rm -f "$BEAT"
 # LOOP_SCRATCH is this round's scratch directory; LOOP_ROUND_BASE is HEAD when the round started, so the
 # repo's checks (instruction file 「完成條件」) can tell what this round changed: `git diff --name-only $LOOP_ROUND_BASE`;
 # LOOP_SESSION_ID is the worker's own session id (what it writes into STOP), LOOP_AGENT its agent.
+# LOOP_PERIODIC_GATE is the PERIODIC-GATE spec in a --periodic round and empty otherwise, so the repo's
+# start script lets that round start with no PLAN TODO (the user asked for it; init.md, start script).
 [ -n "$SOFT_S" ] || SOFT_S=$(( ROUND_SOFT * 60 )); [ -n "$CAP_S" ] || CAP_S=$(( ROUND_MAX * 60 ))
-export LOOP_PROFILE=$PROFILE LOOP_WORKER_CTX=$WORKER_CTX LOOP_ROUND_START=$START LOOP_ROUND_BASE=$ROUND_BASE LOOP_ROUND_SOFT=$(( SOFT_S / 60 )) LOOP_WAIT_BEAT=$BEAT LOOP_SCRATCH=$SCRATCH LOOP_MACHINE_SLOT=$QMODE LOOP_MACHINE_RES=$QRES LOOP_RUNNER=$LOOP_HOME/run-round.sh LOOP_SESSION_ID=$SID LOOP_AGENT=$AGENT
+export LOOP_PROFILE=$PROFILE LOOP_WORKER_CTX=$WORKER_CTX LOOP_ROUND_START=$START LOOP_ROUND_BASE=$ROUND_BASE LOOP_ROUND_SOFT=$(( SOFT_S / 60 )) LOOP_WAIT_BEAT=$BEAT LOOP_SCRATCH=$SCRATCH LOOP_MACHINE_SLOT=$QMODE LOOP_MACHINE_RES=$QRES LOOP_RUNNER=$LOOP_HOME/run-round.sh LOOP_SESSION_ID=$SID LOOP_AGENT=$AGENT LOOP_PERIODIC_GATE=${PERIODIC_RUN:+$LOOP_GATE_PERIODIC}
 agent_exec "$PROMPT_TEXT" > "$OUT" 2> "$ERR" < /dev/null 9>&- 10>&- 11>&- 12>&- 13>&- 14>&- 15>&- 16>&- 17>&- &
 PID=$!
 set_phase running "$START" mode=$QMODE res=${QRES:-none} item=$ITEM queued=${QUEUED}s

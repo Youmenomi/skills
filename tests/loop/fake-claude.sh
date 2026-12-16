@@ -2,7 +2,7 @@
 # fake-claude.sh — stands in for `claude -p` in script-layer cases (CLAUDE_BIN=tests/loop/fake-claude.sh):
 # sleeps FAKE_CLAUDE_SLEEP seconds (default 5), then prints the JSON a real worker would.
 # Other arguments are ignored. Nothing in the repo is touched unless asked:
-# FAKE_CLAUDE_FDS=<file>: also write the open fds and LOOP_MACHINE_RES there (a worker must not inherit the lock fds).
+# FAKE_CLAUDE_FDS=<file>: also write the open fds, LOOP_MACHINE_RES and LOOP_PERIODIC_GATE there (a worker must not inherit the lock fds).
 # FAKE_CLAUDE_PROMPT=<file>: write the -p prompt there.
 # FAKE_CLAUDE_ENV=<file>: write LOOP_ROUND_START and LOOP_ROUND_SOFT there, and on a second line
 #   LOOP_WORKER_CTX, on a third LOOP_PROFILE, on a fourth LOOP_ROUND_BASE, and on a
@@ -27,7 +27,7 @@ if [ "${1:-}" = auth ]; then printf '{"loggedIn":true,"authMethod":"%s","apiKeyS
 s=${FAKE_CLAUDE_SLEEP:-5}
 sid=""; prompt=""
 while [ $# -gt 0 ]; do case "$1" in --session-id) sid=$2; shift 2 ;; -p) prompt=$2; shift 2 ;; *) shift ;; esac; done
-[ -n "${FAKE_CLAUDE_FDS:-}" ] && { ls /dev/fd; echo "res=${LOOP_MACHINE_RES-unset}"; } > "$FAKE_CLAUDE_FDS"
+[ -n "${FAKE_CLAUDE_FDS:-}" ] && { ls /dev/fd; echo "res=${LOOP_MACHINE_RES-unset}"; echo "periodic=${LOOP_PERIODIC_GATE-unset}"; } > "$FAKE_CLAUDE_FDS"
 [ -n "${FAKE_CLAUDE_ENV:-}" ] && printf 'start=%s soft=%s\nworkerctx=%s\nprofile=%s\nbase=%s\nsession=%s arg=%s agent=%s\n' "${LOOP_ROUND_START-unset}" "${LOOP_ROUND_SOFT-unset}" "${LOOP_WORKER_CTX-unset}" "${LOOP_PROFILE-unset}" "${LOOP_ROUND_BASE-unset}" "${LOOP_SESSION_ID-unset}" "${sid:-none}" "${LOOP_AGENT-unset}" > "$FAKE_CLAUDE_ENV"
 [ -n "${FAKE_CLAUDE_PROMPT:-}" ] && printf '%s' "$prompt" > "$FAKE_CLAUDE_PROMPT"
 if [ -n "${FAKE_CLAUDE_TRANSCRIPT:-}" ] && [ -n "$sid" ]; then
