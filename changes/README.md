@@ -1,6 +1,6 @@
 # changes/
 
-改了 `skills/` 任何東西，就在這裡放一個 `<slug>.md`：檔頭宣告類型，接著一行說明（進 CHANGELOG）。
+改了 `skills/` 任何東西（skill 的 README 除外，見 [CONTRIBUTING.md](../CONTRIBUTING.md#readme)），就在這裡放一個 `<slug>.md`：檔頭宣告類型，接著一行說明（進 CHANGELOG）。
 
 ```markdown
 ---

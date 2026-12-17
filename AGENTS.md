@@ -4,7 +4,7 @@
 
 ## 改動的流程
 
-1. **分支與 change 檔**：日常改動都在 `dev` 分支。改了 `skills/` 底下任何東西，就在 `changes/` 放一個 `<slug>.md`，格式見 [changes/README.md](changes/README.md)。`tools/check.sh` 會檢查有沒有放。
+1. **分支與 change 檔**：日常改動都在 `dev` 分支。改了 `skills/` 底下任何東西（`README.md`、`README.zh-TW.md` 除外），就在 `changes/` 放一個 `<slug>.md`，格式見 [changes/README.md](changes/README.md)。`tools/check.sh` 會檢查有沒有放。
 2. **腳本層測試**：跑 `bash tests/loop/run-all.sh`。它用假工作者，不發請求，約 10 分鐘。改到 `run-round.sh` 就全部跑；其他改動跑相關的 suite（例如 `run-all.sh next gates`）。
 3. **真工作者沙盒（最常被忘的一步）**：改到 [tests/loop/CASES.md](tests/loop/CASES.md)「分層」表工作者層那一欄列的檔案，就要跑。那一欄包括 `implement.md`、`decide.md`、`accept.md`、`reviewer.md`，以及 `run-round.sh` 的啟動、停滯偵測、清理、摘要。跑的時機是回報「做完」或問要不要 commit **之前**：
    - 用 `tests/loop/sandbox.sh` 開沙盒。
