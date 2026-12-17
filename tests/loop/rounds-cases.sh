@@ -1,5 +1,5 @@
 #!/bin/bash
-# rounds-cases.sh — script-layer cases 105, 106, 109, 110, 114, 115, 116 and 120 of tests/loop/CASES.md (one round, several PLAN items),
+# rounds-cases.sh — script-layer cases 104, 105, 106, 109, 110, 114, 115, 116 and 120 of tests/loop/CASES.md (one round, several PLAN items),
 # automated. 105: `check`'s next=/rounds=/machine=/res= from PLAN `- 同輪：` groups. 106: `run-round.sh items`
 # (save / list / drop / commit / reset) in throwaway git repos. Never calls claude. Exit 0 = all passed.
 #
@@ -283,6 +283,24 @@ want "--periodic without LOOP_GATE_PERIODIC: exit 2, no lock" "[ $R = 2 ] && gre
 O=$(bash "$RR" decide --periodic --model m --effort low 2>&1); R=$?
 want "--periodic on decide: exit 2" "[ $R = 2 ] && grep -q 'implement rounds only' <<< \"\$O\""
 unset LOOP_GATE_PERIODIC
+
+echo "== 104 check: visual-qa follows the implement round (override kept; decide changes do not reach it)"
+bash "$REPO/tests/loop/sandbox.sh" "rounds-$TS-vqa" >/dev/null || exit 1
+cd "$REPO/.sandbox/rounds-$TS-vqa" || exit 1
+ROLES="LOOP_MODEL_IMPLEMENT=claude-opus-5-5 LOOP_EFFORT_IMPLEMENT=high LOOP_MODEL_DECIDE=claude-fable-5-1 LOOP_EFFORT_DECIDE=high LOOP_MODEL_MAIN=claude-haiku-5-5 LOOP_EFFORT_MAIN=medium"
+vf() { env $ROLES "$@" bash "$RR" check | grep -oE "(^| )$VF=(\[[^]]*\]|[^ ]+)" | sed "s/^ //; s/^$VF=//"; }   # VF=<field> vf [VAR=value …]
+vqa() { mkdir -p .claude/agents; printf -- '---\nname: visual-qa\nmodel: %s\neffort: %s\ntools: Read\n---\nlook\n' "$1" "$2" > .claude/agents/visual-qa.md; }
+rm -rf .claude/agents
+VF=models; want "no visual-qa file, no override: models= does not list it" "[[ \"\$(vf)\" != *visual-qa* ]]"
+vqa claude-opus-5-5 high
+VF=agents; want "file on the implement values: agents=[ok]" "[ \"\$(vf)\" = '[ok]' ]"
+want "only the decide round changes: visual-qa still ok" "[ \"\$(vf LOOP_MODEL_DECIDE=claude-fable-5-2 LOOP_EFFORT_DECIDE=xhigh)\" = '[ok]' ]"
+want "implement effort changes: visual-qa:effort=high≠xhigh" "[ \"\$(vf LOOP_EFFORT_IMPLEMENT=xhigh)\" = '[visual-qa:effort=high≠xhigh]' ]"
+vqa claude-fable-5-1 high
+want "file on the old default (decide values): visual-qa:model=claude-fable-5-1≠claude-opus-5-5" "[ \"\$(vf)\" = '[visual-qa:model=claude-fable-5-1≠claude-opus-5-5]' ]"
+want "kept by override (init's 維持 option): ok" "[ \"\$(vf LOOP_MODEL_VISUAL_QA=claude-fable-5-1 LOOP_EFFORT_VISUAL_QA=high)\" = '[ok]' ]"
+VF=models; want "the override shows in models=" "[[ \"\$(vf LOOP_MODEL_VISUAL_QA=claude-fable-5-1)\" == *' visual-qa:claude-fable-5-1/high]' ]]"
+VF=models; want "model-only override: effort comes from the implement round" "[[ \"\$(vf LOOP_MODEL_VISUAL_QA=x LOOP_EFFORT_IMPLEMENT=low)\" == *' visual-qa:x/low]' ]]"
 
 echo
 echo "passed=$PASS failed=$FAIL   (sandboxes under $REPO/.sandbox; tests/loop/sandbox.sh --clean removes them)"

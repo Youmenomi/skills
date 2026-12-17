@@ -138,14 +138,15 @@ agent_result() {
 }
 # agent_subagents_check: check's agents= — none (no subagent files) | ok | <name>:<field>=<actual>≠<expected> …
 # The subagent files' model/effort against the policy init applies: by default each subagent equals one
-# of the three roles exactly — reviewer, decider = decide round; explorer = implement round; visual-qa
-# (optional: only repos with screens have it) = decide round. LOOP_MODEL_<SUBAGENT>/LOOP_EFFORT_<SUBAGENT>
+# of the three roles exactly — reviewer, decider = decide round; explorer and visual-qa (optional: only
+# repos with screens have it; it reads only its checklist file, so it is independent of the writer by
+# isolation, not by a different model) = implement round. LOOP_MODEL_<SUBAGENT>/LOOP_EFFORT_<SUBAGENT>
 # (REVIEWER, DECIDER, EXPLORER, VISUAL_QA), when set, replace that half of the expectation.
 agent_subagents_check() {
   ls "$ROOT"/.claude/agents/*.md >/dev/null 2>&1 || { echo none; return; }
   perl -CSD -Mutf8 -e '
     my %exp;
-    for (["reviewer", "REVIEWER", "DECIDE"], ["decider", "DECIDER", "DECIDE"], ["explorer", "EXPLORER", "IMPLEMENT"], ["visual-qa", "VISUAL_QA", "DECIDE"]) {
+    for (["reviewer", "REVIEWER", "DECIDE"], ["decider", "DECIDER", "DECIDE"], ["explorer", "EXPLORER", "IMPLEMENT"], ["visual-qa", "VISUAL_QA", "IMPLEMENT"]) {
       my ($n, $k, $r) = @$_; my ($om, $oe) = ($ENV{"LOOP_MODEL_$k"}, $ENV{"LOOP_EFFORT_$k"});
       $exp{$n} = [defined $om && length $om ? $om : $ENV{"LOOP_MODEL_$r"}, defined $oe && length $oe ? $oe : $ENV{"LOOP_EFFORT_$r"}];
     }
